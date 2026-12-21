@@ -86,10 +86,11 @@ services:
       BRIDGE_TOKEN: ${BRIDGE_TOKEN}
       DEMO_MODE: ${LINK_DEMO_MODE:-true}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
-      LINK_HIWIN_PORT: ${LINK_HIWIN_PORT:-3306}
-      LINK_HIWIN_DB: ${LINK_HIWIN_DB:-}
-      LINK_HIWIN_USER: ${LINK_HIWIN_USER:-}
-      LINK_HIWIN_PASSWORD: ${LINK_HIWIN_PASSWORD:-}
+      # ER uses the pharmacy scan account (nyflow_scan_ro) unless LINK_HIWIN_* override it
+      LINK_HIWIN_PORT: ${LINK_HIWIN_PORT:-${DB_PORT:-3306}}
+      LINK_HIWIN_DB: ${LINK_HIWIN_DB:-${DB_NAME:-}}
+      LINK_HIWIN_USER: ${LINK_HIWIN_USER:-${SCAN_DB_USER:-}}
+      LINK_HIWIN_PASSWORD: ${LINK_HIWIN_PASSWORD:-${SCAN_DB_PASSWORD:-}}
       TZ: Asia/Bangkok
     ports: ["${LINK_BIND:-127.0.0.1}:${LINK_PORT}:8787"]
     healthcheck:
