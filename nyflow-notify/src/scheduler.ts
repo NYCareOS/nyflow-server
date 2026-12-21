@@ -16,6 +16,8 @@ export interface SchedulerHealthState {
   readonly lastCollectSourceHealth: string;
   readonly lastWorkerTickAt: string | null;
   readonly consecutiveCollectErrors: number;
+  /** Collect cycles in a row where the source answered but was not "ok" (HiWin down, stale or stopped). */
+  readonly consecutiveSourceProblems: number;
   readonly latestSnapshots: Readonly<Record<string, ValidatedMetricSnapshot>>;
 }
 
@@ -43,6 +45,7 @@ export class NotifyScheduler {
     lastCollectSourceHealth: "idle",
     lastWorkerTickAt: null,
     consecutiveCollectErrors: 0,
+    consecutiveSourceProblems: 0,
     latestSnapshots: {},
   };
 
@@ -109,6 +112,7 @@ export class NotifyScheduler {
         lastCollectAt: nowIso,
         lastCollectSourceHealth: bundle.sourceHealth,
         consecutiveCollectErrors: 0,
+        consecutiveSourceProblems: bundle.sourceHealth === "ok" ? 0 : this.state.consecutiveSourceProblems + 1,
         latestSnapshots: validatedMap,
       };
     } catch (err) {
@@ -120,6 +124,7 @@ export class NotifyScheduler {
         lastCollectAt: nowIso,
         lastCollectSourceHealth: "error",
         consecutiveCollectErrors: this.state.consecutiveCollectErrors + 1,
+        consecutiveSourceProblems: this.state.consecutiveSourceProblems + 1,
       };
     }
   }

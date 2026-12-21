@@ -126,12 +126,15 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
           const age = Math.max(0, Math.floor((nowMs - Date.parse(o.next_attempt_at)) / 1000));
           return Math.max(max, age);
         }, 0);
+        const sched = opts.scheduler?.getHealth() ?? null;
+        // Stay HTTP 200 so Docker keeps the container running; "degraded" tells IT the data stopped flowing.
+        const degraded = sched !== null && sched.lastCollectAt !== null && sched.consecutiveSourceProblems >= 2;
         return sendJson(res, 200, {
-          status: "ok",
+          status: degraded ? "degraded" : "ok",
           adapter_mode: opts.adapterMode,
           outbox_backlog: pending.length,
           oldest_pending_age_sec: oldestAgeSec,
-          scheduler: opts.scheduler?.getHealth() ?? null,
+          scheduler: sched,
         });
       }
 
