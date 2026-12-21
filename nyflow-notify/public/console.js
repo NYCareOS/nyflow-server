@@ -2,59 +2,670 @@
   "use strict";
 
   const TOKEN_KEY = "nyflow_notify_session_token";
+  const REFRESH_MS = 30000;
+  const ACTIVE_STATES = new Set(["OPEN", "ACKNOWLEDGED", "RECOVERY_PENDING"]);
+  const IT_TABS = ["overview", "incidents", "rules", "routes", "deliveries", "health"];
+
   let token = sessionStorage.getItem(TOKEN_KEY) || "";
   let stripHandle = null;
+  let refreshTimer = null;
+  let state = { incidents: [], rules: [], routes: [], outbox: [], health: null };
 
   const $ = (id) => document.getElementById(id);
 
+  // ---------- Thai labels ----------
+  const LABELS = {
+    state: {
+      NORMAL: "ปกติ",
+      PENDING: "รอยืนยัน",
+      OPEN: "ยังไม่มีคนรับ",
+      ACKNOWLEDGED: "รับทราบแล้ว",
+      RECOVERY_PENDING: "กำลังกลับสู่ปกติ",
+      RESOLVED: "ปิดแล้ว",
+    },
+    severity: { INFO: "ข้อมูล", WATCH: "เฝ้าดู", WARNING: "เฝ้าระวัง", CRITICAL: "วิกฤต" },
+    scope: { INFRA: "ระบบ IT", HOSPITAL: "ทั้งโรงพยาบาล", OPD: "OPD", ER: "ER", IPD: "IPD" },
+    module: { INSIGHT: "ภาพรวม รพ.", JOURNEY: "เส้นทางผู้ป่วย", MONITOR: "เฝ้าระบบ" },
+    comparator: { GT: ">", GTE: "≥", LT: "<", LTE: "≤", EQ: "=" },
+    outbox: {
+      PENDING: "รอส่ง",
+      PROCESSING: "กำลังส่ง",
+      ACCEPTED_BY_PROVIDER: "ส่งสำเร็จ",
+      RETRY_WAIT: "รอส่งซ้ำ",
+      UNKNOWN: "ไม่ทราบผล",
+      DEAD_LETTER: "ส่งไม่สำเร็จ",
+      CANCELLED: "ยกเลิก",
+    },
+    unit: { sec: "วินาที", min: "นาที", count: "ราย", "%": "%" },
+  };
+  const label = (group, key) => (LABELS[group] && LABELS[group][key]) || key || "-";
+
+  const ERROR_TEXT = {
+    unauthorized: "Token ไม่ถูกต้องหรือหมดอายุ กดเปลี่ยน Token แล้วใส่ใหม่",
+    forbidden: "Token นี้ไม่มีสิทธิ์ทำรายการนี้",
+    rule_revision_conflict: "มีคนแก้กฎนี้ไปก่อนแล้ว ระบบโหลดข้อมูลใหม่ให้ ลองอีกครั้ง",
+    cannot_enable_rule_with_unavailable_data: "ยังเปิดกฎนี้ไม่ได้ เพราะยังไม่มีข้อมูลให้ตรวจ",
+    route_disabled: "ปลายทางนี้ถูกปิดอยู่",
+    route_test_requires_sandbox_route: "ทดสอบได้เฉพาะปลายทางทดสอบเท่านั้น",
+    provider_adapter_not_configured: "ยังไม่ได้ตั้งค่าตัวส่งข้อความ",
+    resolution_reason_required: "ต้องระบุเหตุผลการปิด",
+    invalid_ack_payload: "ข้อมูลรับทราบไม่ครบ",
+    network: "ติดต่อ NYFlow Notify ไม่ได้ ตรวจเครือข่ายหรือแจ้ง IT",
+  };
+  function errorText(err) {
+    const code = (err && err.message) || "";
+    if (ERROR_TEXT[code]) return ERROR_TEXT[code];
+    if (code === "http_401") return ERROR_TEXT.unauthorized;
+    if (code === "http_403" || /forbidden|not_allowed|role/i.test(code)) return ERROR_TEXT.forbidden;
+    if (/state|transition/i.test(code)) return "สถานะเหตุการณ์เปลี่ยนไปแล้ว ระบบโหลดข้อมูลใหม่ให้";
+    return "ทำรายการไม่สำเร็จ (" + code + ") ลองใหม่ หรือแจ้ง IT";
+  }
+
+  // ---------- time ----------
+  const fmtDateTime = new Intl.DateTimeFormat("th-TH", {
+    timeZone: "Asia/Bangkok",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const fmtTime = new Intl.DateTimeFormat("th-TH", {
+    timeZone: "Asia/Bangkok",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  function thaiTime(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? "-" : fmtDateTime.format(d) + " น.";
+  }
+  function ago(iso) {
+    if (!iso) return "";
+    const mins = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+    if (mins < 1) return "เมื่อสักครู่";
+    if (mins < 60) return mins + " นาทีที่แล้ว";
+    const h = Math.floor(mins / 60);
+    if (h < 24) return h + " ชม. " + (mins % 60) + " นาทีที่แล้ว";
+    return Math.floor(h / 24) + " วันที่แล้ว";
+  }
+
+  // ---------- DOM helpers ----------
+  function el(tag, opts, children) {
+    const node = document.createElement(tag);
+    if (opts) {
+      if (opts.cls) node.className = opts.cls;
+      if (opts.text !== undefined) node.textContent = opts.text;
+      if (opts.title) node.title = opts.title;
+      if (opts.attrs) for (const [k, v] of Object.entries(opts.attrs)) node.setAttribute(k, v);
+    }
+    for (const c of children || []) if (c) node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+    return node;
+  }
+  const clearEl = (node) => { while (node.firstChild) node.removeChild(node.firstChild); };
+  const td = (content) => el("td", null, [typeof content === "string" ? content : content]);
+  const badge = (text, cls) => el("span", { cls: "badge " + cls, text });
+
+  function severityBadge(sev) {
+    const cls = sev === "CRITICAL" ? "badge-crit" : sev === "WARNING" ? "badge-warn" : "badge-info";
+    return badge(label("severity", sev), cls);
+  }
+  function stateBadge(s) {
+    const cls = s === "OPEN" ? "badge-warn" : s === "RESOLVED" ? "badge-neutral" : "badge-info";
+    return badge(label("state", s), cls);
+  }
+
   function showBanner(msg) {
     const b = $("statusBanner");
-    if (!msg) {
-      b.classList.add("hidden");
-      b.textContent = "";
-    } else {
-      b.classList.remove("hidden");
-      b.textContent = msg;
-    }
+    b.textContent = msg || "";
+    b.classList.toggle("hidden", !msg);
+  }
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), 6000);
   }
 
-  function clearEl(el) {
-    while (el.firstChild) el.removeChild(el.firstChild);
-  }
-
-  function td(text) {
-    const cell = document.createElement("td");
-    cell.textContent = text;
-    return cell;
-  }
-
-  function badge(text, cls) {
-    const span = document.createElement("span");
-    span.className = "badge " + cls;
-    span.textContent = text;
-    return span;
-  }
-
+  // ---------- API ----------
   async function apiFetch(path, opts = {}) {
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
     if (token) headers["X-Notify-Token"] = token;
-    const res = await fetch(path, Object.assign({}, opts, { headers }));
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || "http_" + res.status);
+    let res;
+    try {
+      res = await fetch(path, Object.assign({}, opts, { headers }));
+    } catch {
+      throw new Error("network");
     }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "http_" + res.status);
     return data;
   }
 
+  // ---------- confirm dialog (replaces window.prompt) ----------
+  /**
+   * opts: { title, context: [[label, value]], warning, noteLabel, noteRequired, confirmLabel, danger }
+   * resolves to { note } on confirm, or null on cancel.
+   */
+  function askAction(opts) {
+    const dlg = $("actionDialog");
+    const note = $("dialogNote");
+    const noteErr = $("dialogNoteError");
+    const confirmBtn = $("dialogConfirm");
+    const opener = document.activeElement;
+
+    $("dialogTitle").textContent = opts.title;
+    const ctx = $("dialogContext");
+    clearEl(ctx);
+    for (const [k, v] of opts.context || []) {
+      ctx.appendChild(el("dt", { text: k }));
+      ctx.appendChild(el("dd", { text: v }));
+    }
+    const warn = $("dialogWarning");
+    warn.textContent = opts.warning || "";
+    warn.classList.toggle("hidden", !opts.warning);
+    $("dialogNoteWrap").classList.toggle("hidden", !opts.noteLabel);
+    $("dialogNoteLabel").textContent = opts.noteLabel || "";
+    note.value = "";
+    noteErr.classList.add("hidden");
+    note.removeAttribute("aria-invalid");
+    confirmBtn.textContent = opts.confirmLabel;
+    confirmBtn.className = "btn " + (opts.danger ? "btn-danger" : "btn-primary");
+
+    return new Promise((resolve) => {
+      function cleanup(result) {
+        confirmBtn.removeEventListener("click", onConfirm);
+        $("dialogCancel").removeEventListener("click", onCancel);
+        dlg.removeEventListener("cancel", onCancel);
+        if (dlg.open) dlg.close();
+        if (opener && opener.focus && document.contains(opener)) opener.focus();
+        resolve(result);
+      }
+      function onConfirm() {
+        const v = note.value.trim();
+        if (opts.noteLabel && opts.noteRequired && !v) {
+          noteErr.classList.remove("hidden");
+          note.setAttribute("aria-invalid", "true");
+          note.focus();
+          return;
+        }
+        cleanup({ note: v });
+      }
+      function onCancel(e) {
+        if (e) e.preventDefault();
+        cleanup(null);
+      }
+      confirmBtn.addEventListener("click", onConfirm);
+      $("dialogCancel").addEventListener("click", onCancel);
+      dlg.addEventListener("cancel", onCancel);
+      dlg.showModal();
+      (opts.noteLabel ? note : $("dialogCancel")).focus();
+    });
+  }
+
+  // ---------- data shaping ----------
+  const ruleById = (id) => state.rules.find((r) => r.id === id);
+
+  function currentValueText(rule, scope) {
+    const snaps = (state.health && state.health.scheduler && state.health.scheduler.latestSnapshots) || {};
+    const snap = rule ? snaps[rule.metric_key + ":" + scope] : null;
+    if (!snap) return null;
+    if (snap.value === null || snap.value === undefined) return "ไม่มีข้อมูล";
+    if (rule.metric_key === "device_heartbeat_age_sec" && snap.value >= 999) return "ติดต่อเครื่องไม่ได้";
+    return snap.value + " " + label("unit", snap.unit);
+  }
+  function thresholdText(rule) {
+    if (!rule) return "-";
+    if (rule.comparator === "SCHEDULE") return "ตามเวลาที่ตั้งไว้";
+    if (rule.threshold === null) return label("comparator", rule.comparator);
+    const unit = /_sec$/.test(rule.metric_key) ? " วินาที" : /pct/.test(rule.metric_key) ? "%" : "";
+    return label("comparator", rule.comparator) + " " + rule.threshold + unit;
+  }
+  function ruleTitle(rule, fallbackId) {
+    return rule ? rule.name : fallbackId;
+  }
+
+  // ---------- incident actions ----------
+  function incidentContext(inc) {
+    const rule = ruleById(inc.rule_id);
+    const ctx = [
+      ["เรื่อง", ruleTitle(rule, inc.rule_id)],
+      ["หน่วย", label("scope", inc.scope)],
+      ["ระดับ", label("severity", inc.severity)],
+      ["เปิดเมื่อ", thaiTime(inc.opened_at) + " (" + ago(inc.opened_at) + ")"],
+    ];
+    const v = currentValueText(rule, inc.scope);
+    if (v) ctx.push(["ค่าล่าสุด", v + " · เกณฑ์ " + thresholdText(rule)]);
+    return ctx;
+  }
+
+  async function ackIncident(inc) {
+    const ans = await askAction({
+      title: "รับทราบเหตุการณ์",
+      context: incidentContext(inc),
+      noteLabel: "กำลังทำอะไร (เช่น โทรแจ้ง IT แล้ว)",
+      noteRequired: true,
+      confirmLabel: "รับทราบ",
+    });
+    if (!ans) return;
+    try {
+      await apiFetch(`/api/v1/notify/incidents/${encodeURIComponent(inc.id)}/ack`, {
+        method: "POST",
+        body: JSON.stringify({ action_note: ans.note }),
+      });
+      toast("รับทราบแล้ว: " + ruleTitle(ruleById(inc.rule_id), inc.rule_id) + " · ระบบยังเฝ้าต่อจนค่ากลับปกติ");
+      await loadAll();
+    } catch (e) {
+      showBanner("รับทราบไม่สำเร็จ: " + errorText(e));
+      await loadAll();
+    }
+  }
+
+  async function resolveIncident(inc) {
+    const ans = await askAction({
+      title: "ปิดเหตุการณ์ด้วยตนเอง",
+      context: incidentContext(inc),
+      warning: "ใช้เมื่อแก้ปัญหาแล้วหรือเป็นการแจ้งผิดเท่านั้น ถ้าค่ายังเกินเกณฑ์ ระบบจะเปิดเหตุการณ์ใหม่ในรอบตรวจถัดไป",
+      noteLabel: "เหตุผลที่ปิด (บันทึกในประวัติ)",
+      noteRequired: true,
+      confirmLabel: "ปิดเหตุการณ์",
+      danger: true,
+    });
+    if (!ans) return;
+    try {
+      await apiFetch(`/api/v1/notify/incidents/${encodeURIComponent(inc.id)}/resolve`, {
+        method: "POST",
+        body: JSON.stringify({ reason: ans.note }),
+      });
+      toast("ปิดเหตุการณ์แล้ว: " + ruleTitle(ruleById(inc.rule_id), inc.rule_id));
+      await loadAll();
+    } catch (e) {
+      showBanner("ปิดเหตุการณ์ไม่สำเร็จ: " + errorText(e));
+      await loadAll();
+    }
+  }
+
+  function incidentButtons(inc) {
+    const row = el("div", { cls: "btn-row" });
+    if (inc.state === "OPEN") {
+      const b = el("button", { cls: "btn btn-primary", text: "รับทราบ", attrs: { type: "button" } });
+      b.addEventListener("click", () => void ackIncident(inc));
+      row.appendChild(b);
+    }
+    if (ACTIVE_STATES.has(inc.state)) {
+      const b = el("button", { cls: "btn btn-ghost", text: "ปิดด้วยตนเอง", attrs: { type: "button" } });
+      b.addEventListener("click", () => void resolveIncident(inc));
+      row.appendChild(b);
+    }
+    return row;
+  }
+
+  // ---------- unit view (cards) ----------
+  function renderUnitCards() {
+    const box = $("unitCards");
+    clearEl(box);
+    const active = state.incidents.filter((i) => ACTIVE_STATES.has(i.state));
+    if (!active.length) {
+      box.appendChild(
+        el("div", { cls: "card empty-state" }, [
+          el("strong", { text: "ไม่มีเหตุการณ์ค้าง" }),
+          el("p", { cls: "muted", text: "ทุกกฎที่เปิดใช้อยู่ในเกณฑ์ปกติ" }),
+        ]),
+      );
+      return;
+    }
+    active.sort((a, b) => (a.state === "OPEN" ? -1 : 0) - (b.state === "OPEN" ? -1 : 0));
+    for (const inc of active) {
+      const rule = ruleById(inc.rule_id);
+      const sevCls = inc.severity === "CRITICAL" ? "sev-crit" : inc.severity === "WARNING" ? "sev-warn" : "sev-info";
+      const meta = [
+        el("span", { text: label("scope", inc.scope) }),
+        el("span", { text: "เปิด " + thaiTime(inc.opened_at) + " · " + ago(inc.opened_at) }),
+      ];
+      const v = currentValueText(rule, inc.scope);
+      const lines = [
+        el("div", { cls: "incident-top" }, [severityBadge(inc.severity), stateBadge(inc.state), inc.data_stale ? badge("ข้อมูลล่าช้า", "badge-neutral") : null]),
+        el("h3", { text: ruleTitle(rule, inc.rule_id) }),
+        el("div", { cls: "incident-meta muted" }, meta),
+        v ? el("div", { cls: "incident-value", text: "ค่าล่าสุด: " + v + " · เกณฑ์ " + thresholdText(rule) }) : null,
+        inc.acknowledged_at ? el("div", { cls: "incident-ack", text: "รับทราบเมื่อ " + thaiTime(inc.acknowledged_at) }) : null,
+        incidentButtons(inc),
+      ];
+      box.appendChild(el("article", { cls: "card incident-card " + sevCls, attrs: { id: "incident-" + inc.id } }, lines));
+    }
+  }
+
+  // ---------- IT view ----------
+  function renderIncidentsTable() {
+    const body = $("incidentsBody");
+    clearEl(body);
+    const f = $("incidentFilter").value;
+    const list = state.incidents.filter((i) =>
+      f === "all" ? true : f === "active" ? ACTIVE_STATES.has(i.state) : i.state === f,
+    );
+    if (!list.length) {
+      const c = td("ไม่มีเหตุการณ์ในตัวกรองนี้");
+      c.colSpan = 7;
+      body.appendChild(el("tr", null, [c]));
+      return;
+    }
+    for (const inc of list) {
+      const rule = ruleById(inc.rule_id);
+      body.appendChild(
+        el("tr", null, [
+          td(el("span", { text: ruleTitle(rule, inc.rule_id), title: inc.rule_id })),
+          td(label("scope", inc.scope)),
+          td(severityBadge(inc.severity)),
+          td(el("span", null, [stateBadge(inc.state), inc.data_stale ? " ข้อมูลล่าช้า" : ""])),
+          td(el("span", { text: thaiTime(inc.opened_at), title: ago(inc.opened_at) })),
+          td(thaiTime(inc.acknowledged_at)),
+          td(incidentButtons(inc)),
+        ]),
+      );
+    }
+  }
+
+  async function toggleRule(r) {
+    if (r.enabled) {
+      const ans = await askAction({
+        title: "ปิดกฎ " + r.name,
+        context: [
+          ["กฎ", r.name + " (" + r.id + ")"],
+          ["หน่วย", label("scope", r.scope)],
+          ["ตอนนี้", r.dry_run ? "เปิด · ทดลอง (ไม่ส่งจริง)" : "เปิด · ส่งจริง"],
+        ],
+        warning: "เมื่อปิดแล้ว ระบบจะหยุดตรวจกฎนี้ ถ้าเกิดปัญหาจะไม่มีข้อความแจ้งเตือนเลย จนกว่าจะเปิดกลับ",
+        noteLabel: "เหตุผลที่ปิด (บันทึกในประวัติ)",
+        noteRequired: true,
+        confirmLabel: "ปิดกฎนี้",
+        danger: true,
+      });
+      if (!ans) return;
+      await patchRule(r, { enabled: false, change_reason: ans.note }, "ปิดกฎแล้ว: " + r.name);
+    } else {
+      const ans = await askAction({
+        title: "เปิดกฎ " + r.name,
+        context: [
+          ["กฎ", r.name + " (" + r.id + ")"],
+          ["เกณฑ์", thresholdText(r)],
+          ["โหมดหลังเปิด", r.dry_run ? "ทดลอง (ไม่ส่งจริง)" : "ส่งจริง"],
+        ],
+        warning: r.dry_run ? "" : "กฎนี้ตั้งเป็นส่งจริง เมื่อเกินเกณฑ์จะส่งข้อความไปยังปลายทางที่อนุมัติทันที",
+        noteLabel: "หมายเหตุ (ไม่บังคับ)",
+        noteRequired: false,
+        confirmLabel: "เปิดกฎ",
+      });
+      if (!ans) return;
+      const patch = { enabled: true };
+      if (ans.note) patch.change_reason = ans.note;
+      await patchRule(r, patch, "เปิดกฎแล้ว: " + r.name);
+    }
+  }
+
+  async function patchRule(r, patch, okMsg) {
+    try {
+      await apiFetch(`/api/v1/notify/rules/${encodeURIComponent(r.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(Object.assign({ expected_revision: r.revision }, patch)),
+      });
+      toast(okMsg);
+    } catch (e) {
+      showBanner("แก้กฎไม่สำเร็จ: " + errorText(e));
+    }
+    await loadAll();
+  }
+
+  async function dryRunRule(r) {
+    const suggested = String((r.threshold ?? 0) + 5);
+    const ans = await askAction({
+      title: "ทดลองกฎ " + r.name,
+      context: [["เกณฑ์", thresholdText(r)], ["ผลกระทบ", "ไม่ส่งข้อความ ไม่สร้างเหตุการณ์จริง"]],
+      noteLabel: "ค่าที่ต้องการลอง (ตัวเลข เช่น " + suggested + ")",
+      noteRequired: true,
+      confirmLabel: "ทดลอง",
+    });
+    if (!ans) return;
+    const value = Number(ans.note);
+    if (!Number.isFinite(value)) {
+      showBanner("ค่าที่ลองต้องเป็นตัวเลข");
+      return;
+    }
+    const now = new Date().toISOString();
+    try {
+      const out = await apiFetch(`/api/v1/notify/rules/${encodeURIComponent(r.id)}/dry-run`, {
+        method: "POST",
+        body: JSON.stringify({
+          snapshot: {
+            metric_key: r.metric_key,
+            scope: r.scope,
+            window_start: new Date(Date.now() - 300000).toISOString(),
+            window_end: now,
+            observed_at: now,
+            value,
+            unit: r.metric_key.includes("pct") ? "%" : /_sec$/.test(r.metric_key) ? "sec" : "count",
+            source: r.module === "MONITOR" ? "nyflow-monitor" : "nyflow-insight",
+            coverage: 1,
+            definition_version: "v1",
+          },
+        }),
+      });
+      const box = $("dryRunOutput");
+      clearEl(box);
+      box.appendChild(el("h3", { text: "ผลทดลอง: " + r.name + " ที่ค่า " + value }));
+      box.appendChild(el("pre", { cls: "code-box", text: JSON.stringify(out, null, 2) }));
+      box.classList.remove("hidden");
+      box.scrollIntoView({ block: "nearest" });
+    } catch (e) {
+      showBanner("ทดลองไม่สำเร็จ: " + errorText(e));
+    }
+  }
+
+  function renderRules() {
+    const body = $("rulesBody");
+    clearEl(body);
+    if (!state.rules.length) {
+      const c = td("ยังไม่มีกฎ");
+      c.colSpan = 6;
+      body.appendChild(el("tr", null, [c]));
+      return;
+    }
+    for (const r of state.rules) {
+      const nameCell = el("div", null, [
+        el("strong", { text: r.name }),
+        el("div", { cls: "muted small", text: r.id + " · รุ่นที่ " + r.revision }),
+      ]);
+      const avail = r.data_available
+        ? badge("พร้อม", "badge-ok")
+        : el("span", { cls: "badge badge-neutral", text: "ยังไม่มีข้อมูล", title: r.unavailable_reason || "" });
+      const status = !r.enabled
+        ? badge("ปิดอยู่", "badge-neutral")
+        : r.dry_run
+          ? badge("เปิด · ทดลอง (ไม่ส่งจริง)", "badge-info")
+          : badge("เปิด · ส่งจริง", "badge-live");
+
+      const row = el("div", { cls: "btn-row" });
+      const toggle = el("button", {
+        cls: "btn " + (r.enabled ? "btn-danger-outline" : ""),
+        text: r.enabled ? "ปิดกฎ…" : "เปิดกฎ…",
+        attrs: { type: "button" },
+      });
+      if (!r.data_available && !r.enabled) {
+        toggle.disabled = true;
+        toggle.title = "เปิดไม่ได้: ยังไม่มีข้อมูลให้ตรวจ";
+        toggle.setAttribute("aria-description", "เปิดไม่ได้เพราะยังไม่มีข้อมูลให้ตรวจ");
+      }
+      toggle.addEventListener("click", () => void toggleRule(r));
+      if (r.comparator !== "SCHEDULE" && r.data_available) {
+        const dry = el("button", { cls: "btn btn-ghost", text: "ทดลองค่า…", attrs: { type: "button" } });
+        dry.addEventListener("click", () => void dryRunRule(r));
+        row.appendChild(dry);
+      }
+      row.appendChild(toggle);
+
+      body.appendChild(
+        el("tr", null, [
+          td(nameCell),
+          td(label("module", r.module) + " · " + label("scope", r.scope)),
+          td(thresholdText(r)),
+          td(avail),
+          td(status),
+          td(row),
+        ]),
+      );
+    }
+  }
+
+  async function testRoute(rt) {
+    const ans = await askAction({
+      title: "ส่งข้อความทดสอบ",
+      context: [
+        ["ปลายทาง", rt.destination_ref],
+        ["ข้อความ", "[NYFlow Monitor | SANDBOX TEST] ทดสอบการส่งข้อความ (ไม่มีข้อมูลผู้ป่วย)"],
+      ],
+      warning: "ข้อความจะเข้ากลุ่มทดสอบจริง 1 ข้อความ ถ้าตัวส่งอยู่โหมดจริง",
+      confirmLabel: "ส่งทดสอบ",
+    });
+    if (!ans) return;
+    try {
+      const out = await apiFetch(`/api/v1/notify/routes/${encodeURIComponent(rt.id)}/test`, { method: "POST" });
+      const kind = out && out.result && out.result.kind;
+      if (kind === "accepted") toast("ส่งทดสอบสำเร็จ: " + rt.destination_ref);
+      else showBanner("ส่งทดสอบไม่สำเร็จ (" + (kind || "ไม่ทราบผล") + ") ดูประวัติการส่ง");
+    } catch (e) {
+      showBanner("ส่งทดสอบไม่สำเร็จ: " + errorText(e));
+    }
+    await loadAll();
+  }
+
+  function renderRoutes() {
+    const body = $("routesBody");
+    clearEl(body);
+    if (!state.routes.length) {
+      const c = td("ยังไม่มีปลายทาง");
+      c.colSpan = 6;
+      body.appendChild(el("tr", null, [c]));
+      return;
+    }
+    for (const rt of state.routes) {
+      const btn = el("button", { cls: "btn btn-ghost", text: "ส่งทดสอบ…", attrs: { type: "button" } });
+      if (!rt.sandbox || !rt.enabled) {
+        btn.disabled = true;
+        btn.title = !rt.sandbox ? "ทดสอบได้เฉพาะปลายทางทดสอบ" : "ปลายทางนี้ปิดอยู่";
+      }
+      btn.addEventListener("click", () => void testRoute(rt));
+      body.appendChild(
+        el("tr", null, [
+          td(el("div", null, [el("strong", { text: rt.destination_ref }), el("div", { cls: "muted small", text: rt.id })])),
+          td(label("scope", rt.unit)),
+          td((rt.severity_filter || []).map((s) => label("severity", s)).join(", ") || "-"),
+          td(rt.sandbox ? badge("ทดสอบ", "badge-info") : badge("ใช้งานจริง", "badge-live")),
+          td(rt.enabled ? "เปิด" : "ปิด"),
+          td(btn),
+        ]),
+      );
+    }
+  }
+
+  async function retryDelivery(item) {
+    const ans = await askAction({
+      title: "ส่งข้อความนี้ซ้ำ",
+      context: [
+        ["ปลายทาง", item.route_id],
+        ["สถานะเดิม", label("outbox", item.state)],
+        ["ข้อความ", (item.payload && item.payload.text) || "-"],
+      ],
+      warning: item.state === "UNKNOWN" ? "สถานะเดิมไม่ทราบผล ข้อความอาจเคยถึงปลายทางแล้ว การส่งซ้ำอาจทำให้ได้รับสองครั้ง" : "",
+      confirmLabel: "ส่งซ้ำ",
+    });
+    if (!ans) return;
+    try {
+      await apiFetch(`/api/v1/notify/deliveries/${encodeURIComponent(item.id)}/retry`, { method: "POST" });
+      toast("เข้าคิวส่งซ้ำแล้ว");
+    } catch (e) {
+      showBanner("ส่งซ้ำไม่สำเร็จ: " + errorText(e));
+    }
+    await loadAll();
+  }
+
+  function renderDeliveries() {
+    const body = $("deliveriesBody");
+    clearEl(body);
+    if (!state.outbox.length) {
+      const c = td("ยังไม่มีรายการส่ง");
+      c.colSpan = 6;
+      body.appendChild(el("tr", null, [c]));
+      return;
+    }
+    for (const item of state.outbox) {
+      const st = item.state;
+      const cls = st === "ACCEPTED_BY_PROVIDER" ? "badge-ok" : st === "DEAD_LETTER" ? "badge-crit" : st === "UNKNOWN" ? "badge-warn" : "badge-neutral";
+      const act = el("div", { cls: "btn-row" });
+      if (st === "DEAD_LETTER" || st === "UNKNOWN") {
+        const b = el("button", { cls: "btn btn-ghost", text: "ส่งซ้ำ…", attrs: { type: "button" } });
+        b.addEventListener("click", () => void retryDelivery(item));
+        act.appendChild(b);
+      }
+      const text = (item.payload && item.payload.text) || "";
+      body.appendChild(
+        el("tr", null, [
+          td(el("span", { text: thaiTime(item.next_attempt_at), title: item.id })),
+          td(item.route_id),
+          td(badge(label("outbox", st), cls)),
+          td(String(item.attempts)),
+          td(el("span", { cls: "msg-preview", text: text.length > 90 ? text.slice(0, 90) + "…" : text, title: text })),
+          td(act),
+        ]),
+      );
+    }
+  }
+
+  function renderHealth() {
+    const h = state.health;
+    const box = $("healthSummary");
+    clearEl(box);
+    if (!h) {
+      box.appendChild(el("div", { cls: "card", text: "อ่านสถานะระบบไม่ได้" }));
+      return;
+    }
+    const sch = h.scheduler || {};
+    const src = sch.lastCollectSourceHealth;
+    const srcText = !src ? "ยังไม่ได้ดึง" : src === "ok" ? "ปกติ" : "มีปัญหา (" + src + ")";
+    const items = [
+      ["บริการ Notify", h.status === "ok" ? "ทำงาน" : String(h.status), h.status === "ok" ? "ok" : "crit"],
+      ["ตัวส่งข้อความ", h.adapter_mode === "mock" ? "จำลอง (ไม่ส่งจริง)" : String(h.adapter_mode || "-").toUpperCase(), "info"],
+      ["ดึงข้อมูลล่าสุด", sch.lastCollectAt ? thaiTime(sch.lastCollectAt) + " · " + ago(sch.lastCollectAt) : "ยังไม่ได้ดึง", "info"],
+      ["แหล่งข้อมูล NYFlow-Server", srcText, src && src !== "ok" ? "crit" : "ok"],
+      ["ดึงพลาดติดกัน", String(sch.consecutiveCollectErrors ?? 0) + " ครั้ง", (sch.consecutiveCollectErrors || 0) > 0 ? "warn" : "ok"],
+      ["ข้อความค้างส่ง", String(h.outbox_backlog ?? 0) + (h.oldest_pending_age_sec ? " (เก่าสุด " + h.oldest_pending_age_sec + " วินาที)" : ""), (h.outbox_backlog || 0) > 0 ? "warn" : "ok"],
+    ];
+    for (const [k, v, tone] of items) {
+      box.appendChild(el("div", { cls: "card health-item tone-" + tone }, [el("div", { cls: "kpi-label", text: k }), el("div", { cls: "health-value", text: v })]));
+    }
+    $("healthOutput").textContent = JSON.stringify(h, null, 2);
+  }
+
+  // ---------- load ----------
   async function loadHealth() {
     try {
       const h = await fetch("/health").then((r) => r.json());
-      $("adapterBadge").textContent = "โหมด: " + (h.adapter_mode || "mock").toUpperCase();
-      $("healthOutput").textContent = JSON.stringify(h, null, 2);
+      state.health = h;
+      const mock = (h.adapter_mode || "mock") === "mock";
+      $("adapterBadge").textContent = mock ? "ตัวส่ง: จำลอง" : "ตัวส่ง: " + String(h.adapter_mode).toUpperCase();
+      $("adapterBadge").className = "badge " + (mock ? "badge-neutral" : "badge-live");
     } catch {
+      state.health = null;
       $("adapterBadge").textContent = "ออฟไลน์";
-      $("healthOutput").textContent = "ไม่สามารถอ่าน /health ได้";
+      $("adapterBadge").className = "badge badge-crit";
     }
+  }
+
+  function setConnected(connected) {
+    $("authBar").classList.toggle("hidden", connected);
+    $("sessionBar").classList.toggle("hidden", !connected);
   }
 
   async function loadAll() {
@@ -63,10 +674,12 @@
     stripHandle = window.NYFlowAlertStrip.mount($("alertStripMount"), { baseUrl: "", token });
 
     if (!token) {
-      showBanner("กรุณาใส่ Notify API Token ด้านบนเพื่อเข้าใช้งานคอนโซล");
+      setConnected(false);
+      showBanner("ใส่ Notify API Token ด้านบนเพื่อเข้าใช้งาน");
+      renderHealth();
       return;
     }
-    showBanner("");
+    setConnected(true);
 
     try {
       const [summary, incidents, rules, routes, deliveries] = await Promise.all([
@@ -76,266 +689,61 @@
         apiFetch("/api/v1/notify/routes").catch(() => []),
         apiFetch("/api/v1/notify/deliveries").catch(() => ({ outbox: [], logs: [] })),
       ]);
+      state = Object.assign(state, { incidents, rules, routes, outbox: deliveries.outbox || [] });
+      showBanner("");
 
+      const open = incidents.filter((i) => i.state === "OPEN").length;
       $("kpiActive").textContent = String(summary.active_incidents ?? 0);
+      $("kpiActiveSub").textContent = open ? "ยังไม่มีคนรับ " + open : "";
       $("kpiEnabled").textContent = `${summary.rules_enabled ?? 0} / ${summary.rules_total ?? 0}`;
       $("kpiUnavailable").textContent = String(summary.rules_unavailable ?? 0);
-      const pendingCount = (summary.outbox_counts?.PENDING || 0) + (summary.outbox_counts?.RETRY_WAIT || 0);
-      $("kpiOutbox").textContent = String(pendingCount);
+      const pending = (summary.outbox_counts?.PENDING || 0) + (summary.outbox_counts?.RETRY_WAIT || 0);
+      $("kpiOutbox").textContent = String(pending);
 
-      renderIncidents(incidents);
-      renderRules(rules);
-      renderRoutes(routes);
-      renderDeliveries(deliveries.outbox || []);
-    } catch (err) {
-      showBanner("ไม่สามารถโหลดข้อมูลได้: " + err.message);
+      renderUnitCards();
+      renderIncidentsTable();
+      renderRules();
+      renderRoutes();
+      renderDeliveries();
+      $("lastUpdated").textContent = "อัปเดต " + fmtTime.format(new Date()) + " น.";
+    } catch (e) {
+      if (e.message === "http_401" || e.message === "unauthorized") setConnected(false);
+      showBanner("โหลดข้อมูลไม่ได้: " + errorText(e));
     }
+    renderHealth();
   }
 
-  function renderIncidents(list) {
-    const body = $("incidentsBody");
-    clearEl(body);
-    if (!list.length) {
-      const tr = document.createElement("tr");
-      const c = td("ยังไม่มีเหตุการณ์");
-      c.colSpan = 7;
-      tr.appendChild(c);
-      body.appendChild(tr);
-      return;
-    }
-    for (const inc of list) {
-      const tr = document.createElement("tr");
-      tr.appendChild(td(inc.rule_id));
-      tr.appendChild(td(inc.scope));
-      const sevCell = document.createElement("td");
-      sevCell.appendChild(badge(inc.severity, inc.severity === "CRITICAL" ? "badge-crit" : "badge-warn"));
-      tr.appendChild(sevCell);
-      tr.appendChild(td(inc.state + (inc.data_stale ? " (STALE)" : "")));
-      tr.appendChild(td(inc.opened_at || "-"));
-      tr.appendChild(td(inc.acknowledged_at || "-"));
-
-      const act = document.createElement("td");
-      const row = document.createElement("div");
-      row.className = "btn-row";
-
-      if (inc.state === "OPEN" || inc.state === "ACKNOWLEDGED") {
-        const ackBtn = document.createElement("button");
-        ackBtn.className = "btn";
-        ackBtn.textContent = "รับทราบ (ACK)";
-        ackBtn.addEventListener("click", async () => {
-          const note = window.prompt("ระบุบันทึกการดำเนินการ (Action Note):");
-          if (!note) return;
-          try {
-            await apiFetch(`/api/v1/notify/incidents/${encodeURIComponent(inc.id)}/ack`, {
-              method: "POST",
-              body: JSON.stringify({ action_note: note }),
-            });
-            await loadAll();
-          } catch (e) {
-            showBanner("ACK ไม่สำเร็จ: " + e.message);
-          }
-        });
-        row.appendChild(ackBtn);
-
-        const resBtn = document.createElement("button");
-        resBtn.className = "btn";
-        resBtn.textContent = "ปิดด้วยตนเอง";
-        resBtn.addEventListener("click", async () => {
-          const reason = window.prompt("ระบุเหตุผลการปิดเหตุการณ์ด้วยตนเอง (บังคับ):");
-          if (!reason) return;
-          try {
-            await apiFetch(`/api/v1/notify/incidents/${encodeURIComponent(inc.id)}/resolve`, {
-              method: "POST",
-              body: JSON.stringify({ reason }),
-            });
-            await loadAll();
-          } catch (e) {
-            showBanner("ปิดเหตุการณ์ไม่สำเร็จ: " + e.message);
-          }
-        });
-        row.appendChild(resBtn);
-      }
-      act.appendChild(row);
-      tr.appendChild(act);
-      body.appendChild(tr);
-    }
+  // ---------- routing: #/ (unit) and #/it/<tab> ----------
+  function route() {
+    const m = /^#\/it(?:\/([a-z]+))?/.exec(location.hash);
+    const isIt = !!m;
+    const tab = isIt && IT_TABS.includes(m[1]) ? m[1] : "overview";
+    $("view-unit").classList.toggle("hidden", isIt);
+    $("view-it").classList.toggle("hidden", !isIt);
+    $("viewLinkUnit").setAttribute("aria-current", isIt ? "false" : "page");
+    $("viewLinkIt").setAttribute("aria-current", isIt ? "page" : "false");
+    document.querySelectorAll(".tab").forEach((t) => {
+      const on = t.dataset.tab === tab;
+      t.classList.toggle("active", on);
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+    });
+    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("hidden", p.id !== "panel-" + tab));
   }
 
-  function renderRules(rules) {
-    const body = $("rulesBody");
-    clearEl(body);
-    for (const r of rules) {
-      const tr = document.createElement("tr");
-      tr.appendChild(td(`${r.id} (rev ${r.revision})`));
-      tr.appendChild(td(r.module));
-      tr.appendChild(td(r.name));
-      tr.appendChild(td(r.threshold !== null ? `${r.comparator} ${r.threshold}` : r.comparator));
-
-      const avail = document.createElement("td");
-      avail.appendChild(
-        r.data_available
-          ? badge("พร้อม", "badge-ok")
-          : badge("UNAVAILABLE: " + (r.unavailable_reason || "รอข้อมูล"), "badge-crit"),
-      );
-      tr.appendChild(avail);
-
-      const mode = document.createElement("td");
-      mode.appendChild(
-        badge(
-          `${r.enabled ? "ENABLED" : "DISABLED"} · ${r.dry_run ? "DRY-RUN" : "LIVE"}`,
-          r.enabled ? "badge-info" : "badge-warn",
-        ),
-      );
-      tr.appendChild(mode);
-
-      const act = document.createElement("td");
-      const row = document.createElement("div");
-      row.className = "btn-row";
-
-      const toggleBtn = document.createElement("button");
-      toggleBtn.className = "btn";
-      toggleBtn.textContent = r.enabled ? "ปิดกฎ" : "เปิดกฎ";
-      toggleBtn.disabled = !r.data_available && !r.enabled;
-      toggleBtn.addEventListener("click", async () => {
-        try {
-          await apiFetch(`/api/v1/notify/rules/${encodeURIComponent(r.id)}`, {
-            method: "PATCH",
-            body: JSON.stringify({ expected_revision: r.revision, enabled: !r.enabled }),
-          });
-          await loadAll();
-        } catch (e) {
-          showBanner("แก้กฎไม่สำเร็จ: " + e.message);
-        }
-      });
-      row.appendChild(toggleBtn);
-
-      if (r.comparator !== "SCHEDULE") {
-        const dryBtn = document.createElement("button");
-        dryBtn.className = "btn";
-        dryBtn.textContent = "ทดสอบ Dry-Run";
-        dryBtn.addEventListener("click", async () => {
-          const valStr = window.prompt(`กรอกค่าจำลองสำหรับ ${r.metric_key}:`, String((r.threshold ?? 0) + 5));
-          if (valStr === null) return;
-          const now = new Date().toISOString();
-          const winStart = new Date(Date.now() - 300000).toISOString();
-          try {
-            const out = await apiFetch(`/api/v1/notify/rules/${encodeURIComponent(r.id)}/dry-run`, {
-              method: "POST",
-              body: JSON.stringify({
-                snapshot: {
-                  metric_key: r.metric_key,
-                  scope: r.scope,
-                  window_start: winStart,
-                  window_end: now,
-                  observed_at: now,
-                  value: Number(valStr),
-                  unit: r.metric_key.includes("pct") ? "%" : "count",
-                  source: r.module === "MONITOR" ? "nyflow-monitor" : "nyflow-insight",
-                  coverage: 1,
-                  definition_version: "v1",
-                },
-              }),
-            });
-            const box = $("dryRunOutput");
-            box.classList.remove("hidden");
-            box.textContent = `ผล Dry-Run (${r.id}):\n` + JSON.stringify(out, null, 2);
-          } catch (e) {
-            showBanner("Dry-Run ไม่สำเร็จ: " + e.message);
-          }
-        });
-        row.appendChild(dryBtn);
-      }
-
-      act.appendChild(row);
-      tr.appendChild(act);
-      body.appendChild(tr);
-    }
-  }
-
-  function renderRoutes(routes) {
-    const body = $("routesBody");
-    clearEl(body);
-    for (const rt of routes) {
-      const tr = document.createElement("tr");
-      tr.appendChild(td(rt.id));
-      tr.appendChild(td(rt.unit));
-      tr.appendChild(td(rt.destination_ref));
-      tr.appendChild(td(rt.sandbox ? "SANDBOX" : "PRODUCTION"));
-      tr.appendChild(td(rt.enabled ? "เปิดใช้งาน" : "ปิด"));
-
-      const act = document.createElement("td");
-      const btn = document.createElement("button");
-      btn.className = "btn";
-      btn.textContent = "ส่งทดสอบ Sandbox";
-      btn.disabled = !rt.sandbox || !rt.enabled;
-      btn.addEventListener("click", async () => {
-        try {
-          const out = await apiFetch(`/api/v1/notify/routes/${encodeURIComponent(rt.id)}/test`, {
-            method: "POST",
-          });
-          showBanner(`ทดสอบส่ง Sandbox (${rt.id}) สำเร็จ: ${out.result?.kind}`);
-        } catch (e) {
-          showBanner("ทดสอบ Sandbox ไม่สำเร็จ: " + e.message);
-        }
-      });
-      act.appendChild(btn);
-      tr.appendChild(act);
-      body.appendChild(tr);
-    }
-  }
-
-  function renderDeliveries(outbox) {
-    const body = $("deliveriesBody");
-    clearEl(body);
-    if (!outbox.length) {
-      const tr = document.createElement("tr");
-      const c = td("ยังไม่มีรายการส่ง");
-      c.colSpan = 6;
-      tr.appendChild(c);
-      body.appendChild(tr);
-      return;
-    }
-    for (const item of outbox) {
-      const tr = document.createElement("tr");
-      tr.appendChild(td(item.id.slice(0, 8)));
-      tr.appendChild(td(item.route_id));
-      tr.appendChild(td(item.state));
-      tr.appendChild(td(String(item.attempts)));
-      tr.appendChild(td((item.payload?.text || "").slice(0, 80)));
-
-      const act = document.createElement("td");
-      if (item.state === "DEAD_LETTER" || item.state === "UNKNOWN") {
-        const btn = document.createElement("button");
-        btn.className = "btn";
-        btn.textContent = "ลองส่งใหม่";
-        btn.addEventListener("click", async () => {
-          try {
-            await apiFetch(`/api/v1/notify/deliveries/${encodeURIComponent(item.id)}/retry`, {
-              method: "POST",
-            });
-            await loadAll();
-          } catch (e) {
-            showBanner("Retry ไม่สำเร็จ: " + e.message);
-          }
-        });
-        act.appendChild(btn);
-      }
-      tr.appendChild(act);
-      body.appendChild(tr);
-    }
-  }
-
-  // Tab switching
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-      btn.classList.add("active");
-      const target = btn.getAttribute("data-tab");
-      document.querySelectorAll(".panel").forEach((p) => {
-        p.classList.toggle("hidden", p.id !== "panel-" + target);
-      });
+  const tabs = Array.from(document.querySelectorAll(".tab"));
+  tabs.forEach((btn, i) => {
+    btn.addEventListener("click", () => { location.hash = "#/it/" + btn.dataset.tab; });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      location.hash = "#/it/" + next.dataset.tab;
+      next.focus();
     });
   });
+  window.addEventListener("hashchange", route);
+
+  $("incidentFilter").addEventListener("change", renderIncidentsTable);
 
   $("connectBtn").addEventListener("click", () => {
     const val = $("tokenInput").value.trim();
@@ -345,7 +753,18 @@
     $("tokenInput").value = "";
     void loadAll();
   });
-
+  $("tokenInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("connectBtn").click();
+  });
+  $("changeTokenBtn").addEventListener("click", () => {
+    setConnected(false);
+    $("tokenInput").focus();
+  });
   $("refreshBtn").addEventListener("click", () => void loadAll());
+
+  route();
   void loadAll();
+  refreshTimer = setInterval(() => {
+    if (!document.hidden && !$("actionDialog").open) void loadAll();
+  }, REFRESH_MS);
 })();

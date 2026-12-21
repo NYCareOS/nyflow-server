@@ -35,6 +35,7 @@ const PatchRuleBodySchema = z.object({
   enabled: z.boolean().optional(),
   dry_run: z.boolean().optional(),
   cooldown_sec: z.number().int().min(0).optional(),
+  change_reason: z.string().trim().min(1).max(500).optional(),
 });
 const DryRunBodySchema = z.object({
   snapshot: MetricSnapshotInputSchema,
@@ -214,12 +215,13 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
       if (method === "PATCH" && patchRuleMatch?.[1]) {
         const body = PatchRuleBodySchema.safeParse(await readJsonBody(req));
         if (!body.success) return sendJson(res, 400, { error: "invalid_rule_patch" });
-        const { expected_revision, ...patch } = body.data;
+        const { expected_revision, change_reason, ...patch } = body.data;
         const r = await opts.api.updateRule({
           actor,
           ruleId: decodeURIComponent(patchRuleMatch[1]),
           expectedRevision: expected_revision,
           patch,
+          changeReason: change_reason,
           nowIso,
         });
         return sendJson(res, r.status, r.status === 200 ? r.data : { error: r.error });

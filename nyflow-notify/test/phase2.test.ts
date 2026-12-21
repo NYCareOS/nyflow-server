@@ -384,6 +384,25 @@ describe("Phase 2 — Scheduler, HTTP Server, RBAC & Alert Strip", () => {
       });
       assert.equal(patchRes.status, 409);
 
+      // 4b. Disabling a rule records the operator's change_reason in the audit trail
+      const ins002 = await store.getRule("INS-002");
+      assert.ok(ins002);
+      const disableRes = await fetch(`${baseUrl}/api/v1/notify/rules/INS-002`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Notify-Token": "admin-secret-token-1" },
+        body: JSON.stringify({ expected_revision: ins002.revision, enabled: false, change_reason: "ทดสอบปิดชั่วคราว" }),
+      });
+      assert.equal(disableRes.status, 200);
+      const audit = await store.listAuditLogs();
+      const lastRuleAudit = [...audit].reverse().find((a) => a.action === "rule.update");
+      assert.equal(lastRuleAudit?.redacted_before_after["change_reason"], "ทดสอบปิดชั่วคราว");
+      const reenable = await fetch(`${baseUrl}/api/v1/notify/rules/INS-002`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Notify-Token": "admin-secret-token-1" },
+        body: JSON.stringify({ expected_revision: ins002.revision + 1, enabled: true }),
+      });
+      assert.equal(reenable.status, 200);
+
       // 5. Dry-run endpoint works without creating new incidents
       const dryRes = await fetch(`${baseUrl}/api/v1/notify/rules/INS-002/dry-run`, {
         method: "POST",

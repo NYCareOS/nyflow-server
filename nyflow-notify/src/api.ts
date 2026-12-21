@@ -365,6 +365,8 @@ export class NotifyApiService {
       readonly dry_run?: boolean | undefined;
       readonly cooldown_sec?: number | undefined;
     };
+    /** Optional human reason recorded in the audit trail (console requires it when disabling a rule). */
+    readonly changeReason?: string | undefined;
     readonly nowIso: string;
   }): Promise<ApiResponse<AlertRule>> {
     const auth = authorize(args.actor, "rules:write");
@@ -400,6 +402,7 @@ export class NotifyApiService {
       redacted_before_after: redactSecrets({
         before: existing as unknown as Record<string, unknown>,
         after: next as unknown as Record<string, unknown>,
+        ...(args.changeReason ? { change_reason: args.changeReason } : {}),
       }),
       created_at: args.nowIso,
     });

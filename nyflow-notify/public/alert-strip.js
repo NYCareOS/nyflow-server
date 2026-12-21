@@ -1,6 +1,10 @@
 (function () {
   "use strict";
 
+  const SEV = { INFO: "ข้อมูล", WATCH: "เฝ้าดู", WARNING: "เฝ้าระวัง", CRITICAL: "วิกฤต" };
+  const STATE = { OPEN: "ยังไม่มีคนรับ", ACKNOWLEDGED: "รับทราบแล้ว", RECOVERY_PENDING: "กำลังกลับสู่ปกติ" };
+  const SCOPE = { INFRA: "ระบบ IT", HOSPITAL: "ทั้ง รพ." };
+
   function clearNode(el) {
     while (el.firstChild) el.removeChild(el.firstChild);
   }
@@ -19,11 +23,13 @@
     clearNode(el);
     const bar = document.createElement("div");
     bar.className = "nyflow-alert-strip";
+    bar.setAttribute("role", "status");
 
     try {
       const res = await fetch(baseUrl + "/api/v1/notify/alert-strip" + qs, { headers });
       if (res.status === 401 || res.status === 403) {
-        bar.textContent = "แถบแจ้งเตือน: กรุณาเชื่อมต่อด้วย Token ที่มีสิทธิ์เพื่อดูเหตุการณ์ล่าสุด";
+        bar.className = "nyflow-alert-strip strip-neutral";
+        bar.textContent = "แถบแจ้งเตือน: เชื่อมต่อด้วย Token ที่มีสิทธิ์เพื่อดูเหตุการณ์ล่าสุด";
         el.appendChild(bar);
         return;
       }
@@ -33,14 +39,17 @@
 
       if (active.length === 0) {
         bar.className = "nyflow-alert-strip strip-ok";
-        bar.textContent = "สถานะแจ้งเตือน: ปกติ (ไม่มีเหตุการณ์ค้างดำเนินการ)";
+        bar.textContent = "สถานะแจ้งเตือน: ปกติ ไม่มีเหตุการณ์ค้าง";
       } else {
         const hasCrit = active.some((a) => a.severity === "CRITICAL");
         bar.className = hasCrit ? "nyflow-alert-strip strip-critical" : "nyflow-alert-strip";
         const summary = active
-          .map((a) => `[${a.severity}] ${a.rule_name} (${a.scope}) — ${a.state}${a.data_stale ? " [STALE]" : ""}`)
+          .map(
+            (a) =>
+              `${SEV[a.severity] || a.severity}: ${a.rule_name} (${SCOPE[a.scope] || a.scope}) · ${STATE[a.state] || a.state}${a.data_stale ? " · ข้อมูลล่าช้า" : ""}`,
+          )
           .join(" | ");
-        bar.textContent = `แจ้งเตือนค้างดำเนินการ (${active.length}): ${summary}`;
+        bar.textContent = `เหตุการณ์ค้าง ${active.length} รายการ · ${summary}`;
       }
     } catch {
       bar.className = "nyflow-alert-strip strip-critical";

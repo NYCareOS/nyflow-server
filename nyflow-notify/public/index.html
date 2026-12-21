@@ -3,142 +3,171 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NYFlow Notify Console — โรงพยาบาลน้ำยืน</title>
+  <title>NYFlow Notify · โรงพยาบาลน้ำยืน</title>
   <link rel="stylesheet" href="/console.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <h1>NYFlow Notify Console</h1>
-      <span id="adapterBadge" class="badge badge-info">กำลังตรวจโหมด...</span>
+      <h1>NYFlow Notify <span class="brand-sub">รพ.น้ำยืน</span></h1>
+      <span id="adapterBadge" class="badge badge-neutral">กำลังตรวจโหมด...</span>
     </div>
-    <div class="auth-bar">
+
+    <nav class="view-switch" aria-label="เลือกมุมมอง">
+      <a id="viewLinkUnit" href="#/" class="view-link">หน้างาน</a>
+      <a id="viewLinkIt" href="#/it/overview" class="view-link">ตั้งค่าและตรวจระบบ (IT)</a>
+    </nav>
+
+    <div id="authBar" class="auth-bar">
+      <label for="tokenInput" class="sr-only">Notify API Token</label>
       <input id="tokenInput" type="password" placeholder="ใส่ Notify API Token" autocomplete="off" />
       <button id="connectBtn" class="btn btn-primary" type="button">เชื่อมต่อ</button>
+    </div>
+    <div id="sessionBar" class="session-bar hidden">
+      <span class="muted" id="lastUpdated">ยังไม่ได้โหลด</span>
       <button id="refreshBtn" class="btn" type="button">รีเฟรช</button>
+      <button id="changeTokenBtn" class="btn btn-ghost" type="button">เปลี่ยน Token</button>
     </div>
   </header>
 
   <div id="alertStripMount" class="strip-wrap"></div>
 
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="overview" type="button">ภาพรวม</button>
-    <button class="tab" data-tab="incidents" type="button">เหตุการณ์</button>
-    <button class="tab" data-tab="rules" type="button">กฎแจ้งเตือน</button>
-    <button class="tab" data-tab="routes" type="button">เส้นทางส่ง</button>
-    <button class="tab" data-tab="deliveries" type="button">ประวัติการส่ง</button>
-    <button class="tab" data-tab="health" type="button">สุขภาพระบบ</button>
-  </nav>
-
   <main class="container">
-    <div id="statusBanner" class="banner hidden"></div>
+    <div id="statusBanner" class="banner hidden" role="alert"></div>
 
-    <section id="panel-overview" class="panel">
-      <div class="kpi-grid">
-        <div class="card"><div class="kpi-label">เหตุการณ์ค้างดำเนินการ</div><div id="kpiActive" class="kpi-value">-</div></div>
-        <div class="card"><div class="kpi-label">กฎที่เปิดใช้งาน</div><div id="kpiEnabled" class="kpi-value">-</div></div>
-        <div class="card"><div class="kpi-label">กฎที่ข้อมูลยังไม่พร้อม</div><div id="kpiUnavailable" class="kpi-value">-</div></div>
-        <div class="card"><div class="kpi-label">งานรอส่ง (Outbox)</div><div id="kpiOutbox" class="kpi-value">-</div></div>
+    <!-- มุมมองหน้างาน: ตอบแค่ "มีอะไรผิดปกติ และเป็นของฉันไหม" -->
+    <section id="view-unit" class="view" aria-labelledby="unitHeading">
+      <div class="view-head">
+        <h2 id="unitHeading" tabindex="-1">เหตุการณ์ที่ยังต้องดูแล</h2>
+        <p class="muted">แสดงเฉพาะเหตุการณ์ที่ยังไม่ปิด เวลาเป็นเวลาไทย</p>
       </div>
+      <div id="unitCards" class="card-list"></div>
       <div class="card note-box">
-        <strong>หลักความปลอดภัย:</strong> ระบบนี้สนับสนุนงานบริหารจากยอดรวมเท่านั้น ไม่ใช่ระบบ clinical alarm และไม่ส่ง HN/VN/ชื่อผู้ป่วย/UID ออกภายนอก การรับทราบ (ACK) ใช้ยืนยันว่าเห็นเหตุการณ์แล้ว ไม่ถือว่าปิดปัญหา
+        <strong>หลักความปลอดภัย:</strong> ระบบนี้ช่วยงานบริหารจากยอดรวมเท่านั้น ไม่ใช่สัญญาณเตือนทางคลินิก และไม่ส่ง HN/VN/ชื่อผู้ป่วย/UID ออกภายนอก
+        <br />การกด <strong>รับทราบ</strong> คือยืนยันว่าเห็นแล้วและกำลังดูแล ระบบยังเฝ้าต่อ เหตุการณ์จะปิดเองเมื่อค่ากลับสู่ปกติ
       </div>
     </section>
 
-    <section id="panel-incidents" class="panel hidden">
-      <div class="panel-head">
-        <h2>รายการเหตุการณ์ (Incidents)</h2>
+    <!-- มุมมอง IT: ตั้งค่าและตรวจระบบ -->
+    <section id="view-it" class="view hidden" aria-label="ตั้งค่าและตรวจระบบ">
+      <div class="tabs" role="tablist" aria-label="ส่วนของระบบ">
+        <button class="tab" role="tab" id="tab-overview" aria-controls="panel-overview" data-tab="overview" type="button">ภาพรวม</button>
+        <button class="tab" role="tab" id="tab-incidents" aria-controls="panel-incidents" data-tab="incidents" type="button">เหตุการณ์</button>
+        <button class="tab" role="tab" id="tab-rules" aria-controls="panel-rules" data-tab="rules" type="button">กฎแจ้งเตือน</button>
+        <button class="tab" role="tab" id="tab-routes" aria-controls="panel-routes" data-tab="routes" type="button">ปลายทางส่ง</button>
+        <button class="tab" role="tab" id="tab-deliveries" aria-controls="panel-deliveries" data-tab="deliveries" type="button">ประวัติการส่ง</button>
+        <button class="tab" role="tab" id="tab-health" aria-controls="panel-health" data-tab="health" type="button">สุขภาพระบบ</button>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Rule</th>
-              <th>หน่วยงาน</th>
-              <th>ระดับ</th>
-              <th>สถานะ</th>
-              <th>เวลาเปิด</th>
-              <th>รับทราบ (ACK)</th>
-              <th>จัดการ</th>
-            </tr>
-          </thead>
-          <tbody id="incidentsBody"></tbody>
-        </table>
-      </div>
-    </section>
 
-    <section id="panel-rules" class="panel hidden">
-      <div class="panel-head">
-        <h2>กฎแจ้งเตือน (MVP Rules)</h2>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>รหัส</th>
-              <th>โมดูล</th>
-              <th>ชื่อกฎ</th>
-              <th>เกณฑ์</th>
-              <th>ความพร้อมข้อมูล</th>
-              <th>โหมด</th>
-              <th>จัดการ</th>
-            </tr>
-          </thead>
-          <tbody id="rulesBody"></tbody>
-        </table>
-      </div>
-      <pre id="dryRunOutput" class="code-box hidden"></pre>
-    </section>
+      <section id="panel-overview" class="panel" role="tabpanel" aria-labelledby="tab-overview">
+        <div class="kpi-grid">
+          <a class="card kpi-link" href="#/it/incidents"><div class="kpi-label">เหตุการณ์ยังไม่ปิด</div><div id="kpiActive" class="kpi-value">-</div><div id="kpiActiveSub" class="kpi-sub"></div></a>
+          <a class="card kpi-link" href="#/it/rules"><div class="kpi-label">กฎที่เปิดใช้</div><div id="kpiEnabled" class="kpi-value">-</div></a>
+          <a class="card kpi-link" href="#/it/rules"><div class="kpi-label">กฎที่ยังไม่มีข้อมูล</div><div id="kpiUnavailable" class="kpi-value">-</div></a>
+          <a class="card kpi-link" href="#/it/deliveries"><div class="kpi-label">ข้อความรอส่ง</div><div id="kpiOutbox" class="kpi-value">-</div></a>
+        </div>
+        <div class="card help-box">
+          <h3>คำศัพท์ในหน้านี้</h3>
+          <dl>
+            <dt>ทดลอง (ไม่ส่งจริง)</dt><dd>กฎทำงานและบันทึกผล แต่ไม่ส่งข้อความออก LINE</dd>
+            <dt>ส่งจริง</dt><dd>เมื่อเกินเกณฑ์ ระบบส่งข้อความไปยังปลายทางที่อนุมัติแล้ว</dd>
+            <dt>ปลายทางทดสอบ</dt><dd>กลุ่ม LINE สำหรับทดสอบ ไม่ใช่กลุ่มใช้งานจริง</dd>
+            <dt>รุ่นของกฎ</dt><dd>เลขที่เพิ่มทุกครั้งที่แก้ กันคนสองคนแก้ทับกัน</dd>
+          </dl>
+        </div>
+      </section>
 
-    <section id="panel-routes" class="panel hidden">
-      <div class="panel-head">
-        <h2>เส้นทางและกลุ่มผู้รับ (Approved Routes)</h2>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Route ID</th>
-              <th>หน่วยงาน</th>
-              <th>ปลายทาง</th>
-              <th>ประเภท</th>
-              <th>สถานะ</th>
-              <th>ทดสอบ Sandbox</th>
-            </tr>
-          </thead>
-          <tbody id="routesBody"></tbody>
-        </table>
-      </div>
-    </section>
+      <section id="panel-incidents" class="panel hidden" role="tabpanel" aria-labelledby="tab-incidents">
+        <div class="panel-head">
+          <h2>เหตุการณ์ทั้งหมด</h2>
+          <label class="filter">แสดง
+            <select id="incidentFilter">
+              <option value="active">ยังไม่ปิด</option>
+              <option value="all">ทั้งหมด</option>
+              <option value="RESOLVED">ปิดแล้ว</option>
+            </select>
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption class="sr-only">รายการเหตุการณ์แจ้งเตือน</caption>
+            <thead>
+              <tr><th>กฎ</th><th>หน่วย</th><th>ระดับ</th><th>สถานะ</th><th>เปิดเมื่อ</th><th>รับทราบเมื่อ</th><th>จัดการ</th></tr>
+            </thead>
+            <tbody id="incidentsBody"></tbody>
+          </table>
+        </div>
+      </section>
 
-    <section id="panel-deliveries" class="panel hidden">
-      <div class="panel-head">
-        <h2>คิวและประวัติการส่ง (Redacted Outbox)</h2>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Outbox ID</th>
-              <th>Route</th>
-              <th>สถานะ</th>
-              <th>ครั้งที่ลอง</th>
-              <th>ข้อความ (ย่อ)</th>
-              <th>จัดการ</th>
-            </tr>
-          </thead>
-          <tbody id="deliveriesBody"></tbody>
-        </table>
-      </div>
-    </section>
+      <section id="panel-rules" class="panel hidden" role="tabpanel" aria-labelledby="tab-rules">
+        <div class="panel-head"><h2>กฎแจ้งเตือน</h2></div>
+        <div class="table-wrap">
+          <table>
+            <caption class="sr-only">กฎแจ้งเตือนและสถานะ</caption>
+            <thead>
+              <tr><th>กฎ</th><th>หมวด</th><th>เกณฑ์</th><th>ข้อมูล</th><th>สถานะ</th><th>จัดการ</th></tr>
+            </thead>
+            <tbody id="rulesBody"></tbody>
+          </table>
+        </div>
+        <div id="dryRunOutput" class="card result-box hidden" role="status"></div>
+      </section>
 
-    <section id="panel-health" class="panel hidden">
-      <div class="panel-head">
-        <h2>สุขภาพระบบและตัวดึงข้อมูล</h2>
-      </div>
-      <pre id="healthOutput" class="code-box">กำลังโหลด...</pre>
+      <section id="panel-routes" class="panel hidden" role="tabpanel" aria-labelledby="tab-routes">
+        <div class="panel-head"><h2>ปลายทางส่งที่อนุมัติแล้ว</h2></div>
+        <div class="table-wrap">
+          <table>
+            <caption class="sr-only">ปลายทางส่งข้อความ</caption>
+            <thead>
+              <tr><th>ปลายทาง</th><th>หน่วย</th><th>ระดับที่ส่ง</th><th>ประเภท</th><th>สถานะ</th><th>ทดสอบ</th></tr>
+            </thead>
+            <tbody id="routesBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="panel-deliveries" class="panel hidden" role="tabpanel" aria-labelledby="tab-deliveries">
+        <div class="panel-head"><h2>ประวัติการส่ง (ตัดข้อมูลอ่อนไหวแล้ว)</h2></div>
+        <div class="table-wrap">
+          <table>
+            <caption class="sr-only">คิวและประวัติการส่งข้อความ</caption>
+            <thead>
+              <tr><th>เวลา</th><th>ปลายทาง</th><th>สถานะ</th><th>ครั้งที่ลอง</th><th>ข้อความ (ย่อ)</th><th>จัดการ</th></tr>
+            </thead>
+            <tbody id="deliveriesBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="panel-health" class="panel hidden" role="tabpanel" aria-labelledby="tab-health">
+        <div class="panel-head"><h2>สุขภาพระบบและตัวดึงข้อมูล</h2></div>
+        <div id="healthSummary" class="health-grid"></div>
+        <details class="card">
+          <summary>ข้อมูลดิบ (สำหรับ IT)</summary>
+          <pre id="healthOutput" class="code-box">กำลังโหลด...</pre>
+        </details>
+      </section>
     </section>
   </main>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <dialog id="actionDialog" aria-labelledby="dialogTitle">
+    <div class="dialog-body">
+      <h2 id="dialogTitle"></h2>
+      <dl id="dialogContext" class="dialog-context"></dl>
+      <p id="dialogWarning" class="dialog-warning hidden"></p>
+      <label id="dialogNoteWrap" class="dialog-note">
+        <span id="dialogNoteLabel"></span>
+        <textarea id="dialogNote" rows="3" maxlength="500"></textarea>
+        <span id="dialogNoteError" class="field-error hidden">กรุณากรอกช่องนี้</span>
+      </label>
+      <div class="dialog-actions">
+        <button id="dialogCancel" class="btn" type="button">ยกเลิก</button>
+        <button id="dialogConfirm" class="btn btn-primary" type="button"></button>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/alert-strip.js"></script>
   <script src="/console.js"></script>
