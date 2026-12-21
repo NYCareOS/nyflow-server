@@ -613,14 +613,21 @@ async function doInlineLookup() {
   }
   bindState = {hn: r.hn, vn: null};
   let html = r.was_thai_converted ? `<div class="tag warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
+  if (r.zero_pii) {
+    html += `<div class="tag ok" style="margin-top:4px">ฐานสำรอง HiWin (Zero-PII) · ยืนยันชื่อบน HI7</div>`;
+  }
   if (!r.visits || !r.visits.length) {
     html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${esc(r.hn)}</b> (กด «บันทึก HN ไว้ก่อน» ได้)</div>`;
   } else {
     if (r.multiple) html += `<div class="tag warn" style="margin-top:4px">พบ ${r.count} Visits · กรุณาเลือก Visit ที่ต้องการ</div>`;
     r.visits.forEach(v => {
       const boundTag = v.already_bound ? ' <span class="tag ok">ผูกแล้ว</span>' : '';
+      const regTime = v.registered_at ? new Date(v.registered_at).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'}) : '-';
+      const sub = r.zero_pii
+        ? `เปิด Visit ${esc(regTime)} น. · ยืนยันชื่อบน HI7`
+        : `${esc(v.display_name)} · เกิด ${esc(v.birthdate || '-')}`;
       html += `<div class="visit" data-vn="${esc(v.vn)}"><b>VN ${esc(v.vn)}</b> (${esc(v.service_point)})${boundTag}` +
-        `<br><span class="muted">${esc(v.display_name)} · เกิด ${esc(v.birthdate || '-')}</span></div>`;
+        `<br><span class="muted">${sub}</span></div>`;
     });
     if (r.visits.length === 1) bindState.vn = r.visits[0].vn;
   }

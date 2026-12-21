@@ -76,6 +76,20 @@ docker compose ps
 - ห้องบัตรหรือ ER ใช้ nyflow-link/windows-bridge/install-bridge.cmd ดู README ในโฟลเดอร์เดียวกัน ตั้ง SERVER_URL ผ่านช่องทางที่ป้องกันไว้ ใช้ BRIDGE_TOKEN จาก .env และตั้ง WORKSTATION_ID ให้ตรงจุดบริการ ER ปิดโหมด Popup ห้องบัตรก่อนเปิดหน้าคัดกรอง
 - แจกเฉพาะโฟลเดอร์โปรแกรมที่ต้องใช้ให้แต่ละจุด ไม่แจก .env ทั้งชุด โปรแกรม Windows ต้องติดตั้งบนคอมที่ต่อเครื่องอ่านหรือแสดงป้ายแยกจาก Docker
 
+## การต่อ NYFlow Link (ER / ห้องบัตร) กับฐานสำรอง HiWin แบบ Zero-PII
+
+ค่าเริ่มต้นของ `link-app` ทำงานในโหมดทดสอบ (`LINK_DEMO_MODE=true`, เว้น `LINK_HIWIN_HOST` ว่าง) เมื่อต้องการดึง `VN` วันนี้จากฐานสำรอง HiWin แบบเรียลไทม์ (ไม่ดึงชื่อ-สกุลออกจาก HiWin):
+
+1. ให้ฝ่าย IT รัน `nyflow-link/sql/create-link-user.sql` บนฐานสำรอง HiWin เพื่อสร้างบัญชีอ่านอย่างเดียว `nyflow_link_ro` (สิทธิ์ `SELECT` เฉพาะ 4 คอลัมน์ของ `ovst`: `vn, hn, vstdttm, cln`)
+2. ตั้งค่าใน `.env`:
+   - `LINK_HIWIN_HOST`, `LINK_HIWIN_PORT=3306`, `LINK_HIWIN_DB`, `LINK_HIWIN_USER=nyflow_link_ro`, `LINK_HIWIN_PASSWORD`
+   - ตั้ง `LINK_DEMO_MODE=false` และ `LINK_BIND=<IP-เซิร์ฟเวอร์ในวง รพ.>` เมื่อพร้อมใช้หน้างาน
+3. ทดสอบสิทธิ์ก่อนเปิดใช้จริง:
+   ```sh
+   docker compose run --rm link-app --check-hiwin
+   ```
+4. สั่งเริ่มบริการใหม่: `docker compose up -d --build link-app`
+
 ## ขอบเขต
 
 Notify อ่านยอดรวมจาก Server เท่านั้น กฎเริ่มต้นปิดและทดลองส่งจำลอง ไม่มีการอ่านฐาน Link และไม่มีการส่ง ESI เข้า Dashboard หรือแจ้งเตือนจริง การติดตั้งรวมยังไม่เปิดการเชื่อม HIWIN จริง ฐานตัวอย่างเป็นภาพ ณ เวลาติดตั้ง จึงอาจแสดงข้อมูลเก่าเมื่อเวลาผ่านไป

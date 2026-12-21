@@ -78,15 +78,20 @@ services:
     <<: *app
     profiles: [link]
     build: ./nyflow-link/app
-    networks: [cards,link-web]
+    networks: [cards,link-web,source]
     depends_on:
       link-db: {condition: service_healthy}
     environment:
       DATABASE_URL: postgresql://nyflow:${LINK_PASSWORD}@link-db:5432/nyflow
       BRIDGE_TOKEN: ${BRIDGE_TOKEN}
-      DEMO_MODE: "true"
+      DEMO_MODE: ${LINK_DEMO_MODE:-true}
+      LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
+      LINK_HIWIN_PORT: ${LINK_HIWIN_PORT:-3306}
+      LINK_HIWIN_DB: ${LINK_HIWIN_DB:-}
+      LINK_HIWIN_USER: ${LINK_HIWIN_USER:-}
+      LINK_HIWIN_PASSWORD: ${LINK_HIWIN_PASSWORD:-}
       TZ: Asia/Bangkok
-    ports: ["127.0.0.1:${LINK_PORT}:8787"]
+    ports: ["${LINK_BIND:-127.0.0.1}:${LINK_PORT}:8787"]
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health',timeout=3)"]
       interval: 5s

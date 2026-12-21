@@ -8,13 +8,15 @@ from urllib.parse import parse_qs, urlparse
 import json
 import os
 import queue
+import sys
 import threading
 import time
 import uuid
 
 import psycopg
+import hiwin
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "dev-bridge-token-change-me")
 DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() == "true"
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-000000000001")
@@ -432,15 +434,22 @@ async function lookup() {
   }
   currentHn = r.hn; selectedVn = null;
   let html = r.was_thai_converted ? `<div class="badge warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
+  if (r.zero_pii) {
+    html += `<div class="badge ok" style="margin-top:4px">ฐานสำรอง HiWin (Zero-PII) · ยืนยันชื่อ-สกุลบน HI7</div>`;
+  }
   if (!r.visits.length) {
     html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${esc(r.hn)}</b> (กด «บันทึก HN ไว้ก่อน» ได้)</div>`;
   } else {
     if (r.multiple) html += `<div class="badge warn" style="margin-top:4px">พบ ${r.count} Visits · กรุณาเลือกเอง</div>`;
     r.visits.forEach(v => {
       const boundTag = v.already_bound ? ' <span class="badge ok">ผูกแล้ว</span>' : '';
+      const regTime = v.registered_at ? new Date(v.registered_at).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'}) : '-';
+      const sub = r.zero_pii
+        ? `เปิด Visit ${esc(regTime)} น. · ยืนยันชื่อบน HI7`
+        : `${esc(v.display_name)} · เกิด ${esc(v.birthdate || '-')}`;
       html += `<div class="visit" onclick="pick('${esc(v.vn)}', this)">` +
         `<b>VN ${esc(v.vn)}</b> (${esc(v.service_point)})${boundTag}<br>` +
-        `<span class="muted">${esc(v.display_name)} · เกิด ${esc(v.birthdate || '-')}</span></div>`;
+        `<span class="muted">${sub}</span></div>`;
     });
     if (r.visits.length === 1) {
       selectedVn = r.visits[0].vn;
@@ -691,6 +700,7 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "db": db_ok,
                 "demo_mode": DEMO_MODE,
+                "hiwin_mode": "ovst_readonly" if hiwin.is_enabled() else "local_demo",
                 "workstation_id": ws,
                 "bridge": get_bridge_status(ws),
             })
@@ -800,11 +810,32 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, res)
 
         elif parsed.path == "/api/lookup":
+            raw_hn = body.get("hn", "")
             try:
+                if hiwin.is_enabled():
+                    with psycopg.connect(DATABASE_URL) as conn:
+                        with conn.cursor() as cur:
+                            cur.execute("select app_private.registration_normalize_hn(%s)", (raw_hn,))
+                            norm_hn = (cur.fetchone() or [""])[0] or ""
+                        if norm_hn and len(norm_hn) <= 12:
+                            try:
+                                visits = hiwin.lookup_today_visits(norm_hn)
+                                hiwin.sync_visits_to_pg(conn, norm_hn, visits)
+                            except Exception as he:
+                                print(f"[hiwin] lookup failed: {he}", flush=True)
+                                self._json(503, {
+                                    "ok": False,
+                                    "error": "hiwin_unreachable",
+                                    "message": "ติดต่อฐานสำรอง HiWin ไม่ได้ชั่วคราว กรุณาลองใหม่หรือกด «บันทึก HN ไว้ก่อน»",
+                                })
+                                return
                 res = db_rpc(
                     "select app.registration_lookup_by_hn(%s)",
-                    (body.get("hn", ""),),
+                    (raw_hn,),
                 )
+                if isinstance(res, dict):
+                    res["source"] = "hiwin_ovst" if hiwin.is_enabled() else "local_demo"
+                    res["zero_pii"] = hiwin.is_enabled()
                 self._json(200, res)
             except Exception as e:
                 self._json(400, {"ok": False, "error": str(e)})
@@ -983,5 +1014,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE})", flush=True)
+    if "--check-hiwin" in sys.argv[1:]:
+        ok, lines = hiwin.check_hiwin()
+        print("\n".join(lines), flush=True)
+        sys.exit(0 if ok else 1)
+    if not DATABASE_URL:
+        print("ERROR: DATABASE_URL is required", file=sys.stderr, flush=True)
+        sys.exit(1)
+    hiwin_mode = "ovst_readonly" if hiwin.is_enabled() else "local_demo"
+    print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE}, HIWIN={hiwin_mode})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
