@@ -91,6 +91,7 @@
     <a id="navReg" href="/">ห้องบัตร</a>
     <a id="navTri" href="/triage">คัดกรอง ER (ESI)</a>
     <a id="navCards" href="/cards" aria-current="page">จัดการบัตร NFC</a>
+    <a id="navSum" href="/er-summary">สรุปเวร ER</a>
   </nav>
   <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
@@ -208,6 +209,7 @@ $('ws').textContent = WS;
 $('navReg').href = '/?ws=' + encodeURIComponent(WS);
 $('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
 $('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
+$('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
 
 let currentFilter = 'all';
 let sessionAdded = [];

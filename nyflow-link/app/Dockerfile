@@ -4,7 +4,7 @@ WORKDIR /srv/app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY server.py triage.html cards.html ./
+COPY server.py triage.html cards.html summary.html ./
 
 EXPOSE 8787
 CMD ["python", "-u", "server.py"]

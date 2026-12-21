@@ -224,7 +224,7 @@ HTML = r"""<!doctype html>
 
   <!-- Collapsible active binding drawer -->
   <div class="drawer">
-    <nav class="tabs" aria-label="เลือกหน้าจอ"><span aria-current="page">ห้องบัตร</span><a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a><a id="cardsLink" href="/cards">จัดการบัตร NFC</a></nav>
+    <nav class="tabs" aria-label="เลือกหน้าจอ"><span aria-current="page">ห้องบัตร</span><a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a><a id="cardsLink" href="/cards">จัดการบัตร NFC</a><a id="summaryLink" href="/er-summary">สรุปเวร ER</a></nav>
     <div class="card">
       <div class="row between">
         <span id="state" class="badge">READY (รอแตะบัตร NFC)</span>
@@ -274,6 +274,7 @@ const WS = params.get('ws') || 'WS-REG-01';
 document.getElementById('wsName').textContent = WS;
 document.getElementById('triageLink').href = '/triage?ws=' + encodeURIComponent(WS);
 document.getElementById('cardsLink').href = '/cards?ws=' + encodeURIComponent(WS);
+document.getElementById('summaryLink').href = '/er-summary?ws=' + encodeURIComponent(WS);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 if (params.get('mode') === 'full') document.body.classList.add('full');
 
@@ -455,6 +456,18 @@ init();
 
 TRIAGE_HTML = (Path(__file__).parent / "triage.html").read_bytes()
 CARDS_HTML = (Path(__file__).parent / "cards.html").read_bytes()
+SUMMARY_HTML = (Path(__file__).parent / "summary.html").read_bytes()
+
+DELAY_LABELS = {
+    "wait_doctor": "รอแพทย์ตรวจ / ปรึกษาแพทย์",
+    "wait_lab_xray": "รอผล Lab / X-ray / CT",
+    "wait_observe": "สังเกตอาการ / ให้ยา-สารน้ำ",
+    "wait_bed": "รอเตียง Admit",
+    "wait_refer": "รอประสานงาน / รถ Refer",
+    "wait_pharmacy": "รอรับยา / การเงิน",
+    "wait_relative": "รอญาติ / รับกลับ",
+    "other": "อื่นๆ",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -545,6 +558,64 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(CARDS_HTML)))
             self.end_headers()
             self.wfile.write(CARDS_HTML)
+        elif parsed.path == "/er-summary":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(SUMMARY_HTML)))
+            self.end_headers()
+            self.wfile.write(SUMMARY_HTML)
+        elif parsed.path in ("/api/er/summary", "/api/er/summary.csv"):
+            raw_date = (qs.get("date") or [""])[0].strip() or None
+            shift = (qs.get("shift") or ["all"])[0].strip() or "all"
+            if raw_date:
+                try:
+                    datetime.strptime(raw_date, "%Y-%m-%d")
+                except ValueError:
+                    self._json(400, {"ok": False, "message": "รูปแบบวันที่ไม่ถูกต้อง (YYYY-MM-DD)"})
+                    return
+            res = triage_rpc("select app.er_shift_summary(%s::date, %s)", (raw_date, shift))
+            if not res.get("ok"):
+                self._json(503, res)
+                return
+            if parsed.path == "/api/er/summary":
+                self._json(200, res)
+                return
+            c, e, dp, l = res["counts"], res["by_esi"], res["by_disposition"], res["los"]
+            rows = [
+                ("หัวข้อ", "ค่า"),
+                ("วันที่", res["date"]),
+                ("เวร", res["shift"]),
+                ("ผู้รับบริการ ER ทั้งหมด", c["total"]),
+                ("จำหน่ายแล้ว", c["closed"]),
+                ("ค้างใน ER", c["open"]),
+                ("ผูก VN แล้ว", c["bound"]),
+                ("รอผูก VN", c["pending_bind"]),
+                ("ESI-1", e["ESI-1"]),
+                ("ESI-2", e["ESI-2"]),
+                ("ESI-3", e["ESI-3"]),
+                ("ESI-4", e["ESI-4"]),
+                ("ESI-5", e["ESI-5"]),
+                ("กลับบ้าน (D/C)", dp["discharge"]),
+                ("Admit", dp["admit"]),
+                ("Refer", dp["refer"]),
+                ("OPD / คลินิกอื่น", dp["opd"]),
+                ("LOS มัธยฐาน (นาที)", l["median_min"] if l["median_min"] is not None else ""),
+                ("LOS เฉลี่ย (นาที)", l["avg_min"] if l["avg_min"] is not None else ""),
+                ("LOS สูงสุด (นาที)", l["max_min"] if l["max_min"] is not None else ""),
+                ("จำหน่ายออกเกิน 2 ชม. (ราย)", l["over_2h_count"]),
+                ("ค้างใน ER เกิน 2 ชม. (ราย)", l["open_over_2h_count"]),
+            ]
+            for dr in res.get("delay_reasons") or []:
+                rows.append((f"สาเหตุเกิน 2 ชม.: {DELAY_LABELS.get(dr['code'], dr['code'])}", dr["count"]))
+            csv_lines = [f'"{str(k).replace(chr(34), chr(34)*2)}","{str(v).replace(chr(34), chr(34)*2)}"' for k, v in rows]
+            body = ("\ufeff" + "\r\n".join(csv_lines) + "\r\n").encode("utf-8")
+            fname = f"er-summary-{res['date']}-{res['shift']}.csv"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif parsed.path == "/api/cards":
             flt = (qs.get("filter") or ["all"])[0]
             search = (qs.get("search") or [""])[0]
@@ -769,6 +840,7 @@ class Handler(BaseHTTPRequestHandler):
             disp = (body.get("disposition") or "").strip()
             key = (body.get("idempotency_key") or "").strip() or str(uuid.uuid4())
             note = body.get("note")
+            delay_reason = (body.get("delay_reason") or "").strip() or None
             try:
                 if not ws or not uid or not disp:
                     raise ValueError("workstation_id, card_uid, and disposition are required")
@@ -779,8 +851,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลไม่ถูกต้อง", "error": str(e)})
                 return
             res = triage_rpc(
-                "select app.triage_depart_by_card(%s, %s, %s, %s::uuid, %s, %s)",
-                (ws, uid, disp, expected, note, key),
+                "select app.triage_depart_by_card(%s, %s, %s, %s::uuid, %s, %s, %s)",
+                (ws, uid, disp, expected, note, key, delay_reason),
             )
             if res.get("ok"):
                 broadcast_triage_update()

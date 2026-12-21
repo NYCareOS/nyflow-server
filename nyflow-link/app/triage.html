@@ -74,6 +74,10 @@
   .depart-btn.admit { border-color:#1d4ed8; background:#eff6ff; color:#1e40af; }
   .depart-btn.refer { border-color:#b45309; background:#fffbeb; color:#92400e; }
   .depart-btn:hover { filter:brightness(.97); }
+  #delayBox { margin-bottom:10px; padding:10px 12px; border-radius:9px; border:2px solid #f59e0b; background:#fffbeb; }
+  .delay-chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .delay-chip { border:1.5px solid #cbd5e1; background:#fff; color:var(--ink); border-radius:999px; padding:6px 11px; font-size:13px; font-weight:600; }
+  .delay-chip.sel { border-color:#b45309; background:#b45309; color:#fff; }
   @media (max-width:600px) { .depart-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
   #demo { margin-top:14px; border-style:dashed; }
   #demo .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
@@ -97,6 +101,7 @@
     <a id="navReg" href="/">ห้องบัตร</a>
     <a id="navTri" href="/triage" aria-current="page">คัดกรอง ER (ESI)</a>
     <a id="navCards" href="/cards">จัดการบัตร NFC</a>
+    <a id="navSum" href="/er-summary">สรุปเวร ER</a>
   </nav>
   <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
@@ -131,6 +136,12 @@
         <div id="bindMsg" style="margin-top:8px;font-size:14px;font-weight:600"></div>
       </div>
       <div id="departBox" hidden>
+        <div id="delayBox" hidden>
+          <div style="font-size:14px;font-weight:700;color:#92400e">อยู่ใน ER เกิน 2 ชม. (<span id="delayMins">0</span> นาที) — กรุณาเลือกขั้นตอนที่ล่าช้าก่อนจำหน่าย</div>
+          <div id="delayChips" class="delay-chips"></div>
+          <input id="delayNote" maxlength="200" autocomplete="off" placeholder="รายละเอียดเพิ่มเติม (ไม่บังคับ ห้ามใส่ชื่อหรือ HN)" style="margin-top:8px;width:100%;max-width:460px;padding:8px 10px;border:1px solid #d97706;border-radius:8px;background:#fff;font-size:14px">
+          <div id="delayErr" style="margin-top:6px;font-size:13px;font-weight:700;color:#b91c1c"></div>
+        </div>
         <div id="departTitle" style="font-size:14px;font-weight:700">จำหน่ายออกจาก ER และคืนบัตรว่าง</div>
         <div class="depart-grid">
           <button type="button" class="depart-btn dc" data-disp="discharge">กลับบ้าน (D/C)</button>
@@ -173,23 +184,51 @@ const acuityName = a => { const m = /^ESI-([1-5])$/.exec(a || ''); return m ? le
 const QUALITY = {estimated:'เวลาประมาณการ', backfilled:'เชื่อมย้อนหลัง'};
 const LOCATIONS = {er:'ER', opd:'OPD', triage:'จุดคัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
 const DISP_LABEL = {discharge:'กลับบ้าน (D/C)', admit:'Admit', refer:'Refer ส่งต่อ', opd:'OPD / อื่นๆ', lwbs:'กลับก่อนตรวจ', dead:'เสียชีวิต', other:'อื่นๆ'};
+const DELAY_REASONS = [
+  ['wait_doctor', 'รอแพทย์ตรวจ / ปรึกษาแพทย์'],
+  ['wait_lab_xray', 'รอผล Lab / X-ray / CT'],
+  ['wait_observe', 'สังเกตอาการ / ให้ยา-สารน้ำ'],
+  ['wait_bed', 'รอเตียง Admit'],
+  ['wait_refer', 'รอประสานงาน / รถ Refer'],
+  ['wait_pharmacy', 'รอรับยา / การเงิน'],
+  ['wait_relative', 'รอญาติ / รับกลับ'],
+  ['other', 'อื่นๆ']
+];
+const DELAY_MAP = Object.fromEntries(DELAY_REASONS);
 
 $('ws').textContent = WS;
 $('navReg').href = '/?ws=' + encodeURIComponent(WS);
 $('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
 $('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
+$('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
+
+$('delayChips').append(...DELAY_REASONS.map(([code, lbl]) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'delay-chip'; b.dataset.code = code; b.textContent = lbl;
+  b.onclick = () => {
+    selectedDelay = code;
+    $('delayErr').textContent = '';
+    $('delayChips').querySelectorAll('.delay-chip').forEach(x => x.classList.toggle('sel', x.dataset.code === code));
+  };
+  return b;
+}));
 
 // S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | saving | done | error
 let S = {mode:'idle'}, timer = null;
 let bindState = {hn:null, vn:null};
+let selectedDelay = null;
 
 function clearBindBox() {
   bindState = {hn:null, vn:null};
+  selectedDelay = null;
   $('bindHn').value = '';
   $('bindVisits').innerHTML = '';
   $('bindVerify').hidden = true;
   $('bindChk').checked = false;
   $('bindMsg').innerHTML = '';
+  $('delayNote').value = '';
+  $('delayErr').textContent = '';
+  $('delayChips').querySelectorAll('.delay-chip').forEach(x => x.classList.remove('sel'));
 }
 
 function show(next, seconds) {
@@ -272,6 +311,10 @@ function render() {
   const showDepart = m === 'card' && !!(S.card.encounter && S.card.encounter.current_acuity);
   $('departBox').hidden = !showDepart;
   if (showDepart) {
+    const losMin = Math.max(0, Math.round((Date.now() - new Date(S.card.encounter.arrived_at).getTime()) / 60000));
+    const over2h = losMin >= 120 || !!S.requireDelay;
+    $('delayBox').hidden = !over2h;
+    if (over2h) $('delayMins').textContent = S.delayMins || losMin;
     $('departTitle').textContent = S.card.encounter.registration_status === 'bound'
       ? 'จำหน่ายออกจาก ER และคืนบัตรว่าง (กดเลือกแล้วบัตรพร้อมใช้ต่อทันที)'
       : 'หรือจำหน่ายออกจาก ER & คืนบัตรเลย (กรณียังไม่ผูก VN เช่น ส่งต่อด่วน)';
@@ -521,26 +564,40 @@ $('departBox').onclick = async e => {
   if (!btn || S.mode !== 'card' || !S.card || !S.card.encounter) return;
   const disp = btn.dataset.disp;
   const enc = S.card.encounter;
+  const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
+  if ((losMin >= 120 || !$('delayBox').hidden) && !selectedDelay) {
+    $('delayBox').hidden = false;
+    $('delayMins').textContent = losMin;
+    $('delayErr').textContent = 'กรุณาเลือกขั้นตอนที่ล่าช้าด้านบนก่อนกดจำหน่าย';
+    return;
+  }
   if (enc.registration_status !== 'bound') {
     if (!confirm(`เคสนี้ยังไม่ผูก VN ยืนยันจำหน่ายออกจาก ER (${DISP_LABEL[disp] || disp}) และคืนบัตร ${S.card.card_label} เลยหรือไม่?`)) return;
   }
-  const cardLabel = S.card.card_label;
-  const cardUid = S.card.card_uid;
-  show({mode:'saving'});
+  const card = S.card;
+  const delayReason = selectedDelay;
+  const delayNote = $('delayNote').value.trim() || null;
+  show({mode:'saving', keepFields:true});
   const r = await post('/api/triage/depart', {
     workstation_id: WS,
-    card_uid: cardUid,
+    card_uid: card.card_uid,
     disposition: disp,
     expected_encounter_id: enc.id,
+    delay_reason: delayReason,
+    note: delayNote,
     idempotency_key: 'er-depart-' + newKey()
   });
   if (r.ok) {
+    const delayTxt = r.delay_reason ? ` · สาเหตุเกิน 2 ชม.: ${DELAY_MAP[r.delay_reason] || r.delay_reason}` : '';
     show({
       mode:'done',
-      title:`ออกจาก ER แล้ว: ${cardLabel} (${DISP_LABEL[r.disposition] || r.disposition})`,
-      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที · คืนบัตร ${cardLabel} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`
+      title:`ออกจาก ER แล้ว: ${card.card_label} (${DISP_LABEL[r.disposition] || r.disposition})`,
+      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที${delayTxt} · คืนบัตร ${card.card_label} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`
     }, 12);
     loadLists();
+  } else if (r.outcome === 'DELAY_REASON_REQUIRED') {
+    show({mode:'card', card, requireDelay:true, delayMins:r.er_los_minutes, keepFields:true}, 90);
+    $('delayErr').textContent = r.message || 'กรุณาเลือกสาเหตุที่อยู่ใน ER เกิน 2 ชม.';
   } else {
     show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'เกิดข้อผิดพลาด'});
   }

@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>สรุปเวร ER · NYFlow</title>
+<style>
+  :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1; --blue:#1d4ed8; --ok:#15803d; --warn:#b45309; --err:#b91c1c; }
+  * { box-sizing:border-box; }
+  body { font-family:system-ui,-apple-system,"Noto Sans Thai","Leelawadee UI",sans-serif; margin:0; background:var(--bg); color:var(--ink); font-size:15px; line-height:1.45; }
+  button, input, select, a { font:inherit; }
+  button { cursor:pointer; }
+  :focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
+
+  header { background:#0f172a; color:#fff; padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; }
+  nav { display:flex; background:rgba(255,255,255,.12); border-radius:9px; padding:3px; flex-wrap:wrap; }
+  nav a { color:#fff; text-decoration:none; padding:8px 14px; border-radius:7px; font-weight:600; }
+  nav a[aria-current] { background:#fff; color:#0f172a; }
+  .ws-tag { margin-left:auto; font-size:13px; color:#cbd5e1; }
+
+  main { max-width:1100px; margin:0 auto; padding:16px 16px 40px; display:grid; gap:14px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  h1, h2 { margin:0 0 10px; font-size:18px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .between { justify-content:space-between; }
+
+  .ctrl input, .ctrl select { padding:8px 10px; border:1px solid #94a3b8; border-radius:8px; background:#fff; min-height:42px; }
+  .btn { border:1px solid #94a3b8; background:#fff; color:var(--ink); border-radius:8px; padding:9px 14px; min-height:42px; font-weight:600; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }
+  .btn.pri { background:#0f172a; color:#fff; border-color:#0f172a; }
+  .btn.ok { background:var(--ok); color:#fff; border-color:var(--ok); }
+
+  .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px 14px; }
+  .stat .k { font-size:13px; color:var(--muted); }
+  .stat .v { font-size:28px; font-weight:800; line-height:1.2; margin-top:2px; }
+  .stat .s { font-size:12px; color:var(--muted); margin-top:2px; }
+  .stat.warn .v { color:var(--warn); }
+  .stat.blue .v { color:var(--blue); }
+  .stat.ok .v { color:var(--ok); }
+
+  .grid2 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+  .esi-row { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:8px; }
+  .esi-box { border-radius:10px; padding:10px 8px; text-align:center; border:1px solid #cbd5e1; }
+  .esi-box .lbl { font-size:12px; font-weight:700; }
+  .esi-box .num { font-size:26px; font-weight:800; }
+  .e1 { background:#fee2e2; color:#991b1b; border-color:#fca5a5; }
+  .e2 { background:#ffedd5; color:#9a3412; border-color:#fdba74; }
+  .e3 { background:#fef9c3; color:#854d0e; border-color:#fde047; }
+  .e4 { background:#dcfce7; color:#166534; border-color:#86efac; }
+  .e5 { background:#f8fafc; color:#334155; border-color:#cbd5e1; }
+
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:8px; border-top:1px solid #e2e8f0; }
+  th { border-top:0; font-size:12px; color:var(--muted); }
+  .num-col { text-align:right; font-weight:700; }
+  pre { margin:0; padding:12px; background:#f8fafc; border:1px solid var(--line); border-radius:9px; white-space:pre-wrap; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .toast { font-size:13px; font-weight:600; color:var(--ok); }
+
+  @media (max-width:800px) {
+    .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .grid2 { grid-template-columns:minmax(0,1fr); }
+    .esi-row { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    header { padding:10px; } nav { width:100%; } nav a { flex:1; text-align:center; padding:8px 6px; font-size:14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="เลือกหน้าจอ">
+    <a id="navReg" href="/">ห้องบัตร</a>
+    <a id="navTri" href="/triage">คัดกรอง ER (ESI)</a>
+    <a id="navCards" href="/cards">จัดการบัตร NFC</a>
+    <a id="navSum" href="/er-summary" aria-current="page">สรุปเวร ER</a>
+  </nav>
+  <div class="ws-tag">จุดบริการ: <span id="ws"></span> · ยอดรวมไม่มีข้อมูลระบุตัวตน</div>
+</header>
+
+<main>
+  <section class="panel ctrl">
+    <div class="row between">
+      <div class="row">
+        <label><b>วันที่</b> <input id="date" type="date"></label>
+        <label><b>เวร</b>
+          <select id="shift">
+            <option value="all">ทั้งวัน (00:00–24:00)</option>
+            <option value="morning">เวรเช้า (08:00–16:00)</option>
+            <option value="afternoon">เวรบ่าย (16:00–24:00)</option>
+            <option value="night">เวรดึก (00:00–08:00)</option>
+          </select>
+        </label>
+        <button id="btnLoad" class="btn pri">ดูสรุป</button>
+      </div>
+      <div class="row">
+        <button id="btnCopy" class="btn ok">คัดลอกสรุปส่งหัวหน้างาน</button>
+        <a id="btnCsv" class="btn" href="#">ดาวน์โหลด CSV</a>
+      </div>
+    </div>
+    <div id="toast" class="toast" style="margin-top:8px"></div>
+  </section>
+
+  <div class="stats">
+    <div class="stat"><div class="k">ผู้รับบริการ ER ในช่วงนี้</div><div id="sTotal" class="v">-</div><div id="sOpen" class="s">-</div></div>
+    <div class="stat blue"><div class="k">เวลาอยู่ใน ER (มัธยฐาน)</div><div id="sMed" class="v">-</div><div id="sAvg" class="s">-</div></div>
+    <div class="stat warn"><div class="k">อยู่เกิน 2 ชม. (LOS ≥ 120 น.)</div><div id="sOver2h" class="v">-</div><div id="sOpen2h" class="s">-</div></div>
+    <div class="stat ok"><div class="k">ผูก VN เรียบร้อย</div><div id="sBound" class="v">-</div><div id="sPend" class="s">-</div></div>
+  </div>
+
+  <section class="panel">
+    <h2>แยกตามระดับคัดกรอง (ESI 1–5)</h2>
+    <div class="esi-row">
+      <div class="esi-box e1"><div class="lbl">ESI 1 วิกฤต</div><div id="e1" class="num">0</div></div>
+      <div class="esi-box e2"><div class="lbl">ESI 2 ฉุกเฉิน</div><div id="e2" class="num">0</div></div>
+      <div class="esi-box e3"><div class="lbl">ESI 3 เร่งด่วน</div><div id="e3" class="num">0</div></div>
+      <div class="esi-box e4"><div class="lbl">ESI 4 ไม่เร่งด่วน</div><div id="e4" class="num">0</div></div>
+      <div class="esi-box e5"><div class="lbl">ESI 5 ไม่ฉุกเฉิน</div><div id="e5" class="num">0</div></div>
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>การจำหน่ายออกจาก ER</h2>
+      <table>
+        <thead><tr><th>ประเภทการจำหน่าย</th><th class="num-col">จำนวน (ราย)</th></tr></thead>
+        <tbody id="dispBody"></tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h2>สาเหตุที่อยู่ใน ER เกิน 2 ชม.</h2>
+      <table>
+        <thead><tr><th>ขั้นตอนที่ล่าช้า</th><th class="num-col">จำนวน (ราย)</th></tr></thead>
+        <tbody id="delayBody"></tbody>
+      </table>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>ข้อความสรุปพร้อมส่งหัวหน้างาน</h2>
+    <pre id="copyPreview">กำลังโหลด...</pre>
+  </section>
+</main>
+
+<script>
+const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+const SHIFT_LABEL = {
+  all: 'ทั้งวัน (00:00–24:00)',
+  morning: 'เวรเช้า (08:00–16:00)',
+  afternoon: 'เวรบ่าย (16:00–24:00)',
+  night: 'เวรดึก (00:00–08:00)'
+};
+const DISP_LABEL = {
+  discharge: 'กลับบ้าน (D/C)',
+  admit: 'Admit (รับไว้ใน รพ.)',
+  refer: 'Refer (ส่งต่อ)',
+  opd: 'OPD / คลินิกอื่น',
+  lwbs: 'กลับก่อนตรวจ',
+  dead: 'เสียชีวิต',
+  other: 'อื่นๆ'
+};
+const DELAY_LABEL = {
+  wait_doctor: 'รอแพทย์ตรวจ / ปรึกษาแพทย์',
+  wait_lab_xray: 'รอผล Lab / X-ray / CT',
+  wait_observe: 'สังเกตอาการ / ให้ยา-สารน้ำ',
+  wait_bed: 'รอเตียง Admit',
+  wait_refer: 'รอประสานงาน / รถ Refer',
+  wait_pharmacy: 'รอรับยา / การเงิน',
+  wait_relative: 'รอญาติ / รับกลับ',
+  other: 'อื่นๆ'
+};
+
+$('ws').textContent = WS;
+$('navReg').href = '/?ws=' + encodeURIComponent(WS);
+$('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
+$('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
+$('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
+
+// Default to today in local Bangkok date and current shift
+const now = new Date();
+const pad = n => String(n).padStart(2, '0');
+$('date').value = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
+
+let lastText = '';
+
+function buildCopyText(d) {
+  const c = d.counts, e = d.by_esi, dp = d.by_disposition, l = d.los;
+  const dt = new Date(d.date + 'T00:00:00+07:00').toLocaleDateString('th-TH', {day:'numeric', month:'short', year:'numeric'});
+  const lines = [
+    `สรุปเวร ER · ${dt} · ${SHIFT_LABEL[d.shift] || d.shift}`,
+    `• ผู้รับบริการทั้งหมด: ${c.total} ราย (จำหน่ายแล้ว ${c.closed} · ค้างใน ER ${c.open})`,
+    `• แยกตาม ESI: ESI-1=${e['ESI-1']} | ESI-2=${e['ESI-2']} | ESI-3=${e['ESI-3']} | ESI-4=${e['ESI-4']} | ESI-5=${e['ESI-5']}`,
+    `• การจำหน่าย: กลับบ้าน ${dp.discharge} | Admit ${dp.admit} | Refer ${dp.refer} | OPD ${dp.opd}`,
+    `• เวลาอยู่ใน ER (LOS): มัธยฐาน ${l.median_min ?? '-'} นาที (เฉลี่ย ${l.avg_min ?? '-'} นาที · เกิน 2 ชม. ${l.over_2h_count} ราย)`,
+    `• ผูก VN แล้ว: ${c.bound}/${c.total} ราย (รอผูก ${c.pending_bind})`
+  ];
+  if (d.delay_reasons && d.delay_reasons.length) {
+    const top = d.delay_reasons.map(x => `${DELAY_LABEL[x.code] || x.code} (${x.count})`).join(', ');
+    lines.push(`• สาเหตุเกิน 2 ชม.: ${top}`);
+  }
+  return lines.join('\n');
+}
+
+async function loadSummary() {
+  const date = $('date').value;
+  const shift = $('shift').value;
+  const q = new URLSearchParams({date, shift}).toString();
+  $('btnCsv').href = '/api/er/summary.csv?' + q;
+
+  const r = await fetch('/api/er/summary?' + q).then(x => x.json());
+  if (!r.ok) {
+    $('copyPreview').textContent = r.message || 'โหลดข้อมูลสรุปไม่สำเร็จ';
+    return;
+  }
+  const c = r.counts, e = r.by_esi, dp = r.by_disposition, l = r.los;
+  $('sTotal').textContent = c.total;
+  $('sOpen').textContent = `จำหน่ายแล้ว ${c.closed} · ค้างใน ER ${c.open}`;
+  $('sMed').textContent = l.median_min !== null ? `${l.median_min} นาที` : '-';
+  $('sAvg').textContent = l.avg_min !== null ? `เฉลี่ย ${l.avg_min} น. · สูงสุด ${l.max_min} น.` : 'ยังไม่มีเคสที่จำหน่ายออก';
+  $('sOver2h').textContent = l.over_2h_count;
+  $('sOpen2h').textContent = l.open_over_2h_count ? `ค้างใน ER เกิน 2 ชม. อีก ${l.open_over_2h_count} ราย` : 'ไม่มีเคสค้างเกิน 2 ชม.';
+  $('sBound').textContent = `${c.bound}/${c.total}`;
+  $('sPend').textContent = c.pending_bind ? `รอผูก VN ${c.pending_bind} ราย` : 'ผูกครบทุกราย';
+
+  $('e1').textContent = e['ESI-1'];
+  $('e2').textContent = e['ESI-2'];
+  $('e3').textContent = e['ESI-3'];
+  $('e4').textContent = e['ESI-4'];
+  $('e5').textContent = e['ESI-5'];
+
+  $('dispBody').innerHTML = Object.entries(DISP_LABEL)
+    .filter(([k]) => ['discharge','admit','refer','opd'].includes(k) || dp[k] > 0)
+    .map(([k, lbl]) => `<tr><td>${esc(lbl)}</td><td class="num-col">${dp[k] || 0}</td></tr>`).join('');
+
+  $('delayBody').innerHTML = (r.delay_reasons && r.delay_reasons.length)
+    ? r.delay_reasons.map(x => `<tr><td>${esc(DELAY_LABEL[x.code] || x.code)}</td><td class="num-col">${x.count}</td></tr>`).join('')
+    : '<tr><td colspan="2" class="muted">ยังไม่มีเคสที่ระบุสาเหตุเกิน 2 ชม. ในช่วงเวลานี้</td></tr>';
+
+  lastText = buildCopyText(r);
+  $('copyPreview').textContent = lastText;
+}
+
+$('btnLoad').onclick = loadSummary;
+$('date').onchange = loadSummary;
+$('shift').onchange = loadSummary;
+$('btnCopy').onclick = async () => {
+  if (!lastText) return;
+  try {
+    await navigator.clipboard.writeText(lastText);
+    $('toast').textContent = 'คัดลอกข้อความสรุปเวรแล้ว วางส่งในกลุ่ม LINE / แชทได้เลยครับ';
+    setTimeout(() => { $('toast').textContent = ''; }, 4000);
+  } catch {
+    $('toast').textContent = 'คัดลอกอัตโนมัติไม่สำเร็จ กรุณาลากคลุมข้อความด้านล่างเพื่อคัดลอก';
+  }
+};
+
+loadSummary();
+</script>
+</body>
+</html>

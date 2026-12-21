@@ -236,4 +236,35 @@ code, reuse_res = req("/api/triage/record", {
 })
 check("returned card can immediately start a new ER triage", code == 200 and reuse_res["ok"] and reuse_res["encounter_id"] != tri_res["encounter_id"], reuse_res)
 
+# 14. ER Delay Reason (LOS >= 2h) & Shift Summary (/er-summary, /api/er/summary, /api/er/summary.csv)
+# Backdate the reused encounter by 135 minutes so LOS >= 120m
+sql(f"update app.encounter set arrived_at = now() - interval '135 minutes' where id = '{reuse_res['encounter_id']}'")
+code, dep_req = req("/api/triage/depart", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "disposition": "admit",
+    "expected_encounter_id": reuse_res["encounter_id"],
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("LOS >= 2h without delay_reason returns DELAY_REASON_REQUIRED", code == 200 and not dep_req["ok"] and dep_req["outcome"] == "DELAY_REASON_REQUIRED" and dep_req["er_los_minutes"] >= 120, dep_req)
+code, dep_ok = req("/api/triage/depart", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "disposition": "admit",
+    "expected_encounter_id": reuse_res["encounter_id"],
+    "delay_reason": "wait_bed",
+    "note": "รอเตียงอายุรกรรม",
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("LOS >= 2h with delay_reason succeeds", code == 200 and dep_ok["ok"] and dep_ok["delay_reason"] == "wait_bed" and dep_ok["er_los_minutes"] >= 120, dep_ok)
+
+code, html_sum = req("/er-summary")
+check("/er-summary page renders", code == 200 and "สรุปเวร ER" in html_sum and "คัดลอกสรุปส่งหัวหน้างาน" in html_sum)
+code, sum_json = req("/api/er/summary?shift=all")
+check("/api/er/summary returns counts, ESI, disposition, LOS, delay_reasons", code == 200 and sum_json["ok"] and sum_json["counts"]["total"] >= 2 and sum_json["los"]["over_2h_count"] >= 1 and any(x["code"] == "wait_bed" for x in sum_json["delay_reasons"]), sum_json)
+sum_str = json.dumps(sum_json, ensure_ascii=False)
+check("zero PII in /api/er/summary", "000012345" not in sum_str and "VN691220001" not in sum_str and "ทดสอบ" not in sum_str)
+code, sum_csv = req("/api/er/summary.csv?shift=all")
+check("/api/er/summary.csv downloads with UTF-8 BOM and delay reason", code == 200 and sum_csv.startswith("\ufeff") and "รอเตียง Admit" in sum_csv)
+
 print(f"\nALL {passed} CARD MANAGEMENT TESTS PASSED")
