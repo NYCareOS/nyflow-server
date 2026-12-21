@@ -70,7 +70,7 @@
   .table-wrap { overflow-x:auto; }
   table { width:100%; border-collapse:collapse; font-size:14px; }
   th, td { text-align:left; padding:9px 8px; border-top:1px solid #e2e8f0; vertical-align:middle; }
-  th { border-top:0; font-size:12px; color:var(--muted); text-transform:uppercase; }
+  th { border-top:0; font-size:12px; color:var(--muted); }
   .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }
   .muted { color:var(--muted); font-size:13px; }
   .session-log { margin-top:10px; max-height:180px; overflow:auto; border-top:1px solid #e2e8f0; padding-top:8px; }
@@ -100,6 +100,7 @@
   <div>
     <section class="panel">
       <h1>ลงทะเบียนบัตร NFC ใบใหม่</h1>
+      <div class="muted" style="margin-bottom:8px">ระหว่างเปิดหน้านี้ การแตะบัตรจะถูกส่งมาที่หน้าลงทะเบียนบัตร (ปิดหน้านี้หรือสลับไปแท็บคัดกรอง ER เมื่อใช้งานรับผู้ป่วย)</div>
       <div id="banner" class="banner" aria-live="polite">
         <div id="bannerTitle" class="banner-title">รอแตะบัตร NFC ใบใหม่</div>
         <div id="bannerSub" class="banner-sub">วางบัตรบนเครื่องอ่าน ACR122U เพื่ออ่าน UID และตรวจบัตรซ้ำอัตโนมัติ</div>
@@ -122,7 +123,7 @@
         </label>
       </div>
 
-      <label class="field">UID บัตร NFC (อ่านอัตโนมัติเมื่อแตะบัตร)
+      <label class="field">รหัสบัตร NFC (UID · อ่านอัตโนมัติเมื่อแตะบัตร)
         <input id="uid" class="mono" maxlength="20" autocomplete="off" placeholder="เช่น A1B2C3D4">
       </label>
 

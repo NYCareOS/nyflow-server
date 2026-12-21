@@ -42,7 +42,8 @@
   .field input { display:block; width:100%; max-width:420px; margin-top:4px; padding:10px; min-height:44px; border:1px solid #64748b; border-radius:8px; font-weight:400; font-size:16px; background:#fff; }
 
   #esi { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin-top:14px; }
-  .esi { border:3px solid transparent; border-radius:12px; padding:14px 8px; min-height:170px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .esi { position:relative; border:3px solid transparent; border-radius:12px; padding:14px 8px; min-height:170px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .esi .key-hint { position:absolute; top:8px; right:10px; font-size:11px; font-weight:700; opacity:.65; padding:1px 6px; border-radius:5px; border:1px solid currentColor; }
   .esi .n { font-size:56px; font-weight:800; line-height:1; }
   .esi .t { font-size:20px; font-weight:700; margin-top:8px; }
   .esi .s { font-size:14px; margin-top:2px; }
@@ -74,6 +75,10 @@
   .depart-btn.admit { border-color:#1d4ed8; background:#eff6ff; color:#1e40af; }
   .depart-btn.refer { border-color:#b45309; background:#fffbeb; color:#92400e; }
   .depart-btn:hover { filter:brightness(.97); }
+  .depart-btn.sel { box-shadow:0 0 0 2px #0f172a; }
+  .depart-confirm { margin-top:10px; padding:10px 12px; border-radius:9px; border:2px solid #0f172a; background:#f8fafc; }
+  .depart-confirm .warn-note { margin-top:4px; font-size:13px; color:#92400e; font-weight:600; }
+  .countdown-bar { margin-top:8px; font-size:13px; font-weight:600; color:#92400e; background:#fef3c7; border:1px solid #f59e0b; border-radius:8px; padding:6px 10px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
   #delayBox { margin-bottom:10px; padding:10px 12px; border-radius:9px; border:2px solid #f59e0b; background:#fffbeb; }
   .delay-chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .delay-chip { border:1.5px solid #cbd5e1; background:#fff; color:var(--ink); border-radius:999px; padding:6px 11px; font-size:13px; font-weight:600; }
@@ -89,6 +94,7 @@
   @media (max-width:600px) {
     #esi { grid-template-columns:minmax(0,1fr); gap:8px; margin-top:10px; }
     .esi { min-height:68px; padding:6px 14px; display:grid; grid-template-columns:48px 1fr; text-align:left; justify-items:start; column-gap:10px; }
+    .esi .key-hint { display:none; }
     .esi .n { font-size:42px; grid-row:1/3; align-self:center; } .esi .t { margin:0; align-self:end; } .esi .s { margin:0; align-self:start; }
     #title { font-size:21px; } #status { min-height:104px; }
     #actions .btn { flex:1 1 auto; }
@@ -130,14 +136,14 @@
           </label>
           <div class="bind-row" style="margin-top:8px">
             <button type="button" id="btnBindConfirm" class="btn main small">ยืนยันผูกบัตร</button>
-            <button type="button" id="btnBindPending" class="btn small">ยังไม่มี VN (PENDING_VN)</button>
+            <button type="button" id="btnBindPending" class="btn small">บันทึก HN ไว้ก่อน (รอเปิด Visit)</button>
           </div>
         </div>
         <div id="bindMsg" style="margin-top:8px;font-size:14px;font-weight:600"></div>
       </div>
       <div id="departBox" hidden>
         <div id="delayBox" hidden>
-          <div style="font-size:14px;font-weight:700;color:#92400e">อยู่ใน ER เกิน 2 ชม. (<span id="delayMins">0</span> นาที) — กรุณาเลือกขั้นตอนที่ล่าช้าก่อนจำหน่าย</div>
+          <div style="font-size:14px;font-weight:700;color:#92400e">อยู่ใน ER เกิน 2 ชม. (<span id="delayMins">0</span> นาที) · กรุณาเลือกขั้นตอนที่ล่าช้าก่อนจำหน่าย</div>
           <div id="delayChips" class="delay-chips"></div>
           <input id="delayNote" maxlength="200" autocomplete="off" placeholder="รายละเอียดเพิ่มเติม (ไม่บังคับ ห้ามใส่ชื่อหรือ HN)" style="margin-top:8px;width:100%;max-width:460px;padding:8px 10px;border:1px solid #d97706;border-radius:8px;background:#fff;font-size:14px">
           <div id="delayErr" style="margin-top:6px;font-size:13px;font-weight:700;color:#b91c1c"></div>
@@ -149,6 +155,18 @@
           <button type="button" class="depart-btn refer" data-disp="refer">Refer ส่งต่อ</button>
           <button type="button" class="depart-btn" data-disp="opd">OPD / อื่นๆ</button>
         </div>
+        <div id="departConfirm" class="depart-confirm" hidden>
+          <div id="departConfirmText" style="font-size:14px;font-weight:700"></div>
+          <div id="departConfirmWarn" class="warn-note" hidden></div>
+          <div class="bind-row" style="margin-top:8px">
+            <button type="button" id="btnDepartYes" class="btn main small">ยืนยันจำหน่ายและคืนบัตร</button>
+            <button type="button" id="btnDepartNo" class="btn small">ยกเลิก</button>
+          </div>
+        </div>
+      </div>
+      <div id="countdown" class="countdown-bar" hidden>
+        <span>จะล้างหน้าจออัตโนมัติใน <b id="countdownSec">15</b> วินาที</span>
+        <button type="button" id="btnExtend" class="btn small">ต่อเวลา</button>
       </div>
       <div id="actions"></div>
     </section>
@@ -214,13 +232,21 @@ $('delayChips').append(...DELAY_REASONS.map(([code, lbl]) => {
 }));
 
 // S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | saving | done | error
-let S = {mode:'idle'}, timer = null;
+let S = {mode:'idle'}, timer = null, timerTotal = 0, timerLeft = 0;
 let bindState = {hn:null, vn:null};
 let selectedDelay = null;
+let pendingDisp = null;
+
+function clearDepartConfirm() {
+  pendingDisp = null;
+  $('departConfirm').hidden = true;
+  $('departBox').querySelectorAll('button[data-disp]').forEach(x => x.classList.remove('sel'));
+}
 
 function clearBindBox() {
   bindState = {hn:null, vn:null};
   selectedDelay = null;
+  clearDepartConfirm();
   $('bindHn').value = '';
   $('bindVisits').innerHTML = '';
   $('bindVerify').hidden = true;
@@ -231,13 +257,43 @@ function clearBindBox() {
   $('delayChips').querySelectorAll('.delay-chip').forEach(x => x.classList.remove('sel'));
 }
 
+function startTimer(seconds) {
+  clearInterval(timer); timer = null;
+  timerTotal = seconds || 0; timerLeft = timerTotal;
+  $('countdown').hidden = true;
+  if (!timerTotal) return;
+  timer = setInterval(() => {
+    timerLeft -= 1;
+    if (timerLeft <= 0) {
+      clearInterval(timer); timer = null;
+      $('countdown').hidden = true;
+      show({mode:'idle', note: S.mode === 'done' ? '' : 'หมดเวลา ยังไม่มีการบันทึก เริ่มใหม่ได้เลย'});
+      return;
+    }
+    if (timerLeft <= 15 && !['idle','done','saving'].includes(S.mode)) {
+      $('countdownSec').textContent = timerLeft;
+      $('countdown').hidden = false;
+    } else {
+      $('countdown').hidden = true;
+    }
+  }, 1000);
+}
+
+function extendTimer() {
+  if (timerTotal && !['idle','done','saving'].includes(S.mode)) {
+    timerLeft = timerTotal;
+    $('countdown').hidden = true;
+  }
+}
+
 function show(next, seconds) {
-  clearTimeout(timer);
+  clearInterval(timer); timer = null;
   const keep = next.keepFields;
   S = next;
   if (!keep) { $('bed').value = ''; $('reason').value = ''; $('time').value = ''; S.showTime = false; clearBindBox(); }
-  // ค่าที่เลือกค้างไว้หมดอายุเอง กันบันทึกผิดคน
-  if (seconds) timer = setTimeout(() => show({mode:'idle', note: next.mode === 'done' ? '' : 'หมดเวลา ยังไม่มีการบันทึก เริ่มใหม่ได้เลย'}), seconds * 1000);
+  else { clearDepartConfirm(); }
+  // ค่าที่เลือกค้างไว้หมดอายุเอง กันบันทึกผิดคน (ต่อเวลาอัตโนมัติขณะกำลังพิมพ์)
+  startTimer(seconds);
   render();
 }
 
@@ -262,17 +318,24 @@ function render() {
   const timeBtn = ['บันทึกย้อนหลัง', () => { S.showTime = true; render(); $('time').focus(); }];
   if (m === 'idle') {
     title = 'แตะบัตร หรือเลือก ESI ก่อนก็ได้';
-    detail = S.note || 'ผู้ป่วยวิกฤต: กด ESI 1 แล้วบันทึกได้ทันที ไม่ต้องรอบัตร';
+    detail = S.note || 'ผู้ป่วยวิกฤต: กด ESI 1 (หรือปุ่มเลข 1 บนคีย์บอร์ด) แล้วบันทึกได้ทันที ไม่ต้องรอบัตร';
   } else if (m === 'card') {
     const e = S.card.encounter;
-    const canInlineBind = !!(e && e.current_acuity && e.registration_status !== 'bound');
-    title = canInlineBind
-      ? `${S.card.card_label}: สแกน HN ผูก Visit (หรือจำหน่ายออก / ปรับ ESI)`
-      : e?.current_acuity
-        ? `${S.card.card_label}: พร้อมจำหน่ายออกจาก ER & คืนบัตร (หรือปรับ ESI)`
-        : `${S.card.card_label}: เลือก ESI`;
+    const isTriaged = !!(e && e.current_acuity);
+    const isBound = !!(e && e.registration_status === 'bound');
+    title = isTriaged && !isBound
+      ? `${S.card.card_label}: สแกนใบคิว HN เพื่อผูก Visit`
+      : isTriaged && isBound
+        ? `${S.card.card_label}: จำหน่ายออกจาก ER และคืนบัตร`
+        : `${S.card.card_label}: เลือกระดับ ESI`;
     detail = (S.note ? S.note + '\n' : '') + cardDetail(S.card);
-    if (!S.showTime) a.push(timeBtn);
+    if (isTriaged && !isBound && !S.showDepart) {
+      a.push(['จำหน่ายออกเลย (ไม่ผูก Visit)', () => { S.showDepart = true; render(); }]);
+    }
+    if (isTriaged && !S.showRetriage) {
+      a.push(['ปรับระดับ ESI', () => { S.showRetriage = true; render(); }]);
+    }
+    if (!S.showTime && (!isTriaged || S.showRetriage)) a.push(timeBtn);
     a.push(cancel);
   } else if (m === 'armed') {
     title = `เลือก ${levelName(S.esi)} แล้ว แตะบัตรได้เลย`;
@@ -304,21 +367,26 @@ function render() {
   $('bedField').hidden = m !== 'armed';
   $('reasonField').hidden = !(m === 'confirm' && S.kind !== 'merge' && S.card.encounter?.current_acuity);
   $('timeField').hidden = !(S.showTime && ['card','armed','confirm'].includes(m));
-  const showBind = m === 'card' && !!(S.card.encounter && S.card.encounter.current_acuity && S.card.encounter.registration_status !== 'bound');
+  const enc = m === 'card' ? S.card.encounter : null;
+  const isTriaged = !!(enc && enc.current_acuity);
+  const isBound = !!(enc && enc.registration_status === 'bound');
+  const showBind = m === 'card' && isTriaged && !isBound;
   const wasBindHidden = $('bindBox').hidden;
   $('bindBox').hidden = !showBind;
   if (showBind && wasBindHidden) setTimeout(() => $('bindHn').focus(), 0);
-  const showDepart = m === 'card' && !!(S.card.encounter && S.card.encounter.current_acuity);
+  const showDepart = m === 'card' && isTriaged && (isBound || !!S.showDepart || !!S.requireDelay);
   $('departBox').hidden = !showDepart;
   if (showDepart) {
-    const losMin = Math.max(0, Math.round((Date.now() - new Date(S.card.encounter.arrived_at).getTime()) / 60000));
+    const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
     const over2h = losMin >= 120 || !!S.requireDelay;
     $('delayBox').hidden = !over2h;
     if (over2h) $('delayMins').textContent = S.delayMins || losMin;
-    $('departTitle').textContent = S.card.encounter.registration_status === 'bound'
-      ? 'จำหน่ายออกจาก ER และคืนบัตรว่าง (กดเลือกแล้วบัตรพร้อมใช้ต่อทันที)'
-      : 'หรือจำหน่ายออกจาก ER & คืนบัตรเลย (กรณียังไม่ผูก VN เช่น ส่งต่อด่วน)';
+    $('departTitle').textContent = isBound
+      ? 'เลือกประเภทการจำหน่ายออกจาก ER (จะมีกล่องยืนยันก่อนคืนบัตร)'
+      : 'จำหน่ายออกจาก ER โดยยังไม่ได้ผูก Visit (เช่น ส่งต่อด่วน)';
   }
+  const hideEsi = m === 'card' && isTriaged && !S.showRetriage;
+  $('esi').hidden = hideEsi;
   $('actions').replaceChildren(...a.map(([text, fn, cls]) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'btn ' + (cls || ''); b.textContent = text; b.onclick = fn;
@@ -333,11 +401,29 @@ function render() {
 $('esi').append(...LEVELS.map(([n, t, s]) => {
   const b = document.createElement('button');
   b.type = 'button'; b.className = 'esi e' + n; b.dataset.n = n;
-  b.innerHTML = `<span class="n">${n}</span><span class="t">${t}</span><span class="s">${s}</span>`;
+  b.innerHTML = `<span class="key-hint" aria-hidden="true">${n}</span><span class="n">${n}</span><span class="t">${t}</span><span class="s">${s}</span>`;
   b.setAttribute('aria-label', `ESI ${n} ${t} ${s}`);
   b.onclick = () => pick(n);
   return b;
 }));
+
+$('status').addEventListener('input', extendTimer);
+$('status').addEventListener('click', extendTimer);
+$('btnExtend').onclick = extendTimer;
+
+document.addEventListener('keydown', e => {
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if (e.key === 'Escape') {
+    if (!$('departConfirm').hidden) { clearDepartConfirm(); return; }
+    if (S.mode !== 'idle' && S.mode !== 'saving') { show({mode:'idle'}); }
+    return;
+  }
+  if (['input','textarea','select'].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (/^[1-5]$/.test(e.key) && !$('esi').hidden && !['saving','link'].includes(S.mode) && S.kind !== 'merge') {
+    e.preventDefault();
+    pick(+e.key);
+  }
+});
 
 function pick(n) {
   if (S.mode === 'card') { S.esi = n; S.key = newKey(); needsConfirm(S.card) ? confirmCard() : saveCard(false); }
@@ -502,9 +588,9 @@ async function doInlineLookup() {
   bindState = {hn: r.hn, vn: null};
   let html = r.was_thai_converted ? `<div class="tag warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
   if (!r.visits || !r.visits.length) {
-    html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${esc(r.hn)}</b> (กด PENDING_VN ไว้ก่อนได้)</div>`;
+    html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${esc(r.hn)}</b> (กด «บันทึก HN ไว้ก่อน» ได้)</div>`;
   } else {
-    if (r.multiple) html += `<div class="tag warn" style="margin-top:4px">พบ ${r.count} Visits — กรุณาเลือก Visit ที่ต้องการ</div>`;
+    if (r.multiple) html += `<div class="tag warn" style="margin-top:4px">พบ ${r.count} Visits · กรุณาเลือก Visit ที่ต้องการ</div>`;
     r.visits.forEach(v => {
       const boundTag = v.already_bound ? ' <span class="tag ok">ผูกแล้ว</span>' : '';
       html += `<div class="visit" data-vn="${esc(v.vn)}"><b>VN ${esc(v.vn)}</b> (${esc(v.service_point)})${boundTag}` +
@@ -535,7 +621,7 @@ async function doInlineBind(pending) {
   if (S.mode !== 'card' || !S.card) return;
   const hn = bindState.hn || $('bindHn').value.trim();
   if (!hn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาค้นหา HN ก่อน</span>'; return; }
-  if (!pending && !bindState.vn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาเลือก Visit (VN) หรือกด PENDING_VN</span>'; return; }
+  if (!pending && !bindState.vn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาเลือก Visit (VN) หรือกด «บันทึก HN ไว้ก่อน»</span>'; return; }
   if (!$('bindChk').checked) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาติ๊กยืนยันตัวตน ≥2 ตัวระบุก่อนผูกบัตร</span>'; return; }
 
   const cardLabel = S.card.card_label;
@@ -549,34 +635,19 @@ async function doInlineBind(pending) {
     idempotency_key: 'er-inline-' + newKey()
   });
   if (r.ok) {
-    const ref = r.his_vn ? `VN ${r.his_vn}` : `HN ${r.his_hn || hn} (รอ VN)`;
+    const ref = r.his_vn ? `VN ${r.his_vn}` : `HN ${r.his_hn || hn} (รอเปิด Visit)`;
     show({mode:'done', title:`ผูกบัตรสำเร็จ: ${cardLabel}`, detail:`เชื่อมกับ ${ref} เรียบร้อย · เวลาคัดกรองและ ESI เดิมยังอยู่ครบ`}, 10);
     loadLists();
   } else {
-    $('bindMsg').innerHTML = `<span class="tag err">${esc(r.outcome || 'ERROR')}</span> ${esc(r.message || r.error || '')}`;
+    $('bindMsg').innerHTML = `<span class="tag err">ผูกบัตรไม่สำเร็จ</span> ${esc(r.message || r.error || 'กรุณาตรวจสอบข้อมูลแล้วลองใหม่')}`;
   }
 }
 $('btnBindConfirm').onclick = () => doInlineBind(false);
 $('btnBindPending').onclick = () => doInlineBind(true);
 
-$('departBox').onclick = async e => {
-  const btn = e.target.closest('button[data-disp]');
-  if (!btn || S.mode !== 'card' || !S.card || !S.card.encounter) return;
-  const disp = btn.dataset.disp;
-  const enc = S.card.encounter;
-  const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
-  if ((losMin >= 120 || !$('delayBox').hidden) && !selectedDelay) {
-    $('delayBox').hidden = false;
-    $('delayMins').textContent = losMin;
-    $('delayErr').textContent = 'กรุณาเลือกขั้นตอนที่ล่าช้าด้านบนก่อนกดจำหน่าย';
-    return;
-  }
-  if (enc.registration_status !== 'bound') {
-    if (!confirm(`เคสนี้ยังไม่ผูก VN ยืนยันจำหน่ายออกจาก ER (${DISP_LABEL[disp] || disp}) และคืนบัตร ${S.card.card_label} เลยหรือไม่?`)) return;
-  }
-  const card = S.card;
-  const delayReason = selectedDelay;
-  const delayNote = $('delayNote').value.trim() || null;
+async function submitDepart(card, disp, delayReason, delayNote, key) {
+  const enc = card.encounter;
+  const idem = key || ('er-depart-' + newKey());
   show({mode:'saving', keepFields:true});
   const r = await post('/api/triage/depart', {
     workstation_id: WS,
@@ -585,7 +656,7 @@ $('departBox').onclick = async e => {
     expected_encounter_id: enc.id,
     delay_reason: delayReason,
     note: delayNote,
-    idempotency_key: 'er-depart-' + newKey()
+    idempotency_key: idem
   });
   if (r.ok) {
     const delayTxt = r.delay_reason ? ` · สาเหตุเกิน 2 ชม.: ${DELAY_MAP[r.delay_reason] || r.delay_reason}` : '';
@@ -596,11 +667,47 @@ $('departBox').onclick = async e => {
     }, 12);
     loadLists();
   } else if (r.outcome === 'DELAY_REASON_REQUIRED') {
-    show({mode:'card', card, requireDelay:true, delayMins:r.er_los_minutes, keepFields:true}, 90);
+    show({mode:'card', card, showDepart:true, requireDelay:true, delayMins:r.er_los_minutes, keepFields:true}, 90);
     $('delayErr').textContent = r.message || 'กรุณาเลือกสาเหตุที่อยู่ใน ER เกิน 2 ชม.';
   } else {
-    show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'เกิดข้อผิดพลาด'});
+    const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome)
+      ? () => submitDepart(card, disp, delayReason, delayNote, idem)
+      : null;
+    show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ', retry, keepFields:true});
   }
+}
+
+$('departBox').onclick = e => {
+  const btn = e.target.closest('button[data-disp]');
+  if (!btn || S.mode !== 'card' || !S.card || !S.card.encounter) return;
+  const disp = btn.dataset.disp;
+  const enc = S.card.encounter;
+  const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
+  if ((losMin >= 120 || !$('delayBox').hidden) && !selectedDelay) {
+    $('delayBox').hidden = false;
+    $('delayMins').textContent = losMin;
+    $('delayErr').textContent = 'กรุณาเลือกขั้นตอนที่ล่าช้าด้านบนก่อนกดจำหน่าย';
+    $('delayBox').scrollIntoView({block:'nearest'});
+    return;
+  }
+  pendingDisp = disp;
+  $('departBox').querySelectorAll('button[data-disp]').forEach(x => x.classList.toggle('sel', x === btn));
+  $('departConfirmText').textContent = `ยืนยันจำหน่าย: ${DISP_LABEL[disp] || disp} และคืนบัตร ${S.card.card_label}?`;
+  const unbound = enc.registration_status !== 'bound';
+  $('departConfirmWarn').hidden = !unbound;
+  if (unbound) $('departConfirmWarn').textContent = 'หมายเหตุ: เคสนี้ยังไม่ได้ผูก Visit (VN) หากยืนยันจะปิดเคสและคืนบัตรว่างทันที';
+  $('departConfirm').hidden = false;
+  $('btnDepartYes').focus();
+};
+
+$('btnDepartNo').onclick = clearDepartConfirm;
+$('btnDepartYes').onclick = () => {
+  if (!pendingDisp || S.mode !== 'card' || !S.card || !S.card.encounter) return;
+  const disp = pendingDisp;
+  const card = S.card;
+  const delayReason = selectedDelay;
+  const delayNote = $('delayNote').value.trim() || null;
+  submitDepart(card, disp, delayReason, delayNote);
 };
 
 show({mode:'idle'});

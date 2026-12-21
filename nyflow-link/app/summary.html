@@ -17,7 +17,12 @@
   nav { display:flex; background:rgba(255,255,255,.12); border-radius:9px; padding:3px; flex-wrap:wrap; }
   nav a { color:#fff; text-decoration:none; padding:8px 14px; border-radius:7px; font-weight:600; }
   nav a[aria-current] { background:#fff; color:#0f172a; }
-  .ws-tag { margin-left:auto; font-size:13px; color:#cbd5e1; }
+  .reader { margin-left:auto; font-size:14px; display:flex; align-items:center; gap:8px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:#94a3b8; flex:none; }
+  .dot.on { background:#22c55e; } .dot.off { background:#ef4444; }
+  .alert-pill { display:inline-block; margin-top:4px; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; background:#fef2f2; color:#b91c1c; border:1px solid #fca5a5; }
+  .err-bar { margin-top:8px; padding:9px 12px; border-radius:8px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:14px; font-weight:600; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  [hidden] { display:none !important; }
 
   main { max-width:1100px; margin:0 auto; padding:16px 16px 40px; display:grid; gap:14px; }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
@@ -62,7 +67,7 @@
     .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .grid2 { grid-template-columns:minmax(0,1fr); }
     .esi-row { grid-template-columns:repeat(3,minmax(0,1fr)); }
-    header { padding:10px; } nav { width:100%; } nav a { flex:1; text-align:center; padding:8px 6px; font-size:14px; }
+    header { padding:10px; } nav { width:100%; } nav a { flex:1; text-align:center; padding:8px 6px; font-size:14px; } .reader { margin-left:0; }
   }
 </style>
 </head>
@@ -74,7 +79,7 @@
     <a id="navCards" href="/cards">จัดการบัตร NFC</a>
     <a id="navSum" href="/er-summary" aria-current="page">สรุปเวร ER</a>
   </nav>
-  <div class="ws-tag">จุดบริการ: <span id="ws"></span> · ยอดรวมไม่มีข้อมูลระบุตัวตน</div>
+  <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
 
 <main>
@@ -90,12 +95,17 @@
             <option value="night">เวรดึก (00:00–08:00)</option>
           </select>
         </label>
-        <button id="btnLoad" class="btn pri">ดูสรุป</button>
+        <button id="btnLoad" class="btn pri">รีเฟรช</button>
       </div>
       <div class="row">
         <button id="btnCopy" class="btn ok">คัดลอกสรุปส่งหัวหน้างาน</button>
         <a id="btnCsv" class="btn" href="#">ดาวน์โหลด CSV</a>
       </div>
+    </div>
+    <div id="loadStatus" class="muted" style="margin-top:6px" hidden>กำลังโหลดข้อมูลสรุปเวร...</div>
+    <div id="errBar" class="err-bar" hidden>
+      <span id="errText">โหลดข้อมูลสรุปไม่สำเร็จ</span>
+      <button id="btnRetry" type="button" class="btn" style="min-height:34px;padding:4px 10px;font-size:13px">ลองโหลดใหม่</button>
     </div>
     <div id="toast" class="toast" style="margin-top:8px"></div>
   </section>
@@ -183,8 +193,22 @@ $('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
 const now = new Date();
 const pad = n => String(n).padStart(2, '0');
 $('date').value = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
+const hr = now.getHours();
+$('shift').value = hr < 8 ? 'night' : (hr < 16 ? 'morning' : 'afternoon');
 
 let lastText = '';
+
+async function loadHealth() {
+  try {
+    const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(x => x.json());
+    const on = !!(h.bridge && h.bridge.online);
+    $('dot').className = 'dot ' + (on ? 'on' : 'off');
+    $('reader').textContent = on ? 'เครื่องอ่านพร้อม · ยอดรวมไม่ระบุตัวตน' : 'ยอดรวมไม่มีข้อมูลระบุตัวตน';
+  } catch {
+    $('dot').className = 'dot off';
+    $('reader').textContent = 'ยอดรวมไม่มีข้อมูลระบุตัวตน';
+  }
+}
 
 function buildCopyText(d) {
   const c = d.counts, e = d.by_esi, dp = d.by_disposition, l = d.los;
@@ -209,10 +233,24 @@ async function loadSummary() {
   const shift = $('shift').value;
   const q = new URLSearchParams({date, shift}).toString();
   $('btnCsv').href = '/api/er/summary.csv?' + q;
+  $('loadStatus').hidden = false;
+  $('errBar').hidden = true;
+  $('btnLoad').disabled = true;
 
-  const r = await fetch('/api/er/summary?' + q).then(x => x.json());
+  let r;
+  try {
+    const res = await fetch('/api/er/summary?' + q);
+    r = await res.json();
+  } catch {
+    r = {ok: false, message: 'ติดต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจเครือข่ายแล้วกดลองโหลดใหม่'};
+  } finally {
+    $('loadStatus').hidden = true;
+    $('btnLoad').disabled = false;
+  }
+
   if (!r.ok) {
-    $('copyPreview').textContent = r.message || 'โหลดข้อมูลสรุปไม่สำเร็จ';
+    $('errText').textContent = r.message || 'โหลดข้อมูลสรุปไม่สำเร็จ';
+    $('errBar').hidden = false;
     return;
   }
   const c = r.counts, e = r.by_esi, dp = r.by_disposition, l = r.los;
@@ -221,7 +259,11 @@ async function loadSummary() {
   $('sMed').textContent = l.median_min !== null ? `${l.median_min} นาที` : '-';
   $('sAvg').textContent = l.avg_min !== null ? `เฉลี่ย ${l.avg_min} น. · สูงสุด ${l.max_min} น.` : 'ยังไม่มีเคสที่จำหน่ายออก';
   $('sOver2h').textContent = l.over_2h_count;
-  $('sOpen2h').textContent = l.open_over_2h_count ? `ค้างใน ER เกิน 2 ชม. อีก ${l.open_over_2h_count} ราย` : 'ไม่มีเคสค้างเกิน 2 ชม.';
+  if (l.open_over_2h_count > 0) {
+    $('sOpen2h').innerHTML = `<span class="alert-pill">ค้างใน ER เกิน 2 ชม. ตอนนี้ ${l.open_over_2h_count} ราย</span>`;
+  } else {
+    $('sOpen2h').textContent = 'ไม่มีเคสค้างเกิน 2 ชม.';
+  }
   $('sBound').textContent = `${c.bound}/${c.total}`;
   $('sPend').textContent = c.pending_bind ? `รอผูก VN ${c.pending_bind} ราย` : 'ผูกครบทุกราย';
 
@@ -244,6 +286,7 @@ async function loadSummary() {
 }
 
 $('btnLoad').onclick = loadSummary;
+$('btnRetry').onclick = loadSummary;
 $('date').onchange = loadSummary;
 $('shift').onchange = loadSummary;
 $('btnCopy').onclick = async () => {
@@ -257,6 +300,7 @@ $('btnCopy').onclick = async () => {
   }
 };
 
+loadHealth();
 loadSummary();
 </script>
 </body>

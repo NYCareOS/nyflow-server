@@ -160,58 +160,90 @@ HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NYFlow Compact</title>
+<title>ห้องบัตร (ผูกบัตร NFC) · NYFlow</title>
 <style>
-  :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1; --pri:#0f172a; --blue:#2563eb; --ok:#16a34a; --err:#dc2626; }
+  :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1; --pri:#0f172a; --blue:#1d4ed8; --ok:#15803d; --err:#b91c1c; }
   * { box-sizing:border-box; }
-  body { font-family:system-ui,-apple-system,sans-serif; margin:0; padding:8px; background:var(--bg); color:var(--ink); }
-  .wrap { max-width:360px; margin:0 auto; transition:max-width .15s ease; }
-  body.full .wrap { max-width:620px; }
+  body { font-family:system-ui,-apple-system,"Noto Sans Thai","Leelawadee UI",sans-serif; margin:0; background:var(--bg); color:var(--ink); font-size:15px; line-height:1.45; }
+  button, input, a { font:inherit; }
+  button { cursor:pointer; }
+  :focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
+
+  header.top-header { background:#0f172a; color:#fff; padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; }
+  header.top-header nav { display:flex; background:rgba(255,255,255,.12); border-radius:9px; padding:3px; flex-wrap:wrap; }
+  header.top-header nav a { color:#fff; text-decoration:none; padding:8px 14px; border-radius:7px; font-weight:600; }
+  header.top-header nav a[aria-current] { background:#fff; color:#0f172a; }
+  .top-right { margin-left:auto; display:flex; align-items:center; gap:10px; font-size:14px; flex-wrap:wrap; }
+  .wrap { max-width:760px; margin:16px auto 32px; padding:0 16px; transition:max-width .15s ease; }
+
+  /* โหมดแถบเล็ก (Compact HI7): ย่อเหลือแถบลอย 360px เมื่อผู้ใช้กดสลับเอง */
+  body.compact { padding:8px; }
+  body.compact header.top-header { display:none; }
+  body.compact .wrap { max-width:360px; margin:0 auto; padding:0; }
+  body.compact .drawer { display:none; margin-top:8px; }
+  body.compact.expanded .drawer { display:block; }
+  body:not(.compact) .bar { display:none; }
+  body:not(.compact) .drawer { display:block; }
+
   .bar { background:#0f172a; color:#fff; border-radius:10px; padding:8px 10px; display:flex; align-items:center; justify-content:space-between; gap:6px; }
   .bar-left { display:flex; align-items:center; gap:7px; min-width:0; }
-  .dot { width:9px; height:9px; border-radius:999px; background:#94a3b8; flex:0 0 auto; }
-  .dot.ok { background:#22c55e; box-shadow:0 0 0 3px rgba(34,197,94,.25); }
+  .dot { width:11px; height:11px; border-radius:999px; background:#94a3b8; flex:0 0 auto; }
+  .dot.ok { background:#22c55e; }
   .dot.err { background:#ef4444; }
   .bar-title { font-weight:700; font-size:13px; white-space:nowrap; }
   .bar-sub { font-size:11px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .bar-btns { display:flex; gap:4px; flex:0 0 auto; }
-  .bar-btn { font-size:11px; font-weight:600; padding:4px 7px; border-radius:6px; border:1px solid rgba(255,255,255,.22); background:rgba(255,255,255,.1); color:#fff; cursor:pointer; }
-  .bar-btn:hover { background:rgba(255,255,255,.2); }
+  .bar-btn { font-size:12px; font-weight:600; padding:5px 9px; border-radius:7px; border:1px solid rgba(255,255,255,.25); background:rgba(255,255,255,.12); color:#fff; cursor:pointer; }
+  .bar-btn:hover { background:rgba(255,255,255,.22); }
 
-  .drawer { display:none; margin-top:8px; }
-  body.expanded .drawer, body.full .drawer { display:block; }
-
-  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .between { justify-content:space-between; }
-  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#e2e8f0; color:#334155; }
+  .badge { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:600; background:#e2e8f0; color:#334155; }
   .ok { background:#dcfce7; color:#166534; }
   .warn { background:#fef9c3; color:#854d0e; }
   .err { background:#fee2e2; color:#991b1b; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:8px; }
-  input[type=text] { font-size:14px; padding:7px 9px; border-radius:7px; border:1px solid #94a3b8; width:100%; }
-  button { font-size:13px; font-weight:600; padding:7px 11px; border-radius:7px; border:none; cursor:pointer; background:var(--pri); color:#fff; }
-  button.sec { background:#e2e8f0; color:var(--ink); }
-  button.sm { font-size:11px; padding:4px 8px; }
-  .visit { border:1.5px solid var(--line); padding:8px 10px; border-radius:7px; margin-top:6px; cursor:pointer; font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin-top:12px; }
+  .card:first-child { margin-top:0; }
+  input[type=text] { font-size:15px; padding:9px 11px; min-height:42px; border-radius:8px; border:1px solid #94a3b8; width:100%; background:#fff; }
+  button.btn, .card button { font-size:14px; font-weight:600; padding:9px 14px; min-height:42px; border-radius:8px; border:1px solid var(--pri); cursor:pointer; background:var(--pri); color:#fff; }
+  .card button.sec { background:#fff; color:var(--ink); border-color:#94a3b8; }
+  .card button.sm { font-size:13px; padding:5px 10px; min-height:34px; }
+  .visit { border:2px solid var(--line); padding:9px 11px; border-radius:8px; margin-top:6px; cursor:pointer; font-size:14px; background:#fff; }
   .visit.sel { border-color:var(--blue); background:#eff6ff; }
-  .muted { font-size:12px; color:var(--muted); }
-  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; }
-  .ev { border-top:1px solid #e2e8f0; padding:5px 0; font-size:11px; }
-  .tabs { display:flex; background:#e2e8f0; border-radius:8px; padding:3px; font-size:13px; font-weight:600; }
-  .tabs > * { flex:1; text-align:center; padding:7px 4px; border-radius:6px; color:var(--ink); text-decoration:none; }
-  .tabs [aria-current] { background:#fff; }
-  .audit-body { display:none; margin-top:6px; }
-  body.show-audit .audit-body, body.full .audit-body { display:block; }
+  .muted { font-size:13px; color:var(--muted); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
+  .ev { border-top:1px solid #e2e8f0; padding:6px 0; font-size:13px; }
+  .audit-body { display:none; margin-top:8px; }
+  body.show-audit .audit-body { display:block; }
+
+  @media (max-width:800px) {
+    header.top-header { padding:10px; } header.top-header nav { width:100%; } header.top-header nav a { flex:1; text-align:center; padding:8px 6px; font-size:14px; } .top-right { margin-left:0; }
+  }
 </style>
 </head>
 <body>
+<header class="top-header">
+  <nav aria-label="เลือกหน้าจอ">
+    <a href="/" aria-current="page">ห้องบัตร</a>
+    <a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a>
+    <a id="cardsLink" href="/cards">จัดการบัตร NFC</a>
+    <a id="summaryLink" href="/er-summary">สรุปเวร ER</a>
+  </nav>
+  <div class="top-right">
+    <span id="topDot" class="dot" title="สถานะ ACR122U"></span>
+    <span><span id="topWs"></span> · <span id="topReader">กำลังตรวจเครื่องอ่าน</span></span>
+    <button id="topDemoBtn" class="bar-btn" style="display:none" onclick="demoTap('07B84E77')">แตะจำลอง</button>
+    <button class="bar-btn" onclick="toggleMode()">โหมดแถบเล็ก (HI7)</button>
+  </div>
+</header>
+
 <div class="wrap">
-  <!-- Slim idle bar: designed to sit on HI7's green top bar without blocking fields -->
+  <!-- Slim idle bar: optional compact mode for sitting on HI7's top bar -->
   <div class="bar">
     <div class="bar-left">
       <span id="bridgeDot" class="dot" title="สถานะ ACR122U"></span>
       <div style="min-width:0">
-        <div class="bar-title">NYFlow · <span id="wsName"></span> <span id="demoTag" class="badge warn" style="display:none;font-size:10px;padding:1px 5px">DEMO</span></div>
+        <div class="bar-title">NYFlow · <span id="wsName"></span> <span id="demoTag" class="badge warn" style="display:none;font-size:10px;padding:1px 5px">ทดสอบ</span></div>
         <div id="barSub" class="bar-sub">รอแตะบัตร NFC...</div>
       </div>
     </div>
@@ -222,42 +254,41 @@ HTML = r"""<!doctype html>
     </div>
   </div>
 
-  <!-- Collapsible active binding drawer -->
+  <!-- Active binding workspace -->
   <div class="drawer">
-    <nav class="tabs" aria-label="เลือกหน้าจอ"><span aria-current="page">ห้องบัตร</span><a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a><a id="cardsLink" href="/cards">จัดการบัตร NFC</a><a id="summaryLink" href="/er-summary">สรุปเวร ER</a></nav>
     <div class="card">
       <div class="row between">
-        <span id="state" class="badge">READY (รอแตะบัตร NFC)</span>
-        <span id="sseBadge" class="badge">เชื่อมต่อ...</span>
+        <span id="state" class="badge">พร้อมใช้งาน · รอแตะบัตร NFC</span>
+        <span id="sseBadge" class="badge">กำลังเชื่อมต่อ...</span>
       </div>
-      <div id="enc" style="margin-top:6px;font-size:13px"></div>
-      <div class="muted" style="margin-top:4px">เครื่องอ่าน: <b id="bridgeStatus">รอสัญญาณ...</b></div>
+      <div id="enc" style="margin-top:8px;font-size:14px"></div>
+      <div class="muted" style="margin-top:6px">เครื่องอ่าน: <b id="bridgeStatus">รอสัญญาณ...</b></div>
     </div>
 
     <div class="card">
-      <label for="hn" style="font-size:13px"><b>สแกน Barcode HN</b> <span class="muted">(รองรับแป้นไทยอัตโนมัติ)</span></label>
-      <div class="row" style="margin-top:6px">
-        <input id="hn" type="text" placeholder="สแกน HN แล้วกด Enter..." style="flex:1" onkeydown="if(event.key==='Enter')lookup()">
-        <button onclick="lookup()">ค้นหา</button>
+      <label for="hn" style="font-size:14px"><b>สแกนบาร์โค้ด HN</b> <span class="muted">(รองรับแป้นไทยอัตโนมัติ)</span></label>
+      <div class="row" style="margin-top:8px">
+        <input id="hn" type="text" placeholder="สแกนหรือพิมพ์ HN แล้วกด Enter..." style="flex:1" onkeydown="if(event.key==='Enter')lookup()">
+        <button onclick="lookup()">ค้นหา HN</button>
       </div>
       <div id="visits" style="margin-top:8px"></div>
 
-      <div id="verifyBox" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0">
-        <label class="row" style="cursor:pointer;font-size:12px">
-          <input type="checkbox" id="chk">
+      <div id="verifyBox" style="display:none;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0">
+        <label class="row" style="cursor:pointer;font-size:14px;font-weight:600">
+          <input type="checkbox" id="chk" style="width:18px;height:18px">
           <span>ยืนยันตัวตนแล้ว ≥2 ตัวระบุ (ชื่อ-สกุล + วันเกิด/HN)</span>
         </label>
-        <div class="row" style="margin-top:8px">
+        <div class="row" style="margin-top:10px">
           <button id="btnBind" onclick="doBind(false)">ยืนยันผูกบัตร</button>
-          <button class="sec sm" onclick="doBind(true)">PENDING_VN</button>
+          <button class="sec sm" onclick="doBind(true)">บันทึก HN ไว้ก่อน (รอเปิด Visit)</button>
         </div>
       </div>
-      <div id="result" style="margin-top:8px;font-size:13px;font-weight:600"></div>
+      <div id="result" style="margin-top:8px;font-size:14px;font-weight:600"></div>
     </div>
 
     <div class="card">
       <div class="row between">
-        <b style="font-size:12px">ประวัติล่าสุด (Audit)</b>
+        <b style="font-size:14px">ประวัติการทำรายการล่าสุด</b>
         <div class="row">
           <button class="sec sm" onclick="toggleAudit()">แสดง/ซ่อน</button>
           <button class="sec sm" onclick="loadEvents()">รีเฟรช</button>
@@ -272,11 +303,12 @@ HTML = r"""<!doctype html>
 const params = new URLSearchParams(location.search);
 const WS = params.get('ws') || 'WS-REG-01';
 document.getElementById('wsName').textContent = WS;
+document.getElementById('topWs').textContent = WS;
 document.getElementById('triageLink').href = '/triage?ws=' + encodeURIComponent(WS);
 document.getElementById('cardsLink').href = '/cards?ws=' + encodeURIComponent(WS);
 document.getElementById('summaryLink').href = '/er-summary?ws=' + encodeURIComponent(WS);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
-if (params.get('mode') === 'full') document.body.classList.add('full');
+if (params.get('mode') === 'compact') document.body.classList.add('compact');
 
 let sess = null, selectedVn = null, currentHn = null, collapseTimer = null;
 
@@ -287,8 +319,7 @@ function setExpanded(on) {
 }
 function toggleExpand() { setExpanded(!document.body.classList.contains('expanded')); }
 function toggleMode() {
-  const isFull = document.body.classList.toggle('full');
-  document.getElementById('modeBtn').textContent = isFull ? 'โหมดจิ๋ว' : 'เต็มจอ';
+  document.body.classList.toggle('compact');
 }
 function toggleAudit() {
   document.body.classList.toggle('show-audit');
@@ -298,38 +329,46 @@ function toggleAudit() {
 function updateBridge(b) {
   const el = document.getElementById('bridgeStatus');
   const dot = document.getElementById('bridgeDot');
+  const topDot = document.getElementById('topDot');
+  const topReader = document.getElementById('topReader');
   if (b && b.online) {
-    el.textContent = (b.reader || 'ACR122U') + ' (ออนไลน์)';
+    const label = (b.reader || 'ACR122U') + ' พร้อมใช้งาน';
+    el.textContent = label;
     el.style.color = '#166534';
     dot.className = 'dot ok';
-    dot.title = (b.reader || 'ACR122U') + ' ออนไลน์';
+    topDot.className = 'dot ok';
+    topReader.textContent = label;
   } else {
     el.textContent = 'ยังไม่เชื่อมต่อ (ตรวจ USB และโปรแกรมเชื่อมบัตร)';
     el.style.color = '#991b1b';
     dot.className = 'dot err';
-    dot.title = 'ACR122U ยังไม่เชื่อมต่อ';
+    topDot.className = 'dot err';
+    topReader.textContent = 'ยังไม่เชื่อมต่อเครื่องอ่าน';
   }
 }
 
 async function init() {
-  const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(r => r.json());
-  if (h.demo_mode) {
-    document.getElementById('demoTag').style.display = 'inline-block';
-    document.getElementById('demoTapBtn').style.display = 'inline-block';
-  }
-  updateBridge(h.bridge);
+  try {
+    const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(r => r.json());
+    if (h.demo_mode) {
+      document.getElementById('demoTag').style.display = 'inline-block';
+      document.getElementById('demoTapBtn').style.display = 'inline-block';
+      document.getElementById('topDemoBtn').style.display = 'inline-block';
+    }
+    updateBridge(h.bridge);
+  } catch { updateBridge(null); }
   loadEvents();
 }
 
 const es = new EventSource('/api/events?ws=' + encodeURIComponent(WS));
 es.onopen = () => {
   const b = document.getElementById('sseBadge');
-  b.textContent = 'สด';
+  b.textContent = 'เชื่อมต่อสด';
   b.className = 'badge ok';
 };
 es.onerror = () => {
   const b = document.getElementById('sseBadge');
-  b.textContent = 'หลุด';
+  b.textContent = 'หลุดการเชื่อมต่อ';
   b.className = 'badge err';
 };
 es.addEventListener('bridge_status', e => updateBridge(JSON.parse(e.data)));
@@ -337,21 +376,22 @@ es.addEventListener('card_tap', e => {
   const data = JSON.parse(e.data);
   setExpanded(true);
   if (!data.ok) {
-    document.getElementById('state').textContent = 'ERROR';
+    document.getElementById('state').textContent = 'อ่านบัตรไม่สำเร็จ';
     document.getElementById('state').className = 'badge err';
-    document.getElementById('enc').textContent = data.error || 'ไม่สามารถเปิด session ได้';
+    document.getElementById('enc').textContent = data.error || 'ไม่สามารถเปิดรายการบัตรได้';
     document.getElementById('barSub').textContent = 'บัตรผิดพลาด: ' + (data.card_uid || '');
     return;
   }
   sess = data; selectedVn = null; currentHn = null;
   const en = sess.encounter;
   const arr = new Date(en.arrived_at).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'});
-  document.getElementById('barSub').textContent = `${sess.card_label} · มาถึง ${arr} · ${en.registration_status}`;
-  document.getElementById('state').textContent = sess.state + ' · ' + sess.card_label;
+  const stLabel = {temporary:'รอผูก Visit', pending_vn:'รอเปิด Visit', bound:'ผูก Visit แล้ว'}[en.registration_status] || en.registration_status;
+  document.getElementById('barSub').textContent = `${sess.card_label} · มาถึง ${arr} · ${stLabel}`;
+  document.getElementById('state').textContent = (sess.state === 'ALREADY_BOUND' ? 'ผูกบัตรแล้ว' : 'รอผูกบัตร') + ' · ' + sess.card_label;
   document.getElementById('state').className = 'badge ' + (sess.state === 'ALREADY_BOUND' ? 'ok' : 'warn');
   document.getElementById('enc').innerHTML =
-    `มาถึง <b>${arr}</b> · จุด <b>${en.current_location}</b> · Triage <b>${en.current_acuity || '-'}</b> · สถานะ <b>${en.registration_status}</b>` +
-    (en.his_visit_number ? ` · VN <b>${en.his_visit_number}</b>` : '');
+    `มาถึง <b>${arr} น.</b> · จุด <b>${esc(en.current_location)}</b> · คัดกรอง <b>${esc(en.current_acuity || '-')}</b> · สถานะ <b>${esc(stLabel)}</b>` +
+    (en.his_visit_number ? ` · VN <b>${esc(en.his_visit_number)}</b>` : '');
   document.getElementById('hn').value = '';
   document.getElementById('visits').innerHTML = '';
   document.getElementById('verifyBox').style.display = 'none';
@@ -370,27 +410,33 @@ async function demoTap(uid) {
 
 async function lookup() {
   const raw = document.getElementById('hn').value;
-  const r = await fetch('/api/lookup', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({hn: raw})
-  }).then(x => x.json());
+  let r;
+  try {
+    r = await fetch('/api/lookup', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({hn: raw})
+    }).then(x => x.json());
+  } catch {
+    document.getElementById('visits').innerHTML = '<span class="badge err">ติดต่อระบบไม่ได้ กรุณาลองใหม่</span>';
+    return;
+  }
 
   if (!r.ok) {
-    document.getElementById('visits').innerHTML = `<span class="badge err">${r.error || 'รูปแบบ HN ไม่ถูกต้อง'}</span>`;
+    document.getElementById('visits').innerHTML = `<span class="badge err">${esc(r.error || 'รูปแบบ HN ไม่ถูกต้อง')}</span>`;
     return;
   }
   currentHn = r.hn; selectedVn = null;
-  let html = r.was_thai_converted ? `<div class="badge warn">แปลงแป้นไทย → HN ${r.hn}</div>` : '';
+  let html = r.was_thai_converted ? `<div class="badge warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
   if (!r.visits.length) {
-    html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${r.hn}</b> (กด PENDING_VN ได้)</div>`;
+    html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${esc(r.hn)}</b> (กด «บันทึก HN ไว้ก่อน» ได้)</div>`;
   } else {
-    if (r.multiple) html += `<div class="badge warn" style="margin-top:4px">พบ ${r.count} Visits — กรุณาเลือกเอง</div>`;
+    if (r.multiple) html += `<div class="badge warn" style="margin-top:4px">พบ ${r.count} Visits · กรุณาเลือกเอง</div>`;
     r.visits.forEach(v => {
       const boundTag = v.already_bound ? ' <span class="badge ok">ผูกแล้ว</span>' : '';
-      html += `<div class="visit" onclick="pick('${v.vn}', this)">` +
-        `<b>VN ${v.vn}</b> (${v.service_point})${boundTag}<br>` +
-        `<span class="muted">${v.display_name} · เกิด ${v.birthdate || '-'}</span></div>`;
+      html += `<div class="visit" onclick="pick('${esc(v.vn)}', this)">` +
+        `<b>VN ${esc(v.vn)}</b> (${esc(v.service_point)})${boundTag}<br>` +
+        `<span class="muted">${esc(v.display_name)} · เกิด ${esc(v.birthdate || '-')}</span></div>`;
     });
     if (r.visits.length === 1) {
       selectedVn = r.visits[0].vn;
@@ -411,31 +457,37 @@ function pick(vn, el) {
 }
 
 async function doBind(pending) {
-  if (!sess) { alert('กรุณาแตะบัตร NFC ก่อน'); return; }
-  const res = await fetch('/api/bind', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      session_id: sess.session_id,
-      workstation_id: WS,
-      hn: currentHn || document.getElementById('hn').value,
-      vn: pending ? null : selectedVn,
-      identity_verified: document.getElementById('chk').checked,
-      allow_pending_vn: pending,
-      idempotency_key: sess.session_id + '-' + (pending ? 'pending' : (selectedVn || 'none'))
-    })
-  }).then(x => x.json());
-
   const el = document.getElementById('result');
+  if (!sess) { el.innerHTML = '<span class="badge err">กรุณาแตะบัตร NFC ก่อนผูก Visit</span>'; return; }
+  let res;
+  try {
+    res = await fetch('/api/bind', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        session_id: sess.session_id,
+        workstation_id: WS,
+        hn: currentHn || document.getElementById('hn').value,
+        vn: pending ? null : selectedVn,
+        identity_verified: document.getElementById('chk').checked,
+        allow_pending_vn: pending,
+        idempotency_key: sess.session_id + '-' + (pending ? 'pending' : (selectedVn || 'none'))
+      })
+    }).then(x => x.json());
+  } catch {
+    el.innerHTML = '<span class="badge err">ติดต่อระบบไม่ได้</span> กรุณากดยืนยันผูกบัตรอีกครั้ง';
+    return;
+  }
+
   if (res.ok) {
-    el.innerHTML = `<span class="badge ok">${res.outcome}</span> ผูกสำเร็จ (ยุบอัตโนมัติใน 3 วิ)`;
+    el.innerHTML = `<span class="badge ok">ผูกบัตรสำเร็จ</span> ${esc(res.his_vn ? 'VN ' + res.his_vn : 'HN ' + res.his_hn + ' (รอเปิด Visit)')}`;
     document.getElementById('barSub').textContent = `ผูกสำเร็จ ${res.his_vn || res.his_hn} · รอแตะบัตรถัดไป`;
     loadEvents();
-    if (!document.body.classList.contains('full')) {
+    if (document.body.classList.contains('compact')) {
       collapseTimer = setTimeout(() => setExpanded(false), 3000);
     }
   } else {
-    el.innerHTML = `<span class="badge err">${res.outcome || 'ERROR'}</span> ${res.message || res.error || ''}`;
+    el.innerHTML = `<span class="badge err">ผูกบัตรไม่สำเร็จ</span> ${esc(res.message || res.error || '')}`;
   }
 }
 
