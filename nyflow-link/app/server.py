@@ -763,6 +763,47 @@ class Handler(BaseHTTPRequestHandler):
                 broadcast_cards_update()
             self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
 
+        elif parsed.path == "/api/triage/bind":
+            ws = (body.get("workstation_id") or "WS-REG-01").strip()
+            uid = (body.get("card_uid") or "").strip()
+            hn = (body.get("hn") or "").strip()
+            if not ws or not uid or not hn:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "กรุณาระบุบัตรและ HN"})
+                return
+            try:
+                sess = db_rpc(
+                    "select app.registration_open_session(%s, %s, %s, %s)",
+                    (ws, uid, "TRIAGE-INLINE", 120),
+                )
+                if not sess or not sess.get("ok"):
+                    self._json(200, sess or {"ok": False, "outcome": "ERROR", "message": "ไม่สามารถเปิดรายการผูกบัตรได้"})
+                    return
+                if sess.get("state") == "ALREADY_BOUND":
+                    self._json(200, {
+                        "ok": False,
+                        "outcome": "ALREADY_BOUND",
+                        "message": "บัตรนี้ผูก VN เรียบร้อยแล้ว",
+                    })
+                    return
+                res = db_rpc(
+                    "select app.registration_bind(%s::uuid, %s, %s, %s, %s, %s, %s)",
+                    (
+                        sess["session_id"],
+                        ws,
+                        hn,
+                        body.get("vn"),
+                        bool(body.get("identity_verified")),
+                        body.get("idempotency_key") or str(uuid.uuid4()),
+                        bool(body.get("allow_pending_vn")),
+                    ),
+                )
+                if res and res.get("ok"):
+                    broadcast_triage_update()
+                self._json(200, res)
+            except Exception as e:
+                print(f"[triage/bind] error: {e}", flush=True)
+                self._json(400, {"ok": False, "outcome": "ERROR", "message": str(e)})
+
         elif parsed.path.startswith("/api/triage/"):
             self._triage_post(parsed.path, body)
         else:

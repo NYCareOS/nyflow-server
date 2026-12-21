@@ -161,4 +161,43 @@ check("audit events recorded (register, rename, disable, enable)", ev_count == 4
 for q in ("update app.nfc_card_event set note='x'", "delete from app.nfc_card_event", "truncate app.nfc_card_event"):
     check("card_event append-only: " + q.split()[0], "append-only" in sql(q))
 
+# 12. ER Single-Screen Inline HN Binding (/api/triage/bind)
+check("/triage contains inline bind UI", "bindBox" in html_tri and "/api/triage/bind" in html_tri)
+uid_er = "AABBCCDD"
+code, reg_er = req("/api/cards/register", {"uid": uid_er, "prefix": "N-"})
+check("register card for ER inline bind", code == 200 and reg_er["ok"], reg_er)
+code, tri_res = req("/api/triage/record", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "esi": 2,
+    "expected_encounter_id": None,
+    "expected_acuity": None,
+    "confirmed": False,
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("triage ESI-2 recorded on new card", code == 200 and tri_res["ok"] and tri_res["esi"] == 2, tri_res)
+sql("insert into app.his_visit(vn, hn, service_point, visit_type, registered_at) values ('VN691220999', '000099999', 'ER', 'ER', now()) on conflict (vn) do nothing")
+code, bind_res = req("/api/triage/bind", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "hn": "000099999",
+    "vn": "VN691220999",
+    "identity_verified": True,
+    "allow_pending_vn": False,
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("inline ER bind succeeds and preserves ESI", code == 200 and bind_res["ok"] and bind_res.get("his_vn") == "VN691220999", bind_res)
+enc_state = sql(f"select registration_status, current_acuity, his_visit_number from app.encounter where id = '{tri_res['encounter_id']}'")
+check("encounter is bound with ESI-2 and VN691220999", enc_state == "bound|ESI-2|VN691220999", enc_state)
+code, bind_again = req("/api/triage/bind", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "hn": "000099999",
+    "vn": "VN691220999",
+    "identity_verified": True,
+    "allow_pending_vn": False,
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("inline ER bind rejects already-bound card", code == 200 and not bind_again["ok"] and bind_again["outcome"] == "ALREADY_BOUND", bind_again)
+
 print(f"\nALL {passed} CARD MANAGEMENT TESTS PASSED")

@@ -58,6 +58,15 @@
   .chip { flex:none; width:38px; height:38px; border-radius:9px; display:grid; place-items:center; font-size:20px; font-weight:800; border:1px solid transparent; }
   .chip.e5 { border-color:#94a3b8; }
   .muted { color:var(--muted); font-size:14px; }
+  #bindBox { margin-top:12px; padding-top:12px; border-top:1px solid #cbd5e1; }
+  .bind-row { display:flex; gap:8px; margin-top:6px; flex-wrap:wrap; }
+  .bind-row input { flex:1; min-width:180px; padding:10px; min-height:44px; border:1px solid #64748b; border-radius:8px; background:#fff; }
+  .visit { border:2px solid var(--line); background:#fff; padding:9px 11px; border-radius:8px; margin-top:6px; cursor:pointer; font-size:14px; }
+  .visit.sel { border-color:var(--blue); background:#eff6ff; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#e2e8f0; color:#334155; }
+  .tag.ok { background:#dcfce7; color:#166534; }
+  .tag.warn { background:#fef9c3; color:#854d0e; }
+  .tag.err { background:#fee2e2; color:#991b1b; }
   #demo { margin-top:14px; border-style:dashed; }
   #demo .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
 
@@ -94,6 +103,25 @@
         <input id="reason" maxlength="200" autocomplete="off" placeholder="เช่น อาการแย่ลง"></label>
       <label id="timeField" class="field" hidden>เวลาคัดกรองจริง (ระบบจะระบุว่าเป็นเวลาประมาณการ)
         <input id="time" type="time"></label>
+      <div id="bindBox" hidden>
+        <div style="font-size:14px;font-weight:700">ผูกใบคิว HN ที่หน้า ER (สแกนบาร์โค้ด HN จากใบคิวแล้วกด Enter)</div>
+        <div class="bind-row">
+          <input id="bindHn" type="text" autocomplete="off" placeholder="สแกนหรือพิมพ์ HN (รองรับแป้นไทยอัตโนมัติ)...">
+          <button type="button" id="btnBindLookup" class="btn main small">ค้นหา HN</button>
+        </div>
+        <div id="bindVisits" style="margin-top:8px"></div>
+        <div id="bindVerify" hidden style="margin-top:10px;padding-top:8px;border-top:1px dashed #cbd5e1">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px;font-weight:600">
+            <input type="checkbox" id="bindChk" style="width:18px;height:18px">
+            <span>ยืนยันตัวตนแล้ว ≥2 ตัวระบุ (ชื่อ-สกุล + วันเกิด/HN)</span>
+          </label>
+          <div class="bind-row" style="margin-top:8px">
+            <button type="button" id="btnBindConfirm" class="btn main small">ยืนยันผูกบัตร</button>
+            <button type="button" id="btnBindPending" class="btn small">ยังไม่มี VN (PENDING_VN)</button>
+          </div>
+        </div>
+        <div id="bindMsg" style="margin-top:8px;font-size:14px;font-weight:600"></div>
+      </div>
       <div id="actions"></div>
     </section>
     <section id="esi" aria-label="เลือกระดับ ESI"></section>
@@ -135,12 +163,22 @@ $('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
 
 // S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | saving | done | error
 let S = {mode:'idle'}, timer = null;
+let bindState = {hn:null, vn:null};
+
+function clearBindBox() {
+  bindState = {hn:null, vn:null};
+  $('bindHn').value = '';
+  $('bindVisits').innerHTML = '';
+  $('bindVerify').hidden = true;
+  $('bindChk').checked = false;
+  $('bindMsg').innerHTML = '';
+}
 
 function show(next, seconds) {
   clearTimeout(timer);
   const keep = next.keepFields;
   S = next;
-  if (!keep) { $('bed').value = ''; $('reason').value = ''; $('time').value = ''; S.showTime = false; }
+  if (!keep) { $('bed').value = ''; $('reason').value = ''; $('time').value = ''; S.showTime = false; clearBindBox(); }
   // ค่าที่เลือกค้างไว้หมดอายุเอง กันบันทึกผิดคน
   if (seconds) timer = setTimeout(() => show({mode:'idle', note: next.mode === 'done' ? '' : 'หมดเวลา ยังไม่มีการบันทึก เริ่มใหม่ได้เลย'}), seconds * 1000);
   render();
@@ -169,7 +207,13 @@ function render() {
     title = 'แตะบัตร หรือเลือก ESI ก่อนก็ได้';
     detail = S.note || 'ผู้ป่วยวิกฤต: กด ESI 1 แล้วบันทึกได้ทันที ไม่ต้องรอบัตร';
   } else if (m === 'card') {
-    title = S.card.encounter?.current_acuity ? `${S.card.card_label}: เลือก ESI ใหม่` : `${S.card.card_label}: เลือก ESI`;
+    const e = S.card.encounter;
+    const canInlineBind = !!(e && e.current_acuity && e.registration_status !== 'bound');
+    title = canInlineBind
+      ? `${S.card.card_label}: สแกน HN ผูก Visit หรือเลือก ESI ใหม่`
+      : e?.current_acuity
+        ? `${S.card.card_label}: ผูก VN แล้ว · เลือก ESI ใหม่หากอาการเปลี่ยน`
+        : `${S.card.card_label}: เลือก ESI`;
     detail = (S.note ? S.note + '\n' : '') + cardDetail(S.card);
     if (!S.showTime) a.push(timeBtn);
     a.push(cancel);
@@ -203,6 +247,10 @@ function render() {
   $('bedField').hidden = m !== 'armed';
   $('reasonField').hidden = !(m === 'confirm' && S.kind !== 'merge' && S.card.encounter?.current_acuity);
   $('timeField').hidden = !(S.showTime && ['card','armed','confirm'].includes(m));
+  const showBind = m === 'card' && !!(S.card.encounter && S.card.encounter.current_acuity && S.card.encounter.registration_status !== 'bound');
+  const wasBindHidden = $('bindBox').hidden;
+  $('bindBox').hidden = !showBind;
+  if (showBind && wasBindHidden) setTimeout(() => $('bindHn').focus(), 0);
   $('actions').replaceChildren(...a.map(([text, fn, cls]) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'btn ' + (cls || ''); b.textContent = text; b.onclick = fn;
@@ -368,6 +416,78 @@ es.addEventListener('triage_update', loadLists);
 const demoTap = uid => post('/api/demo/tap', {workstation_id:WS, card_uid:uid, view:'triage'});
 $('demo').onclick = e => { if (e.target.dataset.uid) demoTap(e.target.dataset.uid); };
 $('demoOther').onclick = () => demoTap($('demoUid').value);
+
+async function doInlineLookup() {
+  if (S.mode !== 'card' || !S.card) return;
+  const raw = $('bindHn').value.trim();
+  if (!raw) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาสแกนหรือพิมพ์ HN</span>'; return; }
+  $('bindMsg').textContent = 'กำลังค้นหา...';
+  const r = await post('/api/lookup', {hn: raw});
+  if (!r.ok) {
+    $('bindVisits').innerHTML = '';
+    $('bindVerify').hidden = true;
+    $('bindMsg').innerHTML = `<span class="tag err">${esc(r.error || r.message || 'รูปแบบ HN ไม่ถูกต้อง')}</span>`;
+    return;
+  }
+  bindState = {hn: r.hn, vn: null};
+  let html = r.was_thai_converted ? `<div class="tag warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
+  if (!r.visits || !r.visits.length) {
+    html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${esc(r.hn)}</b> (กด PENDING_VN ไว้ก่อนได้)</div>`;
+  } else {
+    if (r.multiple) html += `<div class="tag warn" style="margin-top:4px">พบ ${r.count} Visits — กรุณาเลือก Visit ที่ต้องการ</div>`;
+    r.visits.forEach(v => {
+      const boundTag = v.already_bound ? ' <span class="tag ok">ผูกแล้ว</span>' : '';
+      html += `<div class="visit" data-vn="${esc(v.vn)}"><b>VN ${esc(v.vn)}</b> (${esc(v.service_point)})${boundTag}` +
+        `<br><span class="muted">${esc(v.display_name)} · เกิด ${esc(v.birthdate || '-')}</span></div>`;
+    });
+    if (r.visits.length === 1) bindState.vn = r.visits[0].vn;
+  }
+  $('bindVisits').innerHTML = html;
+  if (bindState.vn) {
+    const first = $('bindVisits').querySelector('.visit');
+    if (first) first.classList.add('sel');
+  }
+  $('bindVerify').hidden = false;
+  $('bindChk').checked = false;
+  $('bindMsg').innerHTML = '';
+}
+
+$('bindVisits').onclick = e => {
+  const el = e.target.closest('.visit');
+  if (!el) return;
+  bindState.vn = el.dataset.vn;
+  $('bindVisits').querySelectorAll('.visit').forEach(x => x.classList.toggle('sel', x === el));
+};
+$('btnBindLookup').onclick = doInlineLookup;
+$('bindHn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doInlineLookup(); } };
+
+async function doInlineBind(pending) {
+  if (S.mode !== 'card' || !S.card) return;
+  const hn = bindState.hn || $('bindHn').value.trim();
+  if (!hn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาค้นหา HN ก่อน</span>'; return; }
+  if (!pending && !bindState.vn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาเลือก Visit (VN) หรือกด PENDING_VN</span>'; return; }
+  if (!$('bindChk').checked) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาติ๊กยืนยันตัวตน ≥2 ตัวระบุก่อนผูกบัตร</span>'; return; }
+
+  const cardLabel = S.card.card_label;
+  const r = await post('/api/triage/bind', {
+    workstation_id: WS,
+    card_uid: S.card.card_uid,
+    hn,
+    vn: pending ? null : bindState.vn,
+    identity_verified: true,
+    allow_pending_vn: pending,
+    idempotency_key: 'er-inline-' + newKey()
+  });
+  if (r.ok) {
+    const ref = r.his_vn ? `VN ${r.his_vn}` : `HN ${r.his_hn || hn} (รอ VN)`;
+    show({mode:'done', title:`ผูกบัตรสำเร็จ: ${cardLabel}`, detail:`เชื่อมกับ ${ref} เรียบร้อย · เวลาคัดกรองและ ESI เดิมยังอยู่ครบ`}, 10);
+    loadLists();
+  } else {
+    $('bindMsg').innerHTML = `<span class="tag err">${esc(r.outcome || 'ERROR')}</span> ${esc(r.message || r.error || '')}`;
+  }
+}
+$('btnBindConfirm').onclick = () => doInlineBind(false);
+$('btnBindPending').onclick = () => doInlineBind(true);
 
 show({mode:'idle'});
 health(); setInterval(health, 15000);
