@@ -1,0 +1,192 @@
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createRelay, readConfig, refToEnvSuffix, findForbiddenPattern } from "../relay.mjs";
+
+const TOKEN = "test-token-0123456789abcdef";
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+}
+
+// MOPH ปลอมบนเครื่องตัวเอง ใช้ดูว่า relay ส่งอะไรออกไป
+function fakeMoph() {
+  const state = { calls: [], status: 200, body: { message_code: 200 }, delayMs: 0, headers: {} };
+  const server = http.createServer((req, res) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => {
+      state.calls.push({ headers: req.headers, body: JSON.parse(data) });
+      setTimeout(() => {
+        res.writeHead(state.status, { "content-type": "application/json", ...state.headers });
+        res.end(JSON.stringify(state.body));
+      }, state.delayMs);
+    });
+  });
+  return { server, state };
+}
+
+async function post(port, body, token = TOKEN) {
+  const res = await fetch(`http://127.0.0.1:${port}/send`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, headers: res.headers, json: await res.json() };
+}
+
+let keyN = 0;
+const msg = (over = {}) => ({
+  idempotency_key: `idem-test-${++keyN}`,
+  destination_ref: "sandbox:hospital-brief",
+  severity: "WARNING",
+  text: "[NYFlow ทดสอบ] ห้องยามีผู้รอ 25 คน รอเกิน 40 นาที",
+  ...over,
+});
+
+describe("config", () => {
+  it("refuses short tokens and non-MOPH hosts", () => {
+    assert.throws(() => readConfig({ RELAY_TOKEN: "short" }), /24/);
+    assert.throws(() => readConfig({ RELAY_TOKEN: TOKEN, MOPH_NOTIFY_URL: "https://evil.example.com/x" }), /moph/);
+    assert.throws(() => readConfig({ RELAY_TOKEN: TOKEN, MOPH_NOTIFY_URL: "http://morpromt2f.moph.go.th/x" }), /moph/);
+    assert.throws(() => readConfig({ RELAY_TOKEN: TOKEN, MOPH_NOTIFY_URL: "https://moph.go.th.evil.com/x" }), /moph/);
+    assert.equal(readConfig({ RELAY_TOKEN: TOKEN }).dryRun, true, "dry run is the default");
+  });
+  it("maps route refs to env names and catches patient identifiers", () => {
+    assert.equal(refToEnvSuffix("sandbox:hospital-brief"), "SANDBOX_HOSPITAL_BRIEF");
+    assert.equal(findForbiddenPattern("HN 1234567 รอนาน"), "HN");
+    assert.equal(findForbiddenPattern("บัตร 1234567890123"), "THAI_CID");
+    assert.equal(findForbiddenPattern("ห้องยามีผู้รอ 25 คน"), null);
+  });
+});
+
+describe("relay", () => {
+  const moph = fakeMoph();
+  let mophPort;
+  let livePort;
+  let dryPort;
+  let live;
+  let dry;
+  let stateFile;
+
+  before(async () => {
+    mophPort = await listen(moph.server);
+    stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "relay-")), "state.json");
+    const base = {
+      RELAY_TOKEN: TOKEN,
+      MOPH_NOTIFY_URL: `http://127.0.0.1:${mophPort}/api/notify/send`,
+      RELAY_ALLOW_LOCAL_MOPH: "true",
+      MOPH_TIMEOUT_MS: "300",
+      MOPH_CLIENT_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-client",
+      MOPH_SECRET_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-secret",
+    };
+    live = createRelay(readConfig({ ...base, RELAY_DRY_RUN: "false", RELAY_STATE_FILE: stateFile }));
+    dry = createRelay(readConfig({ ...base }));
+    livePort = await listen(live);
+    dryPort = await listen(dry);
+  });
+  after(() => {
+    moph.server.close();
+    live.close();
+    dry.close();
+  });
+
+  it("health shows mode and route names, never key values", async () => {
+    const res = await fetch(`http://127.0.0.1:${livePort}/health`);
+    const text = await res.text();
+    assert.equal(res.status, 200);
+    assert.match(text, /"mode":"live"/);
+    assert.match(text, /SANDBOX_HOSPITAL_BRIEF/);
+    assert.doesNotMatch(text, /fake-client|fake-secret/);
+  });
+
+  it("rejects a wrong token", async () => {
+    const r = await post(livePort, msg(), "wrong-token-xxxxxxxxxxxxxxx");
+    assert.equal(r.status, 401);
+  });
+
+  it("dry run answers ok without calling MOPH", async () => {
+    const before = moph.state.calls.length;
+    const r = await post(dryPort, msg());
+    assert.equal(r.status, 200);
+    assert.equal(r.json.dry_run, true);
+    assert.equal(moph.state.calls.length, before);
+  });
+
+  it("sends the MOPH format with key headers, and does not resend the same key", async () => {
+    moph.state.status = 200;
+    moph.state.body = { message_code: 200 };
+    const m = msg();
+    const r1 = await post(livePort, m);
+    assert.equal(r1.status, 200);
+    const call = moph.state.calls.at(-1);
+    assert.equal(call.headers["client-key"], "fake-client");
+    assert.equal(call.headers["secret-key"], "fake-secret");
+    assert.deepEqual(call.body, { messages: [{ type: "text", text: m.text }] });
+    const n = moph.state.calls.length;
+    const r2 = await post(livePort, m);
+    assert.equal(r2.status, 200);
+    assert.equal(r2.json.duplicate, true);
+    assert.equal(r2.json.id, r1.json.id);
+    assert.equal(moph.state.calls.length, n, "no second MOPH call");
+    const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    assert.equal(saved[m.idempotency_key].status, "sent");
+    assert.doesNotMatch(fs.readFileSync(stateFile, "utf8"), /ห้องยา/, "state file holds no message text");
+  });
+
+  it("blocks patient identifiers before MOPH", async () => {
+    const n = moph.state.calls.length;
+    const r = await post(livePort, msg({ text: "ผู้ป่วย HN 0012345 รอนาน" }));
+    assert.equal(r.status, 422);
+    assert.match(r.json.error, /HN/);
+    assert.equal(moph.state.calls.length, n);
+  });
+
+  it("refuses routes without keys", async () => {
+    const r = await post(livePort, msg({ destination_ref: "sandbox:ipd-ops" }));
+    assert.equal(r.status, 422);
+    assert.equal(r.json.error, "route_has_no_moph_keys");
+  });
+
+  it("maps MOPH answers to statuses NYFlow Notify understands", async () => {
+    moph.state.status = 200;
+    moph.state.body = { message_code: 401, message: "bad key" };
+    assert.equal((await post(livePort, msg())).status, 422, "message_code != 200 is rejected");
+
+    moph.state.status = 429;
+    moph.state.headers = { "retry-after": "30" };
+    const r429 = await post(livePort, msg());
+    assert.equal(r429.status, 429);
+    assert.equal(r429.headers.get("retry-after"), "30");
+    moph.state.headers = {};
+
+    moph.state.status = 503;
+    moph.state.body = {};
+    const k = msg();
+    assert.equal((await post(livePort, k)).status, 502, "5xx is retryable");
+    moph.state.status = 200;
+    moph.state.body = { message_code: 200 };
+    assert.equal((await post(livePort, k)).status, 200, "a retry after 5xx can still send");
+  });
+
+  it("does not resend after a MOPH timeout", async () => {
+    moph.state.delayMs = 600;
+    const m = msg();
+    const r1 = await post(livePort, m);
+    assert.equal(r1.status, 409);
+    assert.equal(r1.json.error, "moph_timeout_unknown");
+    moph.state.delayMs = 0;
+    const n = moph.state.calls.length;
+    const r2 = await post(livePort, m);
+    assert.equal(r2.status, 409);
+    assert.equal(moph.state.calls.length, n);
+  });
+
+  it("rejects long text and bad refs", async () => {
+    assert.equal((await post(livePort, msg({ text: "ก".repeat(2000) }))).status, 422);
+    assert.equal((await post(livePort, msg({ destination_ref: "../etc" }))).status, 422);
+  });
+});

@@ -8,7 +8,17 @@ export interface SandboxWebhookAdapterConfig {
   readonly bearerToken?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly allowLocalHttp?: boolean | undefined;
+  /** อนุญาต http:// ไปเครื่องช่วยส่ง (nyflow-relay) ในวง LAN ส่วนตัว 10/8, 172.16/12, 192.168/16 */
+  readonly allowLanHttp?: boolean | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
+}
+
+export function isPrivateLanIPv4(hostname: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if ([a, b, Number(m[3]), Number(m[4])].some((n) => n > 255)) return false;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
 function parseRetryAfter(header: string | null): number | undefined {
@@ -45,7 +55,11 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
   }): Promise<ProviderSendResult> {
     const url = new URL(this.config.endpointUrl);
     const isLocal = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-    if (url.protocol !== "https:" && !(this.config.allowLocalHttp && isLocal && url.protocol === "http:")) {
+    const isLan = isPrivateLanIPv4(url.hostname);
+    const httpAllowed =
+      url.protocol === "http:" &&
+      ((this.config.allowLocalHttp && isLocal) || (this.config.allowLanHttp && isLan));
+    if (url.protocol !== "https:" && !httpAllowed) {
       return { kind: "rejected", errorCategory: "insecure_endpoint_protocol" };
     }
 

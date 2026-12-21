@@ -184,6 +184,7 @@ async function bootstrap(): Promise<void> {
         endpointUrl: sandboxUrl,
         bearerToken: process.env.SANDBOX_WEBHOOK_TOKEN,
         allowLocalHttp: process.env.SANDBOX_ALLOW_LOCAL_HTTP === "true",
+        allowLanHttp: process.env.SANDBOX_ALLOW_LAN_HTTP === "true",
       })
     : new MockProviderAdapter();
 

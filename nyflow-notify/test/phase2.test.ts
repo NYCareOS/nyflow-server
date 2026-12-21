@@ -8,6 +8,7 @@ import {
   NotifyApiService,
   NotifyScheduler,
   SandboxWebhookAdapter,
+  isPrivateLanIPv4,
   createNotifyHttpServer,
   createTokenResolver,
   mapNyflowServerToSnapshots,
@@ -423,5 +424,43 @@ describe("Phase 2 — Scheduler, HTTP Server, RBAC & Alert Strip", () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe("Relay over LAN — SandboxWebhookAdapter allowLanHttp", () => {
+  it("recognises only private IPv4 ranges", () => {
+    for (const ip of ["10.0.0.5", "172.16.1.1", "172.31.255.1", "192.168.1.50"]) assert.equal(isPrivateLanIPv4(ip), true, ip);
+    for (const ip of ["8.8.8.8", "172.32.0.1", "192.169.0.1", "relay.example.com", "999.168.1.1", "127.0.0.1"]) {
+      assert.equal(isPrivateLanIPv4(ip), false, ip);
+    }
+  });
+
+  it("blocks LAN http unless allowLanHttp is on, and never allows public http", async () => {
+    const store = new InMemoryNotifyStore();
+    await store.saveRoute(seedRoute({ id: "route-sb", sandbox: true, enabled: true }));
+    const payload = {
+      text: "[NYFlow Insight | WARNING] Test message",
+      module: "INSIGHT" as const,
+      severity: "WARNING" as const,
+      incident_id: "inc-1",
+      event_type: "OPENED" as const,
+      dry_run: true,
+    };
+    const neverFetch = (async () => {
+      throw new Error("must not fetch");
+    }) as unknown as typeof fetch;
+    const okFetch = (async () => new Response(JSON.stringify({ id: "relay-1" }), { status: 200 })) as unknown as typeof fetch;
+
+    const off = new SandboxWebhookAdapter({ store, endpointUrl: "http://192.168.1.50:8096/send", fetchImpl: neverFetch });
+    const r1 = await off.send({ payload, routeId: "route-sb", idempotencyKey: "lan-1" });
+    assert.deepEqual(r1, { kind: "rejected", errorCategory: "insecure_endpoint_protocol" });
+
+    const pub = new SandboxWebhookAdapter({ store, endpointUrl: "http://8.8.8.8/send", allowLanHttp: true, fetchImpl: neverFetch });
+    const r2 = await pub.send({ payload, routeId: "route-sb", idempotencyKey: "lan-2" });
+    assert.deepEqual(r2, { kind: "rejected", errorCategory: "insecure_endpoint_protocol" });
+
+    const on = new SandboxWebhookAdapter({ store, endpointUrl: "http://192.168.1.50:8096/send", allowLanHttp: true, fetchImpl: okFetch });
+    const r3 = await on.send({ payload, routeId: "route-sb", idempotencyKey: "lan-3" });
+    assert.deepEqual(r3, { kind: "accepted", providerRef: "relay-1" });
   });
 });
