@@ -2,15 +2,13 @@ import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { MetricSnapshotInputSchema, type Actor } from "./types.js";
 import type { NotifyApiService } from "./api.js";
 import type { NotifyStore } from "./store.js";
 import type { NotifyScheduler } from "./scheduler.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, "..", "public");
+const DEFAULT_PUBLIC_DIR = path.resolve(process.cwd(), "public");
 
 const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",

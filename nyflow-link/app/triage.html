@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>คัดกรอง ER (ESI) · NYFlow</title>
+<style>
+  :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1; --blue:#1d4ed8; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { font-family:system-ui,-apple-system,"Noto Sans Thai","Leelawadee UI",sans-serif; margin:0; background:var(--bg); color:var(--ink); font-size:16px; line-height:1.45; }
+  button, input, a { font:inherit; }
+  button { cursor:pointer; }
+  :focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
+
+  header { background:#0f172a; color:#fff; padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; }
+  nav { display:flex; background:rgba(255,255,255,.12); border-radius:9px; padding:3px; }
+  nav a { color:#fff; text-decoration:none; padding:8px 14px; border-radius:7px; font-weight:600; }
+  nav a[aria-current] { background:#fff; color:#0f172a; }
+  .reader { margin-left:auto; font-size:14px; display:flex; align-items:center; gap:8px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:#94a3b8; flex:none; }
+  .dot.on { background:#22c55e; } .dot.off { background:#ef4444; }
+
+  main { max-width:1280px; margin:0 auto; padding:14px 16px 32px; display:grid; gap:14px; grid-template-columns:minmax(0,1fr) 380px; align-items:start; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  h1, h2 { margin:0; font-size:17px; }
+
+  #status { border-width:2px; min-height:118px; }
+  #status.card, #status.armed { border-color:var(--blue); background:#eff6ff; }
+  #status.done { border-color:#15803d; background:#f0fdf4; }
+  #status.confirm { border-color:#b45309; background:#fffbeb; }
+  #status.error { border-color:#b91c1c; background:#fef2f2; }
+  #title { font-size:24px; font-weight:700; line-height:1.3; }
+  #detail { margin-top:4px; white-space:pre-line; overflow-wrap:anywhere; }
+  #actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .btn { border:1px solid #94a3b8; background:#fff; color:var(--ink); border-radius:9px; padding:10px 16px; min-height:46px; font-weight:600; }
+  .btn.main { background:#0f172a; color:#fff; border-color:#0f172a; }
+  .btn.red { background:#b91c1c; color:#fff; border-color:#b91c1c; font-size:18px; }
+  .btn.small { min-height:40px; padding:6px 12px; font-size:14px; }
+  .field { margin-top:10px; display:block; font-size:14px; font-weight:600; }
+  .field input { display:block; width:100%; max-width:420px; margin-top:4px; padding:10px; min-height:44px; border:1px solid #64748b; border-radius:8px; font-weight:400; font-size:16px; background:#fff; }
+
+  #esi { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin-top:14px; }
+  .esi { border:3px solid transparent; border-radius:12px; padding:14px 8px; min-height:170px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .esi .n { font-size:56px; font-weight:800; line-height:1; }
+  .esi .t { font-size:20px; font-weight:700; margin-top:8px; }
+  .esi .s { font-size:14px; margin-top:2px; }
+  .esi[aria-pressed=true] { border-color:#0f172a; box-shadow:0 0 0 4px #fff inset; }
+  .esi:disabled { opacity:.45; cursor:default; }
+  .e1 { background:#b91c1c; color:#fff; } .e2 { background:#fb923c; color:#1c1917; } .e3 { background:#fde047; color:#1c1917; }
+  .e4 { background:#15803d; color:#fff; } .e5 { background:#fff; color:#1c1917; border-color:#94a3b8; }
+
+  .side { display:grid; gap:14px; }
+  .item { display:flex; gap:10px; align-items:center; padding:10px 0; border-top:1px solid #e2e8f0; font-size:14px; }
+  .item:first-child { border-top:0; }
+  .item > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .chip { flex:none; width:38px; height:38px; border-radius:9px; display:grid; place-items:center; font-size:20px; font-weight:800; border:1px solid transparent; }
+  .chip.e5 { border-color:#94a3b8; }
+  .muted { color:var(--muted); font-size:14px; }
+  #demo { margin-top:14px; border-style:dashed; }
+  #demo .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
+
+  @media (max-width:900px) {
+    main { grid-template-columns:minmax(0,1fr); padding:10px 10px 28px; }
+    header { padding:10px; } nav { width:100%; } nav a { flex:1; text-align:center; padding:9px 6px; } .reader { margin-left:0; }
+  }
+  @media (max-width:600px) {
+    #esi { grid-template-columns:minmax(0,1fr); gap:8px; margin-top:10px; }
+    .esi { min-height:68px; padding:6px 14px; display:grid; grid-template-columns:48px 1fr; text-align:left; justify-items:start; column-gap:10px; }
+    .esi .n { font-size:42px; grid-row:1/3; align-self:center; } .esi .t { margin:0; align-self:end; } .esi .s { margin:0; align-self:start; }
+    #title { font-size:21px; } #status { min-height:104px; }
+    #actions .btn { flex:1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="เลือกหน้าจอ">
+    <a id="navReg" href="/">ห้องบัตร</a>
+    <a id="navTri" href="/triage" aria-current="page">คัดกรอง ER (ESI)</a>
+  </nav>
+  <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
+</header>
+<main>
+  <div>
+    <section id="status" class="panel" aria-live="polite">
+      <div id="title"></div>
+      <div id="detail"></div>
+      <label id="bedField" class="field" hidden>เตียงหรือจุดที่อยู่ (ไม่บังคับ ห้ามใส่ชื่อหรือ HN)
+        <input id="bed" maxlength="40" autocomplete="off" placeholder="เช่น เตียงกู้ชีพ 1"></label>
+      <label id="reasonField" class="field" hidden>เหตุผลที่เปลี่ยน (ไม่บังคับ ห้ามใส่ชื่อหรือ HN)
+        <input id="reason" maxlength="200" autocomplete="off" placeholder="เช่น อาการแย่ลง"></label>
+      <label id="timeField" class="field" hidden>เวลาคัดกรองจริง (ระบบจะระบุว่าเป็นเวลาประมาณการ)
+        <input id="time" type="time"></label>
+      <div id="actions"></div>
+    </section>
+    <section id="esi" aria-label="เลือกระดับ ESI"></section>
+    <section id="demo" class="panel" hidden>
+      <h2>โหมดทดสอบ: จำลองแตะบัตร</h2>
+      <div class="row">
+        <button class="btn small" data-uid="07B84E77">แตะ NFC-ER-001</button>
+        <button class="btn small" data-uid="AA11BB22">แตะ NFC-ER-002</button>
+        <button class="btn small" data-uid="CC33DD44">แตะ NFC-ER-003</button>
+        <button class="btn small" data-uid="EE55FF66">แตะ NFC-ER-004</button>
+        <label class="muted">UID อื่น <input id="demoUid" size="12" maxlength="14" style="min-height:40px;padding:6px 8px;border:1px solid #94a3b8;border-radius:8px"></label>
+        <button class="btn small" id="demoOther">แตะ</button>
+      </div>
+    </section>
+  </div>
+  <div class="side">
+    <section id="waitBox" class="panel" hidden><h2>รอเชื่อมบัตร</h2><div id="waiting"></div></section>
+    <section class="panel"><h1>คัดกรองล่าสุด</h1><div id="recent" class="muted">กำลังโหลด</div></section>
+  </div>
+</main>
+<script>
+const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const hm = t => new Date(t).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'}) + ' น.';
+const dhm = t => new Date(t).toDateString() === new Date().toDateString() ? hm(t)
+  : new Date(t).toLocaleDateString('th-TH', {day:'numeric', month:'short'}) + ' ' + hm(t);
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const LEVELS = [[1,'วิกฤต','ช่วยชีวิตทันที'],[2,'ฉุกเฉิน','เสี่ยงสูง รอไม่ได้'],[3,'เร่งด่วน','ต้องตรวจหลายอย่าง'],[4,'ไม่เร่งด่วน','ตรวจเพิ่มหนึ่งอย่าง'],[5,'ไม่ฉุกเฉิน','ไม่ต้องตรวจเพิ่ม']];
+const levelName = n => `ESI ${n} ${LEVELS[n-1][1]}`;
+const acuityName = a => { const m = /^ESI-([1-5])$/.exec(a || ''); return m ? levelName(+m[1]) : a; };
+const QUALITY = {estimated:'เวลาประมาณการ', backfilled:'เชื่อมย้อนหลัง'};
+const LOCATIONS = {er:'ER', opd:'OPD', triage:'จุดคัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
+
+$('ws').textContent = WS;
+$('navReg').href = '/?ws=' + encodeURIComponent(WS);
+$('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
+
+// S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | saving | done | error
+let S = {mode:'idle'}, timer = null;
+
+function show(next, seconds) {
+  clearTimeout(timer);
+  const keep = next.keepFields;
+  S = next;
+  if (!keep) { $('bed').value = ''; $('reason').value = ''; $('time').value = ''; S.showTime = false; }
+  // ค่าที่เลือกค้างไว้หมดอายุเอง กันบันทึกผิดคน
+  if (seconds) timer = setTimeout(() => show({mode:'idle', note: next.mode === 'done' ? '' : 'หมดเวลา ยังไม่มีการบันทึก เริ่มใหม่ได้เลย'}), seconds * 1000);
+  render();
+}
+
+function cardDetail(c) {
+  const e = c.encounter;
+  if (!e) return 'บัตรว่าง ระบบจะเปิดรายการผู้ป่วยใหม่เมื่อเลือก ESI';
+  const L = [`มาถึง ${dhm(e.arrived_at)}${QUALITY[e.arrived_time_quality] ? ' (ประมาณการ)' : ''} · จุด ${LOCATIONS[e.current_location] || e.current_location}`];
+  if (e.current_acuity) {
+    const h = e.history[0];
+    L.push(`ESI เดิม: ${acuityName(e.current_acuity)}` + (h ? ` เมื่อ ${dhm(h.triaged_at)}` : ' (ไม่มีเวลาบันทึกเดิม)'));
+    if (e.history.length > 1) L.push('ประวัติ: ' + [...e.history].reverse().map(x => `${x.esi} (${hm(x.triaged_at)})`).join(' → '));
+  } else L.push('ยังไม่เคยคัดกรอง');
+  if (e.is_old) L.push('ระวัง: รายการนี้เปิดค้างเกิน 12 ชั่วโมง บัตรอาจเป็นของผู้ป่วยรายก่อน');
+  if (e.is_other_location) L.push('ระวัง: รายการนี้ไม่ได้อยู่ที่ ER');
+  return L.join('\n');
+}
+
+function render() {
+  const a = [], m = S.mode;
+  let title = '', detail = '';
+  const cancel = ['ยกเลิก', () => show({mode:'idle'})];
+  const timeBtn = ['บันทึกย้อนหลัง', () => { S.showTime = true; render(); $('time').focus(); }];
+  if (m === 'idle') {
+    title = 'แตะบัตร หรือเลือก ESI ก่อนก็ได้';
+    detail = S.note || 'ผู้ป่วยวิกฤต: กด ESI 1 แล้วบันทึกได้ทันที ไม่ต้องรอบัตร';
+  } else if (m === 'card') {
+    title = S.card.encounter?.current_acuity ? `${S.card.card_label}: เลือก ESI ใหม่` : `${S.card.card_label}: เลือก ESI`;
+    detail = (S.note ? S.note + '\n' : '') + cardDetail(S.card);
+    if (!S.showTime) a.push(timeBtn);
+    a.push(cancel);
+  } else if (m === 'armed') {
+    title = `เลือก ${levelName(S.esi)} แล้ว แตะบัตรได้เลย`;
+    detail = S.note || 'ยังไม่บันทึกจนกว่าจะแตะบัตร หรือกดบันทึกโดยไม่ใช้บัตร';
+    a.push([S.esi === 1 ? 'บันทึกทันที ไม่รอบัตร' : 'บันทึกโดยไม่ใช้บัตร', saveNoCard, S.esi === 1 ? 'red' : 'main']);
+    if (!S.showTime) a.push(timeBtn);
+    a.push(cancel);
+  } else if (m === 'confirm') {
+    const merge = S.kind === 'merge', re = !merge && S.card.encounter?.current_acuity;
+    title = merge ? `รวม ${S.item.temp_code} เข้ากับ ${S.card.card_label}?`
+      : re ? `เปลี่ยน ${acuityName(re)} เป็น ${levelName(S.esi)}?` : `บันทึก ${levelName(S.esi)} ให้ ${S.card.card_label}?`;
+    detail = (merge ? 'บัตรนี้จุดแรกรับเปิดรายการไว้แล้ว ตรวจว่าเป็นผู้ป่วยรายเดียวกัน\n' : 'ตรวจว่าเป็นผู้ป่วยรายเดียวกัน ประวัติเดิมจะยังอยู่ครบ\n') + cardDetail(S.card);
+    a.push([merge ? 'ใช่ รายเดียวกัน' : `ยืนยัน ESI ${S.esi}`, () => merge ? saveLink(true) : saveCard(true), 'main'], cancel);
+  } else if (m === 'link') {
+    title = `แตะบัตรเพื่อเชื่อมกับ ${S.item.temp_code}`;
+    detail = `${levelName(S.item.esi)} · คัดกรอง ${dhm(S.item.triaged_at)}${S.item.bed_label ? ' · ' + S.item.bed_label : ''}\nเวลาคัดกรองเดิมจะไม่เปลี่ยน`;
+    if (S.note) detail = S.note + '\n' + detail;
+    a.push(cancel);
+  } else if (m === 'saving') { title = 'กำลังบันทึก'; detail = 'รอการยืนยันจากระบบ'; }
+  else if (m === 'done') { title = S.title; detail = S.detail; }
+  else if (m === 'error') {
+    title = S.title; detail = S.detail;
+    if (S.retry) a.push(['ลองบันทึกอีกครั้ง', S.retry, 'main']);
+    a.push(['เริ่มใหม่', () => show({mode:'idle'})]);
+  }
+  $('status').className = 'panel ' + (m === 'link' ? 'armed' : m);
+  $('title').textContent = title;
+  $('detail').textContent = detail;
+  $('bedField').hidden = m !== 'armed';
+  $('reasonField').hidden = !(m === 'confirm' && S.kind !== 'merge' && S.card.encounter?.current_acuity);
+  $('timeField').hidden = !(S.showTime && ['card','armed','confirm'].includes(m));
+  $('actions').replaceChildren(...a.map(([text, fn, cls]) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn ' + (cls || ''); b.textContent = text; b.onclick = fn;
+    return b;
+  }));
+  document.querySelectorAll('.esi').forEach(b => {
+    b.disabled = m === 'saving' || m === 'link' || S.kind === 'merge';
+    b.setAttribute('aria-pressed', String(['armed','confirm'].includes(m) && S.esi === +b.dataset.n));
+  });
+}
+
+$('esi').append(...LEVELS.map(([n, t, s]) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'esi e' + n; b.dataset.n = n;
+  b.innerHTML = `<span class="n">${n}</span><span class="t">${t}</span><span class="s">${s}</span>`;
+  b.setAttribute('aria-label', `ESI ${n} ${t} ${s}`);
+  b.onclick = () => pick(n);
+  return b;
+}));
+
+function pick(n) {
+  if (S.mode === 'card') { S.esi = n; S.key = newKey(); needsConfirm(S.card) ? confirmCard() : saveCard(false); }
+  else if (S.mode === 'confirm') { S.esi = n; S.key = newKey(); render(); }
+  else show({mode:'armed', esi:n, key:newKey(), keepFields: S.mode === 'armed', showTime: S.mode === 'armed' && S.showTime}, 60);
+}
+const needsConfirm = c => c.encounter && (c.encounter.current_acuity || c.encounter.is_old || c.encounter.is_other_location);
+const confirmCard = () => show({mode:'confirm', card:S.card, esi:S.esi, key:S.key, keepFields:true, showTime:S.showTime}, 90);
+
+// เวลาที่พิมพ์ช้ากว่าปัจจุบันหมายถึงเมื่อวาน (เช่น ตี 1 บันทึกย้อนหลัง 23:40)
+function backTime() {
+  if (!$('time').value) return null;
+  const [h, m] = $('time').value.split(':'), d = new Date();
+  d.setHours(+h, +m, 0, 0);
+  if (d > new Date()) d.setDate(d.getDate() - 1);
+  return d.toISOString();
+}
+
+async function post(path, body) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal:ctl.signal});
+    return await r.json();
+  } catch { return {ok:false, outcome:'NETWORK', message:'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ'}; }
+  finally { clearTimeout(t); }
+}
+
+// คำขอเดิมส่งซ้ำด้วยรหัสเดิมเสมอ จึงไม่เกิดรายการซ้ำแม้เน็ตหลุดหลังบันทึก
+async function save(path, body, ctx) {
+  show({mode:'saving', keepFields:true});
+  const r = await post(path, body);
+  if (r.ok) return success(r);
+  if (r.outcome === 'CONFIRM_REQUIRED') return show({...ctx, mode:'confirm', kind: r.confirm.includes('merge') ? 'merge' : '', card:{...ctx.card, ...r.card}, keepFields:true}, 90);
+  if (r.outcome === 'STALE' && r.card) return show({mode:'card', card:r.card, note:r.message}, 90);
+  if (r.outcome === 'INVALID_TIME' && ctx.card) return show({mode:'card', card:ctx.card, note:r.message, keepFields:true, showTime:true}, 90);
+  if (r.outcome === 'INVALID_TIME') return show({mode:'armed', esi:ctx.esi, key:newKey(), note:r.message, keepFields:true, showTime:true}, 60);
+  if (ctx.item && ['CARD_IN_USE','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'link', item:ctx.item, note:r.message}, 60);
+  const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome) ? () => save(path, body, ctx) : null;
+  show({mode:'error', title:'ยังไม่ยืนยันการบันทึก', detail:r.message || 'เกิดข้อผิดพลาด', retry, keepFields:true});
+}
+
+function saveCard(confirmed) {
+  const e = S.card.encounter;
+  save('/api/triage/record', {
+    workstation_id:WS, card_uid:S.card.card_uid, esi:S.esi, confirmed,
+    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null,
+    reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
+  }, {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime});
+}
+function saveNoCard() {
+  save('/api/triage/record-no-card', {workstation_id:WS, esi:S.esi, bed_label:$('bed').value.trim() || null, triaged_at:backTime(), idempotency_key:S.key},
+    {esi:S.esi, key:S.key});
+}
+function saveLink(confirmed) {
+  save('/api/triage/link-card', {workstation_id:WS, encounter_id:S.item.encounter_id, card_uid:S.card.card_uid,
+    expected_encounter_id:S.card.encounter ? S.card.encounter.id : null, confirmed, idempotency_key:S.key},
+    {item:S.item, card:S.card, key:S.key});
+}
+
+function success(r) {
+  const who = r.card_label || r.encounter.temp_code, q = QUALITY[r.time_quality];
+  const when = `เวลาคัดกรอง ${dhm(r.triaged_at)}${q ? ` (${q})` : ''}`;
+  const D = {
+    RECORDED: ['บันทึกแล้ว', when],
+    RETRIAGED: ['เปลี่ยนแล้ว', `จาก ${acuityName(r.previous_acuity)} · ${when}`],
+    RECORDED_NO_CARD: ['บันทึกแล้ว', `${when}\nยังไม่มีบัตร เชื่อมได้ภายหลังที่รายการ "รอเชื่อมบัตร"`],
+    CARD_LINKED: ['เชื่อมบัตรแล้ว', `${r.encounter.temp_code} ใช้บัตร ${r.card_label} · ${when}`],
+    CARD_MERGED: ['เชื่อมบัตรแล้ว', `รวมเข้ารายการของบัตร ${r.card_label} · ${when}`]
+  }[r.outcome];
+  show({mode:'done', title:`${D[0]}: ${levelName(r.esi)} · ${who}`, detail:D[1]}, 20);
+  loadLists();
+}
+
+function onTap(c) {
+  if (S.mode === 'saving') return;              // ไม่สลับผู้ป่วยระหว่างรอผลบันทึก
+  if (S.mode === 'error' && S.retry) return;    // ให้จัดการรายการที่ยังไม่ยืนยันก่อน
+  if (S.mode === 'link') {
+    const item = S.item;
+    if (!c.ok) return show({mode:'link', item, note:c.message}, 60);
+    S.card = c; S.key = newKey();
+    return saveLink(false);
+  }
+  if (!c.ok) {
+    if (S.mode === 'armed') { S.note = c.message; return render(); }
+    return show({mode:'error', title:'ใช้บัตรนี้ไม่ได้', detail:c.message});
+  }
+  if (S.mode === 'armed') {
+    S.card = c; S.key = 'tap-' + c.tap_id;
+    return needsConfirm(c) ? confirmCard() : saveCard(false);
+  }
+  show({mode:'card', card:c}, 90);
+}
+
+// ออกจากหน้านี้ไปทำอย่างอื่น: ล้าง ESI ที่เลือกรอไว้ ไม่ให้ไปลงบัตรของคนถัดไป
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && ['armed','link'].includes(S.mode)) show({mode:'idle', note:'ยกเลิก ESI ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
+});
+
+function listItem(x, link) {
+  const tags = [x.previous_acuity ? `เดิม ${x.previous_acuity.replace('-', ' ')}` : '', x.times > 1 ? `คัดกรอง ${x.times} ครั้ง` : '', QUALITY[x.time_quality] || '', x.reason || '']
+    .filter(Boolean).map(esc).join(' · ');
+  const reg = x.card_label ? {temporary:'รอห้องบัตร', pending_vn:'รอ VN', bound:'ผูก VN แล้ว'}[x.registration_status] : 'ยังไม่มีบัตร';
+  return `<div class="item"><span class="chip e${x.esi}" aria-label="ESI ${x.esi}">${x.esi}</span><div><b>${esc(x.card_label || x.temp_code)}</b> · ${dhm(x.triaged_at)}` +
+    `<br><span class="muted">${esc([x.bed_label, reg].filter(Boolean).join(' · '))}${tags ? '<br>' + tags : ''}</span></div>` +
+    (link ? `<button type="button" class="btn small" data-link="${esc(x.encounter_id)}">เชื่อมบัตร</button>` : '') + '</div>';
+}
+let waiting = [];
+async function loadLists() {
+  let r;
+  try { r = await fetch('/api/triage/recent').then(x => x.json()); } catch { r = {ok:false, message:'โหลดรายการไม่ได้'}; }
+  if (!r.ok) { $('recent').textContent = r.message; return; }
+  waiting = r.waiting_card;
+  $('waitBox').hidden = !waiting.length;
+  $('waiting').innerHTML = waiting.map(x => listItem(x, true)).join('');
+  $('recent').innerHTML = r.recent.map(x => listItem(x)).join('') || 'ยังไม่มีรายการคัดกรอง';
+}
+$('waiting').onclick = e => {
+  const id = e.target.dataset.link, item = waiting.find(x => x.encounter_id === id);
+  if (!item || S.mode === 'saving') return;
+  show({mode:'link', item}, 60);
+  $('status').scrollIntoView({block:'nearest'});
+};
+
+let live = false, bridge = null;
+function drawReader() {
+  const on = live && bridge && bridge.online;
+  $('dot').className = 'dot ' + (on ? 'on' : 'off');
+  $('reader').textContent = !live ? 'หน้าจอหลุดจากระบบ กำลังต่อใหม่' : on ? 'เครื่องอ่านพร้อม' : 'เครื่องอ่านยังไม่เชื่อมต่อ ใช้บันทึกโดยไม่ใช้บัตรได้';
+}
+async function health() {
+  try {
+    const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(r => r.json());
+    bridge = h.bridge; $('demo').hidden = !h.demo_mode;
+  } catch { bridge = null; }
+  drawReader();
+}
+const es = new EventSource('/api/events?view=triage&ws=' + encodeURIComponent(WS));
+es.onopen = () => { live = true; drawReader(); loadLists(); };
+es.onerror = () => { live = false; drawReader(); };
+es.addEventListener('bridge_status', e => { bridge = JSON.parse(e.data); drawReader(); });
+es.addEventListener('triage_tap', e => onTap(JSON.parse(e.data)));
+es.addEventListener('triage_update', loadLists);
+
+const demoTap = uid => post('/api/demo/tap', {workstation_id:WS, card_uid:uid, view:'triage'});
+$('demo').onclick = e => { if (e.target.dataset.uid) demoTap(e.target.dataset.uid); };
+$('demoOther').onclick = () => demoTap($('demoUid').value);
+
+show({mode:'idle'});
+health(); setInterval(health, 15000);
+</script>
+</body>
+</html>

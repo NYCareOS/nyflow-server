@@ -1,0 +1,666 @@
+"""NYCare Registration Link V1 - Server (Companion UI + REST/SSE API -> Postgres RPCs).
+Runs inside Docker Compose; receives NFC card taps from the lightweight Windows ACR122U bridge.
+"""
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+import json
+import os
+import queue
+import threading
+import time
+import uuid
+
+import psycopg
+
+DATABASE_URL = os.environ["DATABASE_URL"]
+BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "dev-bridge-token-change-me")
+DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() == "true"
+DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-000000000001")
+TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
+PORT = int(os.environ.get("PORT", "8787"))
+
+# Workstation-scoped SSE subscribers: {workstation_id: [Queue, ...]}
+sub_lock = threading.Lock()
+subscribers: dict[str, list[queue.Queue]] = {}
+# The triage page subscribes separately so its taps never reach the registration page
+triage_subscribers: dict[str, list[queue.Queue]] = {}
+
+# Last bridge heartbeat per workstation
+bridge_lock = threading.Lock()
+bridges: dict[str, dict] = {}
+
+
+def sse_message(event_type: str, payload: dict) -> str:
+    return f"event: {event_type}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+
+
+def broadcast(workstation_id: str, event_type: str, payload: dict, channel: dict | None = None) -> None:
+    msg = sse_message(event_type, payload)
+    with sub_lock:
+        for q in list((subscribers if channel is None else channel).get(workstation_id, [])):
+            try:
+                q.put_nowait(msg)
+            except Exception:
+                pass
+
+
+def broadcast_triage_update() -> None:
+    """Every ER screen refreshes its list, whichever workstation saved the record."""
+    with sub_lock:
+        for queues in triage_subscribers.values():
+            for q in queues:
+                q.put_nowait(sse_message("triage_update", {}))
+
+
+def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID):
+    with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
+        with conn.cursor() as cur:
+            cur.execute("select set_config('app.actor_id', %s, true)", (actor_id,))
+            cur.execute(sql, params)
+            row = cur.fetchone()
+        conn.commit()
+        return row[0] if row else None
+
+
+def db_recent_events(limit: int = 10) -> list[dict]:
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                select e.created_at, e.event_type, e.encounter_id, e.old_value, e.new_value, e.note
+                  from app.encounter_event e
+                 order by e.created_at desc
+                 limit %s
+                """,
+                (limit,),
+            )
+            cols = [d.name for d in cur.description]
+            return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def triage_rpc(sql: str, params: tuple) -> dict:
+    """Run a triage RPC; database details go to the server log, not to the screen."""
+    try:
+        return db_rpc(sql, params, TRIAGE_ACTOR_ID)
+    except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        return {"ok": False, "outcome": "NOT_INSTALLED",
+                "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนคัดกรอง (รัน db/init/03_triage_esi.sql)"}
+    except psycopg.Error as e:
+        print(f"[triage] database error: {e}", flush=True)
+        return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
+
+
+def triage_tap(ws: str, uid: str, reader: str) -> dict:
+    res = triage_rpc("select app.triage_card_context(%s)", (uid,))
+    res.update(tap_id=str(uuid.uuid4()), workstation_id=ws, reader=reader, state="TRIAGE_CARD")
+    broadcast(ws, "triage_tap", res, triage_subscribers)
+    return res
+
+
+def parse_triaged_at(raw):
+    """Optional backfilled time; must carry a timezone so it is never guessed."""
+    if not raw:
+        return None
+    value = datetime.fromisoformat(raw)
+    if value.tzinfo is None:
+        raise ValueError("triaged_at needs a timezone")
+    return value
+
+
+def get_bridge_status(ws: str) -> dict:
+    with bridge_lock:
+        info = bridges.get(ws)
+    if not info:
+        return {"online": False, "reader": None, "last_seen_sec": None}
+    age = round(time.time() - info["seen_at"], 1)
+    return {
+        "online": age < 35 and bool(info.get("reader")),
+        "reader": info.get("reader"),
+        "last_seen_sec": age,
+    }
+
+
+HTML = r"""<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NYFlow Compact</title>
+<style>
+  :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1; --pri:#0f172a; --blue:#2563eb; --ok:#16a34a; --err:#dc2626; }
+  * { box-sizing:border-box; }
+  body { font-family:system-ui,-apple-system,sans-serif; margin:0; padding:8px; background:var(--bg); color:var(--ink); }
+  .wrap { max-width:360px; margin:0 auto; transition:max-width .15s ease; }
+  body.full .wrap { max-width:620px; }
+  .bar { background:#0f172a; color:#fff; border-radius:10px; padding:8px 10px; display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .bar-left { display:flex; align-items:center; gap:7px; min-width:0; }
+  .dot { width:9px; height:9px; border-radius:999px; background:#94a3b8; flex:0 0 auto; }
+  .dot.ok { background:#22c55e; box-shadow:0 0 0 3px rgba(34,197,94,.25); }
+  .dot.err { background:#ef4444; }
+  .bar-title { font-weight:700; font-size:13px; white-space:nowrap; }
+  .bar-sub { font-size:11px; color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .bar-btns { display:flex; gap:4px; flex:0 0 auto; }
+  .bar-btn { font-size:11px; font-weight:600; padding:4px 7px; border-radius:6px; border:1px solid rgba(255,255,255,.22); background:rgba(255,255,255,.1); color:#fff; cursor:pointer; }
+  .bar-btn:hover { background:rgba(255,255,255,.2); }
+
+  .drawer { display:none; margin-top:8px; }
+  body.expanded .drawer, body.full .drawer { display:block; }
+
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .between { justify-content:space-between; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#e2e8f0; color:#334155; }
+  .ok { background:#dcfce7; color:#166534; }
+  .warn { background:#fef9c3; color:#854d0e; }
+  .err { background:#fee2e2; color:#991b1b; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:8px; }
+  input[type=text] { font-size:14px; padding:7px 9px; border-radius:7px; border:1px solid #94a3b8; width:100%; }
+  button { font-size:13px; font-weight:600; padding:7px 11px; border-radius:7px; border:none; cursor:pointer; background:var(--pri); color:#fff; }
+  button.sec { background:#e2e8f0; color:var(--ink); }
+  button.sm { font-size:11px; padding:4px 8px; }
+  .visit { border:1.5px solid var(--line); padding:8px 10px; border-radius:7px; margin-top:6px; cursor:pointer; font-size:13px; }
+  .visit.sel { border-color:var(--blue); background:#eff6ff; }
+  .muted { font-size:12px; color:var(--muted); }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; }
+  .ev { border-top:1px solid #e2e8f0; padding:5px 0; font-size:11px; }
+  .tabs { display:flex; background:#e2e8f0; border-radius:8px; padding:3px; font-size:13px; font-weight:600; }
+  .tabs > * { flex:1; text-align:center; padding:7px 4px; border-radius:6px; color:var(--ink); text-decoration:none; }
+  .tabs [aria-current] { background:#fff; }
+  .audit-body { display:none; margin-top:6px; }
+  body.show-audit .audit-body, body.full .audit-body { display:block; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Slim idle bar: designed to sit on HI7's green top bar without blocking fields -->
+  <div class="bar">
+    <div class="bar-left">
+      <span id="bridgeDot" class="dot" title="สถานะ ACR122U"></span>
+      <div style="min-width:0">
+        <div class="bar-title">NYFlow · <span id="wsName"></span> <span id="demoTag" class="badge warn" style="display:none;font-size:10px;padding:1px 5px">DEMO</span></div>
+        <div id="barSub" class="bar-sub">รอแตะบัตร NFC...</div>
+      </div>
+    </div>
+    <div class="bar-btns">
+      <button id="demoTapBtn" class="bar-btn" style="display:none" onclick="demoTap('07B84E77')" title="จำลองแตะบัตร 07B84E77">แตะจำลอง</button>
+      <button id="expandBtn" class="bar-btn" onclick="toggleExpand()">ขยาย</button>
+      <button id="modeBtn" class="bar-btn" onclick="toggleMode()">เต็มจอ</button>
+    </div>
+  </div>
+
+  <!-- Collapsible active binding drawer -->
+  <div class="drawer">
+    <nav class="tabs" aria-label="เลือกหน้าจอ"><span aria-current="page">ห้องบัตร</span><a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a></nav>
+    <div class="card">
+      <div class="row between">
+        <span id="state" class="badge">READY (รอแตะบัตร NFC)</span>
+        <span id="sseBadge" class="badge">เชื่อมต่อ...</span>
+      </div>
+      <div id="enc" style="margin-top:6px;font-size:13px"></div>
+      <div class="muted" style="margin-top:4px">เครื่องอ่าน: <b id="bridgeStatus">รอสัญญาณ...</b></div>
+    </div>
+
+    <div class="card">
+      <label for="hn" style="font-size:13px"><b>สแกน Barcode HN</b> <span class="muted">(รองรับแป้นไทยอัตโนมัติ)</span></label>
+      <div class="row" style="margin-top:6px">
+        <input id="hn" type="text" placeholder="สแกน HN แล้วกด Enter..." style="flex:1" onkeydown="if(event.key==='Enter')lookup()">
+        <button onclick="lookup()">ค้นหา</button>
+      </div>
+      <div id="visits" style="margin-top:8px"></div>
+
+      <div id="verifyBox" style="display:none;margin-top:10px;padding-top:8px;border-top:1px solid #e2e8f0">
+        <label class="row" style="cursor:pointer;font-size:12px">
+          <input type="checkbox" id="chk">
+          <span>ยืนยันตัวตนแล้ว ≥2 ตัวระบุ (ชื่อ-สกุล + วันเกิด/HN)</span>
+        </label>
+        <div class="row" style="margin-top:8px">
+          <button id="btnBind" onclick="doBind(false)">ยืนยันผูกบัตร</button>
+          <button class="sec sm" onclick="doBind(true)">PENDING_VN</button>
+        </div>
+      </div>
+      <div id="result" style="margin-top:8px;font-size:13px;font-weight:600"></div>
+    </div>
+
+    <div class="card">
+      <div class="row between">
+        <b style="font-size:12px">ประวัติล่าสุด (Audit)</b>
+        <div class="row">
+          <button class="sec sm" onclick="toggleAudit()">แสดง/ซ่อน</button>
+          <button class="sec sm" onclick="loadEvents()">รีเฟรช</button>
+        </div>
+      </div>
+      <div id="events" class="audit-body"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const params = new URLSearchParams(location.search);
+const WS = params.get('ws') || 'WS-REG-01';
+document.getElementById('wsName').textContent = WS;
+document.getElementById('triageLink').href = '/triage?ws=' + encodeURIComponent(WS);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+if (params.get('mode') === 'full') document.body.classList.add('full');
+
+let sess = null, selectedVn = null, currentHn = null, collapseTimer = null;
+
+function setExpanded(on) {
+  if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
+  document.body.classList.toggle('expanded', !!on);
+  document.getElementById('expandBtn').textContent = document.body.classList.contains('expanded') ? 'ยุบ' : 'ขยาย';
+}
+function toggleExpand() { setExpanded(!document.body.classList.contains('expanded')); }
+function toggleMode() {
+  const isFull = document.body.classList.toggle('full');
+  document.getElementById('modeBtn').textContent = isFull ? 'โหมดจิ๋ว' : 'เต็มจอ';
+}
+function toggleAudit() {
+  document.body.classList.toggle('show-audit');
+  loadEvents();
+}
+
+function updateBridge(b) {
+  const el = document.getElementById('bridgeStatus');
+  const dot = document.getElementById('bridgeDot');
+  if (b && b.online) {
+    el.textContent = (b.reader || 'ACR122U') + ' (ออนไลน์)';
+    el.style.color = '#166534';
+    dot.className = 'dot ok';
+    dot.title = (b.reader || 'ACR122U') + ' ออนไลน์';
+  } else {
+    el.textContent = 'ยังไม่เชื่อมต่อ (ตรวจ USB และโปรแกรมเชื่อมบัตร)';
+    el.style.color = '#991b1b';
+    dot.className = 'dot err';
+    dot.title = 'ACR122U ยังไม่เชื่อมต่อ';
+  }
+}
+
+async function init() {
+  const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(r => r.json());
+  if (h.demo_mode) {
+    document.getElementById('demoTag').style.display = 'inline-block';
+    document.getElementById('demoTapBtn').style.display = 'inline-block';
+  }
+  updateBridge(h.bridge);
+  loadEvents();
+}
+
+const es = new EventSource('/api/events?ws=' + encodeURIComponent(WS));
+es.onopen = () => {
+  const b = document.getElementById('sseBadge');
+  b.textContent = 'สด';
+  b.className = 'badge ok';
+};
+es.onerror = () => {
+  const b = document.getElementById('sseBadge');
+  b.textContent = 'หลุด';
+  b.className = 'badge err';
+};
+es.addEventListener('bridge_status', e => updateBridge(JSON.parse(e.data)));
+es.addEventListener('card_tap', e => {
+  const data = JSON.parse(e.data);
+  setExpanded(true);
+  if (!data.ok) {
+    document.getElementById('state').textContent = 'ERROR';
+    document.getElementById('state').className = 'badge err';
+    document.getElementById('enc').textContent = data.error || 'ไม่สามารถเปิด session ได้';
+    document.getElementById('barSub').textContent = 'บัตรผิดพลาด: ' + (data.card_uid || '');
+    return;
+  }
+  sess = data; selectedVn = null; currentHn = null;
+  const en = sess.encounter;
+  const arr = new Date(en.arrived_at).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'});
+  document.getElementById('barSub').textContent = `${sess.card_label} · มาถึง ${arr} · ${en.registration_status}`;
+  document.getElementById('state').textContent = sess.state + ' · ' + sess.card_label;
+  document.getElementById('state').className = 'badge ' + (sess.state === 'ALREADY_BOUND' ? 'ok' : 'warn');
+  document.getElementById('enc').innerHTML =
+    `มาถึง <b>${arr}</b> · จุด <b>${en.current_location}</b> · Triage <b>${en.current_acuity || '-'}</b> · สถานะ <b>${en.registration_status}</b>` +
+    (en.his_visit_number ? ` · VN <b>${en.his_visit_number}</b>` : '');
+  document.getElementById('hn').value = '';
+  document.getElementById('visits').innerHTML = '';
+  document.getElementById('verifyBox').style.display = 'none';
+  document.getElementById('result').textContent = '';
+  document.getElementById('chk').checked = false;
+  document.getElementById('hn').focus();
+});
+
+async function demoTap(uid) {
+  await fetch('/api/demo/tap', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({workstation_id: WS, card_uid: uid})
+  });
+}
+
+async function lookup() {
+  const raw = document.getElementById('hn').value;
+  const r = await fetch('/api/lookup', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({hn: raw})
+  }).then(x => x.json());
+
+  if (!r.ok) {
+    document.getElementById('visits').innerHTML = `<span class="badge err">${r.error || 'รูปแบบ HN ไม่ถูกต้อง'}</span>`;
+    return;
+  }
+  currentHn = r.hn; selectedVn = null;
+  let html = r.was_thai_converted ? `<div class="badge warn">แปลงแป้นไทย → HN ${r.hn}</div>` : '';
+  if (!r.visits.length) {
+    html += `<div class="muted" style="margin-top:4px">ไม่พบ Visit วันนี้สำหรับ HN <b>${r.hn}</b> (กด PENDING_VN ได้)</div>`;
+  } else {
+    if (r.multiple) html += `<div class="badge warn" style="margin-top:4px">พบ ${r.count} Visits — กรุณาเลือกเอง</div>`;
+    r.visits.forEach(v => {
+      const boundTag = v.already_bound ? ' <span class="badge ok">ผูกแล้ว</span>' : '';
+      html += `<div class="visit" onclick="pick('${v.vn}', this)">` +
+        `<b>VN ${v.vn}</b> (${v.service_point})${boundTag}<br>` +
+        `<span class="muted">${v.display_name} · เกิด ${v.birthdate || '-'}</span></div>`;
+    });
+    if (r.visits.length === 1) {
+      selectedVn = r.visits[0].vn;
+      setTimeout(() => {
+        const first = document.querySelector('.visit');
+        if (first) first.classList.add('sel');
+      }, 0);
+    }
+  }
+  document.getElementById('visits').innerHTML = html;
+  document.getElementById('verifyBox').style.display = 'block';
+}
+
+function pick(vn, el) {
+  selectedVn = vn;
+  document.querySelectorAll('.visit').forEach(x => x.classList.remove('sel'));
+  el.classList.add('sel');
+}
+
+async function doBind(pending) {
+  if (!sess) { alert('กรุณาแตะบัตร NFC ก่อน'); return; }
+  const res = await fetch('/api/bind', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      session_id: sess.session_id,
+      workstation_id: WS,
+      hn: currentHn || document.getElementById('hn').value,
+      vn: pending ? null : selectedVn,
+      identity_verified: document.getElementById('chk').checked,
+      allow_pending_vn: pending,
+      idempotency_key: sess.session_id + '-' + (pending ? 'pending' : (selectedVn || 'none'))
+    })
+  }).then(x => x.json());
+
+  const el = document.getElementById('result');
+  if (res.ok) {
+    el.innerHTML = `<span class="badge ok">${res.outcome}</span> ผูกสำเร็จ (ยุบอัตโนมัติใน 3 วิ)`;
+    document.getElementById('barSub').textContent = `ผูกสำเร็จ ${res.his_vn || res.his_hn} · รอแตะบัตรถัดไป`;
+    loadEvents();
+    if (!document.body.classList.contains('full')) {
+      collapseTimer = setTimeout(() => setExpanded(false), 3000);
+    }
+  } else {
+    el.innerHTML = `<span class="badge err">${res.outcome || 'ERROR'}</span> ${res.message || res.error || ''}`;
+  }
+}
+
+async function loadEvents() {
+  const rows = await fetch('/api/recent-events').then(r => r.json());
+  document.getElementById('events').innerHTML = rows.map(r =>
+    `<div class="ev"><b>${r.event_type}</b> · ${new Date(r.created_at).toLocaleTimeString('th-TH')} · ` +
+    `${r.old_value || '-'} → <b>${r.new_value || '-'}</b> <span class="muted">(${esc(r.note)})</span></div>`
+  ).join('') || '<div class="muted">ยังไม่มีเหตุการณ์</div>';
+}
+
+init();
+</script>
+</body>
+</html>
+"""
+
+
+TRIAGE_HTML = (Path(__file__).parent / "triage.html").read_bytes()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        print(f"[http] {self.address_string()} - {fmt % args}", flush=True)
+
+    def _json(self, code: int, obj) -> None:
+        body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict:
+        n = int(self.headers.get("Content-Length", "0"))
+        if n <= 0:
+            return {}
+        return json.loads(self.rfile.read(n).decode("utf-8"))
+
+    def _check_bridge_token(self) -> bool:
+        return self.headers.get("X-Bridge-Token", "") == BRIDGE_TOKEN
+
+    def _triage_post(self, path: str, body: dict) -> None:
+        ws = (body.get("workstation_id") or "").strip()
+        key = (body.get("idempotency_key") or "").strip()
+        try:
+            if not ws or not key:
+                raise ValueError("workstation_id and idempotency_key are required")
+            esi = body.get("esi")
+            if path != "/api/triage/link-card" and (type(esi) is not int or not 1 <= esi <= 5):
+                raise ValueError("esi must be 1-5")
+            if len(body.get("reason") or "") > 200 or len(body.get("bed_label") or "") > 40:
+                raise ValueError("text too long")
+            triaged_at = parse_triaged_at(body.get("triaged_at"))
+            expected = body.get("expected_encounter_id")
+            expected = str(uuid.UUID(expected)) if expected else None
+            if path == "/api/triage/link-card":
+                encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
+        except (ValueError, TypeError, AttributeError) as e:
+            self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง", "error": str(e)})
+            return
+
+        if path == "/api/triage/record":
+            res = triage_rpc(
+                "select app.triage_record_by_card(%s, %s, %s, %s::uuid, %s, %s, %s, %s::timestamptz, %s)",
+                (ws, body.get("card_uid") or "", esi, expected, body.get("expected_acuity"),
+                 body.get("confirmed") is True, body.get("reason"), triaged_at, key),
+            )
+        elif path == "/api/triage/record-no-card":
+            res = triage_rpc(
+                "select app.triage_record_without_card(%s, %s, %s, %s::timestamptz, %s)",
+                (ws, esi, body.get("bed_label"), triaged_at, key),
+            )
+        elif path == "/api/triage/link-card":
+            res = triage_rpc(
+                "select app.triage_link_card(%s, %s::uuid, %s, %s::uuid, %s, %s)",
+                (ws, encounter_id, body.get("card_uid") or "", expected, body.get("confirmed") is True, key),
+            )
+        else:
+            self._json(404, {"ok": False, "error": "not_found"})
+            return
+        if res["ok"]:
+            broadcast_triage_update()
+        self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        qs = parse_qs(parsed.query)
+        ws = (qs.get("ws") or ["WS-REG-01"])[0]
+
+        if parsed.path == "/":
+            body = HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/triage":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(TRIAGE_HTML)))
+            self.end_headers()
+            self.wfile.write(TRIAGE_HTML)
+        elif parsed.path == "/api/triage/recent":
+            res = triage_rpc("select app.triage_recent(%s)", (15,))
+            self._json(200 if res["ok"] else 503, res)
+        elif parsed.path == "/api/health":
+            try:
+                db_ok = db_rpc("select 1", ()) == 1
+            except Exception as e:
+                self._json(503, {"ok": False, "db": False, "error": str(e)})
+                return
+            self._json(200, {
+                "ok": True,
+                "db": db_ok,
+                "demo_mode": DEMO_MODE,
+                "workstation_id": ws,
+                "bridge": get_bridge_status(ws),
+            })
+        elif parsed.path == "/api/recent-events":
+            try:
+                self._json(200, db_recent_events(10))
+            except Exception as e:
+                self._json(500, {"ok": False, "error": str(e)})
+        elif parsed.path == "/api/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            q: queue.Queue = queue.Queue()
+            channel = triage_subscribers if qs.get("view") == ["triage"] else subscribers
+            with sub_lock:
+                channel.setdefault(ws, []).append(q)
+            try:
+                while True:
+                    try:
+                        msg = q.get(timeout=15)
+                        self.wfile.write(msg.encode("utf-8"))
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                with sub_lock:
+                    lst = channel.get(ws, [])
+                    if q in lst:
+                        lst.remove(q)
+        else:
+            self._json(404, {"ok": False, "error": "not_found"})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        try:
+            body = self._read_json()
+        except Exception:
+            self._json(400, {"ok": False, "error": "invalid_json"})
+            return
+
+        if parsed.path == "/api/bridge/heartbeat":
+            if not self._check_bridge_token():
+                self._json(401, {"ok": False, "error": "unauthorized"})
+                return
+            ws = (body.get("workstation_id") or "WS-REG-01").strip()
+            reader = body.get("reader")
+            with bridge_lock:
+                bridges[ws] = {"reader": reader, "seen_at": time.time()}
+            status = get_bridge_status(ws)
+            broadcast(ws, "bridge_status", status)
+            broadcast(ws, "bridge_status", status, triage_subscribers)
+            self._json(200, {"ok": True, "workstation_id": ws, "bridge": status})
+
+        elif parsed.path in ("/api/tap", "/api/demo/tap"):
+            if parsed.path == "/api/tap":
+                if not self._check_bridge_token():
+                    self._json(401, {"ok": False, "error": "unauthorized"})
+                    return
+            elif not DEMO_MODE:
+                self._json(403, {"ok": False, "error": "demo_mode_disabled"})
+                return
+
+            ws = (body.get("workstation_id") or "WS-REG-01").strip()
+            uid = (body.get("card_uid") or "").strip()
+            reader = body.get("reader") or ("DEMO" if parsed.path == "/api/demo/tap" else "ACR122U")
+
+            # Same reader, two pages: send the tap to whichever page is open on this workstation.
+            # With no triage page open this block is skipped and registration works as before.
+            demo_triage = parsed.path == "/api/demo/tap" and body.get("view") == "triage"
+            with sub_lock:
+                triage_open = bool(triage_subscribers.get(ws))
+                registration_open = bool(subscribers.get(ws))
+            if demo_triage or triage_open:
+                tap = triage_tap(ws, uid, reader)
+                if demo_triage or not registration_open:
+                    self._json(200, tap)
+                    return
+            try:
+                res = db_rpc(
+                    "select app.registration_open_session(%s, %s, %s, %s)",
+                    (ws, uid, reader, 120),
+                )
+            except Exception as e:
+                err_payload = {"ok": False, "card_uid": uid, "error": str(e)}
+                broadcast(ws, "card_tap", err_payload)
+                self._json(400, err_payload)
+                return
+            res["reader"] = reader
+            broadcast(ws, "card_tap", res)
+            self._json(200, res)
+
+        elif parsed.path == "/api/lookup":
+            try:
+                res = db_rpc(
+                    "select app.registration_lookup_by_hn(%s)",
+                    (body.get("hn", ""),),
+                )
+                self._json(200, res)
+            except Exception as e:
+                self._json(400, {"ok": False, "error": str(e)})
+
+        elif parsed.path == "/api/bind":
+            try:
+                res = db_rpc(
+                    "select app.registration_bind(%s::uuid, %s, %s, %s, %s, %s, %s)",
+                    (
+                        body.get("session_id"),
+                        body.get("workstation_id") or "WS-REG-01",
+                        body.get("hn", ""),
+                        body.get("vn"),
+                        bool(body.get("identity_verified")),
+                        body.get("idempotency_key") or str(uuid.uuid4()),
+                        bool(body.get("allow_pending_vn")),
+                    ),
+                )
+                self._json(200, res)
+            except Exception as e:
+                self._json(400, {"ok": False, "error": str(e)})
+
+        elif parsed.path == "/api/correct":
+            try:
+                res = db_rpc(
+                    "select app.registration_correct(%s::uuid, %s, %s, %s)",
+                    (
+                        body.get("encounter_id"),
+                        body.get("hn", ""),
+                        body.get("new_vn", ""),
+                        body.get("reason", ""),
+                    ),
+                )
+                self._json(200, res)
+            except Exception as e:
+                self._json(400, {"ok": False, "error": str(e)})
+
+        elif parsed.path.startswith("/api/triage/"):
+            self._triage_post(parsed.path, body)
+        else:
+            self._json(404, {"ok": False, "error": "not_found"})
+
+
+if __name__ == "__main__":
+    print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE})", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

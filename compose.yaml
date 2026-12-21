@@ -1,0 +1,135 @@
+x-app: &app
+  restart: unless-stopped
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 5m, max-file: "3"}}
+x-pg: &pg
+  image: postgres:16-alpine
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    interval: 3s
+    timeout: 3s
+    retries: 30
+services:
+  sample:
+    build: ./install
+    profiles: [sample]
+    restart: unless-stopped
+    networks: [source]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${SAMPLE_ROOT}
+      MARIADB_DATABASE: synthetic
+      READ_PASS: ${SAMPLE_READ}
+      SCAN_PASS: ${SAMPLE_SCAN}
+      TZ: Asia/Bangkok
+    volumes:
+      - sample-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$READ_PASS mariadb -h127.0.0.1 -ureader synthetic -e 'SELECT COUNT(*) FROM ovst' >/dev/null"]
+      interval: 4s
+      timeout: 3s
+      retries: 30
+  server:
+    <<: *app
+    build: ./NYFlow-Server
+    profiles: [server]
+    networks: [source,insight]
+    depends_on:
+      sample: {condition: service_healthy, required: false}
+    ports:
+      - "${SERVER_BIND}:${WEB_PORT}:8080"
+      - "${SCAN_BIND}:${SCAN_PORT}:8090"
+    volumes: ["reports:/data"]
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_NAME: ${DB_NAME}
+      DB_PORT: ${DB_PORT}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_PUBLIC_KEY: ${DB_PUBLIC_KEY}
+      VIEW_PASSWORD: ${VIEW_PASSWORD}
+      WARDS: ${WARDS}
+      FETCH_MINUTES: ${FETCH_MINUTES}
+      STALE_DAY_MINUTES: ${STALE_DAY_MINUTES}
+      STALE_NIGHT_MINUTES: ${STALE_NIGHT_MINUTES}
+      SCAN_DB_USER: ${SCAN_DB_USER}
+      SCAN_DB_PASSWORD: ${SCAN_DB_PASSWORD}
+      SCAN_PENDING_HOURS: ${SCAN_PENDING_HOURS}
+      RX_ALLOWED_IP: ${RX_ALLOWED_IP}
+      RX_SCREEN_IP: ${RX_SCREEN_IP}
+      RX_SCANNER_KEY: ${RX_SCANNER_KEY}
+      ER_ALLOWED_IP: ${ER_ALLOWED_IP}
+      ER_SCREEN_IP: ${ER_SCREEN_IP}
+      ER_SCANNER_KEY: ${ER_SCANNER_KEY}
+  link-db:
+    <<: *pg
+    profiles: [link]
+    networks: [cards]
+    environment:
+      POSTGRES_USER: nyflow
+      POSTGRES_DB: nyflow
+      POSTGRES_PASSWORD: ${LINK_PASSWORD}
+      TZ: Asia/Bangkok
+    volumes:
+      - cards-data:/var/lib/postgresql/data
+      - ./nyflow-link/db/init:/docker-entrypoint-initdb.d:ro
+  link-app:
+    <<: *app
+    profiles: [link]
+    build: ./nyflow-link/app
+    networks: [cards,link-web]
+    depends_on:
+      link-db: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://nyflow:${LINK_PASSWORD}@link-db:5432/nyflow
+      BRIDGE_TOKEN: ${BRIDGE_TOKEN}
+      DEMO_MODE: "true"
+      TZ: Asia/Bangkok
+    ports: ["127.0.0.1:${LINK_PORT}:8787"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health',timeout=3)"]
+      interval: 5s
+      retries: 12
+  notify-db:
+    <<: *pg
+    profiles: [notify]
+    networks: [alerts]
+    environment:
+      POSTGRES_USER: notify
+      POSTGRES_DB: notify
+      POSTGRES_PASSWORD: ${NOTIFY_PASSWORD}
+    volumes:
+      - alerts-data:/var/lib/postgresql/data
+      - ./nyflow-notify/db/migrations/001_notify_schema.up.sql:/docker-entrypoint-initdb.d/001.sql:ro
+      - ./nyflow-notify/db/migrations/002_seed_mvp_rules.up.sql:/docker-entrypoint-initdb.d/002.sql:ro
+  notify:
+    <<: *app
+    profiles: [notify]
+    build: ./nyflow-notify
+    networks: [alerts,insight]
+    depends_on:
+      notify-db: {condition: service_healthy}
+      server: {condition: service_healthy, required: false}
+    environment:
+      DATABASE_URL: postgresql://notify:${NOTIFY_PASSWORD}@notify-db:5432/notify
+      NOTIFY_HOST: 0.0.0.0
+      NOTIFY_ADMIN_TOKEN: ${NOTIFY_ADMIN_TOKEN}
+      NYFLOW_SERVER_URL: http://server:8080
+      NYFLOW_SERVER_PASSWORD: ${VIEW_PASSWORD}
+    ports: ["127.0.0.1:${NOTIFY_PORT}:8095"]
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:8095/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      retries: 12
+networks:
+  source: {internal: true}
+  cards: {internal: true}
+  alerts: {internal: true}
+  insight: {}
+  link-web: {}
+volumes:
+  sample-data:
+  reports:
+  cards-data:
+  alerts-data:
