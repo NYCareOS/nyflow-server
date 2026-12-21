@@ -30,6 +30,30 @@ triage_subscribers: dict[str, list[queue.Queue]] = {}
 # The NFC card management page subscribes separately so new-card taps never trigger registration/triage
 cards_subscribers: dict[str, list[queue.Queue]] = {}
 
+# Which page is really in front on each workstation: {ws: {client_id: {view, visible, seen, activated}}}
+# Filled by each SSE connection and the page's /api/presence heartbeat; guarded by sub_lock.
+presence: dict[str, dict[str, dict]] = {}
+PRESENCE_STALE_S = 12  # a page that has not reported for this long is treated as not in front
+SSE_PING_S = 5         # short ping so a closed browser connection is noticed within seconds
+
+
+def active_view(ws: str) -> str | None:
+    """The view ('cards', 'triage', 'registration') of the page brought to front most recently, if any is in front now."""
+    now = time.time()
+    with sub_lock:
+        live = [p for p in presence.get(ws, {}).values() if p["visible"] and now - p["seen"] <= PRESENCE_STALE_S]
+    return max(live, key=lambda p: p["activated"])["view"] if live else None
+
+
+def presence_counts(ws: str) -> dict:
+    with sub_lock:
+        return {
+            "cards": len(cards_subscribers.get(ws, [])),
+            "triage": len(triage_subscribers.get(ws, [])),
+            "registration": len(subscribers.get(ws, [])),
+        }
+
+
 # Last bridge heartbeat per workstation
 bridge_lock = threading.Lock()
 bridges: dict[str, dict] = {}
@@ -299,6 +323,7 @@ HTML = r"""<!doctype html>
   </div>
 </div>
 
+<script src="/presence.js"></script>
 <script>
 const params = new URLSearchParams(location.search);
 const WS = params.get('ws') || 'WS-REG-01';
@@ -364,7 +389,8 @@ async function init() {
   loadEvents();
 }
 
-const es = new EventSource('/api/events?ws=' + encodeURIComponent(WS));
+const NY = nyPresence('registration', WS);
+const es = NY.attach(new EventSource(NY.url));
 es.onopen = () => {
   const b = document.getElementById('sseBadge');
   b.textContent = 'เชื่อมต่อสด';
@@ -511,6 +537,7 @@ init();
 
 
 TRIAGE_HTML = (Path(__file__).parent / "triage.html").read_bytes()
+PRESENCE_JS = (Path(__file__).parent / "presence.js").read_bytes()
 CARDS_HTML = (Path(__file__).parent / "cards.html").read_bytes()
 SUMMARY_HTML = (Path(__file__).parent / "summary.html").read_bytes()
 
@@ -614,6 +641,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(CARDS_HTML)))
             self.end_headers()
             self.wfile.write(CARDS_HTML)
+        elif parsed.path == "/presence.js":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(PRESENCE_JS)))
+            self.end_headers()
+            self.wfile.write(PRESENCE_JS)
         elif parsed.path == "/er-summary":
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -712,13 +746,16 @@ class Handler(BaseHTTPRequestHandler):
             elif view == "cards":
                 channel = cards_subscribers
             else:
-                channel = subscribers
+                channel, view = subscribers, "registration"
+            cid = (qs.get("cid") or [""])[0][:64] or str(uuid.uuid4())
             with sub_lock:
                 channel.setdefault(ws, []).append(q)
+                # Unknown visibility until the page's first heartbeat: never counted as "in front" before that.
+                presence.setdefault(ws, {})[cid] = {"view": view, "visible": False, "seen": 0.0, "activated": 0.0, "q": q}
             try:
                 while True:
                     try:
-                        msg = q.get(timeout=15)
+                        msg = q.get(timeout=SSE_PING_S)
                         self.wfile.write(msg.encode("utf-8"))
                     except queue.Empty:
                         self.wfile.write(b": ping\n\n")
@@ -730,6 +767,9 @@ class Handler(BaseHTTPRequestHandler):
                     lst = channel.get(ws, [])
                     if q in lst:
                         lst.remove(q)
+                    entry = presence.get(ws, {}).get(cid)
+                    if entry is not None and entry["q"] is q:
+                        del presence[ws][cid]
         else:
             self._json(404, {"ok": False, "error": "not_found"})
 
@@ -755,6 +795,20 @@ class Handler(BaseHTTPRequestHandler):
             broadcast(ws, "bridge_status", status, cards_subscribers)
             self._json(200, {"ok": True, "workstation_id": ws, "bridge": status})
 
+        elif parsed.path == "/api/presence":
+            ws = (body.get("workstation_id") or "WS-REG-01").strip()
+            cid = str(body.get("client_id") or "")[:64]
+            now = time.time()
+            with sub_lock:
+                entry = presence.get(ws, {}).get(cid)
+                if entry is not None:
+                    entry["visible"] = bool(body.get("visible")) and not body.get("leave")
+                    entry["seen"] = now
+                    if entry["visible"] and (body.get("activate") or not entry["activated"]):
+                        entry["activated"] = now
+            owner = active_view(ws)
+            self._json(200, {"ok": entry is not None, "owner": owner, "pages": presence_counts(ws)})
+
         elif parsed.path in ("/api/tap", "/api/demo/tap"):
             if parsed.path == "/api/tap":
                 if not self._check_bridge_token():
@@ -768,15 +822,18 @@ class Handler(BaseHTTPRequestHandler):
             uid = (body.get("card_uid") or "").strip()
             reader = body.get("reader") or ("DEMO" if parsed.path == "/api/demo/tap" else "ACR122U")
 
-            # Same reader, three pages: send the tap to whichever page is open on this workstation.
-            # When the card-management page is open, new-card taps go there first so they never trigger registration/triage errors.
+            # Same reader, three pages. The card-management page only takes a tap while it is the page in
+            # front on this workstation (or the only page open), so a hidden or cached cards tab can no
+            # longer steal taps from ER triage or registration.
             demo_cards = parsed.path == "/api/demo/tap" and body.get("view") == "cards"
             demo_triage = parsed.path == "/api/demo/tap" and body.get("view") == "triage"
+            owner = active_view(ws)
             with sub_lock:
                 cards_open = bool(cards_subscribers.get(ws))
                 triage_open = bool(triage_subscribers.get(ws))
                 registration_open = bool(subscribers.get(ws))
-            if demo_cards or cards_open:
+            cards_take = owner == "cards" or (owner is None and cards_open and not triage_open and not registration_open)
+            if demo_cards or cards_take:
                 tap = cards_tap(ws, uid, reader, body.get("prefix") or "N-")
                 self._json(200, tap)
                 return

@@ -103,7 +103,7 @@
   <div>
     <section class="panel">
       <h1>ลงทะเบียนบัตร NFC ใบใหม่</h1>
-      <div class="muted" style="margin-bottom:8px">ระหว่างเปิดหน้านี้ การแตะบัตรจะถูกส่งมาที่หน้าลงทะเบียนบัตร (ปิดหน้านี้หรือสลับไปแท็บคัดกรอง ER เมื่อใช้งานรับผู้ป่วย)</div>
+      <div class="muted" style="margin-bottom:8px">หน้านี้รับการแตะบัตรเฉพาะตอนเปิดอยู่ด้านหน้าจอ เมื่อสลับไปหน้าคัดกรอง ER หรือห้องบัตร การแตะบัตรจะไปที่หน้านั้นทันที</div>
       <div id="banner" class="banner" aria-live="polite">
         <div id="bannerTitle" class="banner-title">รอแตะบัตร NFC ใบใหม่</div>
         <div id="bannerSub" class="banner-sub">วางบัตรบนเครื่องอ่าน ACR122U เพื่ออ่าน UID และตรวจบัตรซ้ำอัตโนมัติ</div>
@@ -212,6 +212,7 @@
   </div>
 </main>
 
+<script src="/presence.js"></script>
 <script>
 const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
 const $ = id => document.getElementById(id);
@@ -484,7 +485,8 @@ async function init() {
   await loadCards();
 }
 
-const es = new EventSource('/api/events?ws=' + encodeURIComponent(WS) + '&view=cards');
+const NY = nyPresence('cards', WS);
+const es = NY.attach(new EventSource(NY.url));
 es.addEventListener('bridge_status', e => setReader(JSON.parse(e.data)));
 es.addEventListener('card_scan', e => handleTap(JSON.parse(e.data)));
 es.addEventListener('cards_update', () => loadCards());

@@ -112,6 +112,7 @@
   <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
 <main>
+<div id="tapOwnerWarn" role="alert" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:10px;background:#fef9c3;color:#854d0e;font-weight:600">หน้า «จัดการบัตร NFC» บนเครื่องนี้เปิดอยู่ด้านหน้า การแตะบัตรจะไปที่หน้านั้น ปิดหรือสลับออกจากหน้านั้นก่อนคัดกรอง</div>
   <div>
     <section id="status" class="panel" aria-live="polite">
       <div id="title"></div>
@@ -188,6 +189,7 @@
     <section class="panel"><h1>คัดกรองล่าสุด</h1><div id="recent" class="muted">กำลังโหลด</div></section>
   </div>
 </main>
+<script src="/presence.js"></script>
 <script>
 const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
 const $ = id => document.getElementById(id);
@@ -588,7 +590,9 @@ async function health() {
   } catch { bridge = null; }
   drawReader();
 }
-const es = new EventSource('/api/events?view=triage&ws=' + encodeURIComponent(WS));
+// เตือนเมื่อหน้าจัดการบัตรบนเครื่องเดียวกันกำลังเปิดอยู่ด้านหน้าและรับการแตะบัตรแทนหน้านี้
+const NY = nyPresence('triage', WS, r => { $('tapOwnerWarn').hidden = r.owner !== 'cards'; });
+const es = NY.attach(new EventSource(NY.url));
 es.onopen = () => { live = true; drawReader(); loadLists(); };
 es.onerror = () => { live = false; drawReader(); };
 es.addEventListener('bridge_status', e => { bridge = JSON.parse(e.data); drawReader(); });
