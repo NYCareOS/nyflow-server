@@ -9,7 +9,7 @@ files = git("ls-tree", "-r", "-z", "--name-only", tree).decode().strip("\0").spl
 with zipfile.ZipFile(sys.argv[1], "x", zipfile.ZIP_DEFLATED) as out:
     for name in files:
         path = Path(name)
-        if name not in ("README.md", ".env.example", "compose.yaml", "setup.py") and path.parts[0] not in ("install", "NYFlow-Server", "nyflow-notify", "nyflow-link"):
+        if name not in ("README.md", ".env.example", "compose.yaml", "setup.py", "update.sh") and path.parts[0] not in ("install", "NYFlow-Server", "nyflow-notify", "nyflow-link"):
             continue
         if path.name.startswith("docker-compose") or (path.name in (".env.example","README.md") and len(path.parts)==2):
             continue
@@ -20,5 +20,5 @@ with zipfile.ZipFile(sys.argv[1], "x", zipfile.ZIP_DEFLATED) as out:
         else:
             name_out = name
         entry = zipfile.ZipInfo("NYFlow/"+name_out)
-        entry.external_attr = 0o100644 << 16
+        entry.external_attr = (0o100755 if name == "update.sh" else 0o100644) << 16
         out.writestr(entry,git("show",tree+":"+name),zipfile.ZIP_DEFLATED)

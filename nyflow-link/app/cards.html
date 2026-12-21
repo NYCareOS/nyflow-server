@@ -75,6 +75,9 @@
   .muted { color:var(--muted); font-size:13px; }
   .session-log { margin-top:10px; max-height:180px; overflow:auto; border-top:1px solid #e2e8f0; padding-top:8px; }
   .log-item { font-size:13px; padding:4px 0; display:flex; justify-content:space-between; gap:8px; border-bottom:1px dashed #e2e8f0; }
+  .inline-action { margin-bottom:12px; padding:12px; border-radius:10px; border:2px solid #0f172a; background:#f8fafc; }
+  .inline-action.warn { border-color:var(--warn); background:#fffbeb; }
+  .inline-action input { width:100%; max-width:360px; padding:8px 10px; border:1px solid #94a3b8; border-radius:8px; background:#fff; margin-top:6px; font-size:14px; }
 
   #demo { margin-top:12px; border-style:dashed; }
 
@@ -149,7 +152,7 @@
       <h2>โหมดทดสอบ: จำลองแตะบัตร</h2>
       <div class="row">
         <button id="demoNew" class="btn sm">สุ่มแตะบัตรใหม่</button>
-        <button id="demoDup" class="btn sm">แตะบัตรเดิม (NFC-ER-001)</button>
+        <button id="demoDup" class="btn sm">แตะบัตรใบแรกที่มีอยู่</button>
       </div>
     </section>
   </div>
@@ -177,6 +180,16 @@
         <button class="chip-btn" data-filter="available">ว่างพร้อมใช้</button>
         <button class="chip-btn" data-filter="in_use">กำลังใช้งาน</button>
         <button class="chip-btn" data-filter="disabled">ปิดใช้งาน</button>
+      </div>
+
+      <div id="cardActionBox" class="inline-action" hidden>
+        <div id="cardActionTitle" style="font-size:14px;font-weight:700"></div>
+        <div id="cardActionDesc" class="muted" style="margin-top:2px"></div>
+        <input id="cardActionInput" maxlength="200" autocomplete="off">
+        <div class="row" style="margin-top:8px">
+          <button id="btnActionOk" type="button" class="btn pri sm">ยืนยัน</button>
+          <button id="btnActionCancel" type="button" class="btn sm">ยกเลิก</button>
+        </div>
       </div>
 
       <div class="table-wrap">
@@ -215,6 +228,13 @@ $('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
 let currentFilter = 'all';
 let sessionAdded = [];
 let busy = false;
+let firstCardUid = '07B84E77';
+let pendingAction = null;
+
+function closeCardAction() {
+  pendingAction = null;
+  $('cardActionBox').hidden = true;
+}
 
 function setBanner(kind, title, sub) {
   const b = $('banner');
@@ -225,8 +245,11 @@ function setBanner(kind, title, sub) {
 
 function setReader(b) {
   const on = b && b.online;
+  const hw = (b && b.reader) || 'ACR122U';
   $('dot').className = 'dot ' + (on ? 'on' : 'off');
-  $('reader').textContent = on ? (b.reader || 'ACR122U') + ' พร้อมใช้งาน' : 'ยังไม่เชื่อมต่อเครื่องอ่าน';
+  $('dot').title = on ? hw : 'เครื่องอ่านยังไม่เชื่อมต่อ';
+  $('reader').textContent = on ? 'เครื่องอ่านพร้อม' : 'เครื่องอ่านยังไม่เชื่อมต่อ';
+  $('reader').title = on ? hw : '';
 }
 
 function addSessionLog(card) {
@@ -270,6 +293,8 @@ async function loadCards() {
     $('tbody').innerHTML = '<tr><td colspan="5" class="muted">ไม่พบบัตรตามเงื่อนไขที่เลือก</td></tr>';
     return;
   }
+  firstCardUid = r.cards[0].uid || firstCardUid;
+  $('demoDup').textContent = `แตะบัตรเดิม (${r.cards[0].label})`;
 
   $('tbody').innerHTML = r.cards.map(c => {
     const usage = c.in_use
@@ -382,27 +407,66 @@ $('tbody').onclick = async e => {
   const oldLabel = btn.dataset.label;
 
   if (act === 'rename') {
-    const next = prompt(`เปลี่ยนหมายเลขบัตร "${oldLabel}" เป็น:`, oldLabel);
-    if (next === null || next.trim() === '' || next.trim() === oldLabel) return;
-    const r = await api('/api/cards/rename', {card_id: id, label: next.trim()});
-    setBanner(r.ok ? 'ok' : 'err', r.ok ? `เปลี่ยนชื่อเป็น ${r.card.label}` : 'เปลี่ยนชื่อไม่สำเร็จ', r.message || '');
-    if (r.ok) loadCards();
+    pendingAction = {act: 'rename', id, oldLabel};
+    $('cardActionBox').className = 'inline-action';
+    $('cardActionTitle').textContent = `เปลี่ยนหมายเลขบัตร "${oldLabel}"`;
+    $('cardActionDesc').textContent = 'พิมพ์หมายเลขใหม่บนสติกเกอร์แล้วกดบันทึก';
+    $('cardActionInput').value = oldLabel;
+    $('cardActionInput').placeholder = 'เช่น N-0010';
+    $('btnActionOk').textContent = 'บันทึกชื่อใหม่';
+    $('btnActionOk').className = 'btn pri sm';
+    $('cardActionBox').hidden = false;
+    $('cardActionInput').focus();
+    $('cardActionInput').select();
   } else if (act === 'disable') {
     const inUse = btn.dataset.use === '1';
-    const msg = inUse
-      ? `บัตร "${oldLabel}" กำลังใช้งานอยู่กับผู้รับบริการ\nยืนยันปิดใช้งาน (เช่น บัตรสูญหาย)?`
-      : `ยืนยันปิดใช้งานบัตร "${oldLabel}"?`;
-    if (!confirm(msg)) return;
-    const reason = prompt('ระบุเหตุผล (ไม่บังคับ เช่น บัตรสูญหาย/ชำรุด):', 'บัตรสูญหาย') ?? '';
-    const r = await api('/api/cards/toggle', {card_id: id, active: false, force: inUse, reason});
-    setBanner(r.ok ? 'warn' : 'err', r.ok ? `ปิดใช้งาน ${oldLabel} แล้ว` : 'ปิดใช้งานไม่สำเร็จ', r.message || '');
-    if (r.ok) loadCards();
+    pendingAction = {act: 'disable', id, oldLabel, inUse};
+    $('cardActionBox').className = 'inline-action warn';
+    $('cardActionTitle').textContent = `ยืนยันปิดใช้งานบัตร "${oldLabel}"?`;
+    $('cardActionDesc').textContent = inUse
+      ? 'คำเตือน: บัตรนี้กำลังใช้งานอยู่กับผู้รับบริการ หากปิดใช้งานจะตัดสิทธิ์บัตรใบนี้ทันที (เช่น บัตรสูญหาย)'
+      : 'บัตรที่ปิดใช้งานจะไม่สามารถนำไปแตะรับผู้ป่วยได้จนกว่าจะเปิดใช้งานใหม่';
+    $('cardActionInput').value = '';
+    $('cardActionInput').placeholder = 'ระบุเหตุผล เช่น บัตรสูญหาย / ชำรุด (ไม่บังคับ)';
+    $('btnActionOk').textContent = 'ยืนยันปิดใช้งาน';
+    $('btnActionOk').className = 'btn err sm';
+    $('cardActionBox').hidden = false;
+    $('cardActionInput').focus();
   } else if (act === 'enable') {
+    closeCardAction();
     const r = await api('/api/cards/toggle', {card_id: id, active: true, reason: 'เปิดใช้งานอีกครั้ง'});
     setBanner(r.ok ? 'ok' : 'err', r.ok ? `เปิดใช้งาน ${oldLabel} แล้ว` : 'เปิดใช้งานไม่สำเร็จ', r.message || '');
     if (r.ok) loadCards();
   }
 };
+
+async function submitCardAction() {
+  if (!pendingAction) return;
+  const {act, id, oldLabel, inUse} = pendingAction;
+  const val = $('cardActionInput').value.trim();
+  if (act === 'rename') {
+    if (!val || val === oldLabel) { closeCardAction(); return; }
+    closeCardAction();
+    const r = await api('/api/cards/rename', {card_id: id, label: val});
+    setBanner(r.ok ? 'ok' : 'err', r.ok ? `เปลี่ยนชื่อเป็น ${r.card.label}` : 'เปลี่ยนชื่อไม่สำเร็จ', r.message || '');
+    if (r.ok) loadCards();
+  } else if (act === 'disable') {
+    closeCardAction();
+    const r = await api('/api/cards/toggle', {card_id: id, active: false, force: inUse, reason: val || 'ปิดใช้งานบัตร'});
+    setBanner(r.ok ? 'warn' : 'err', r.ok ? `ปิดใช้งาน ${oldLabel} แล้ว` : 'ปิดใช้งานไม่สำเร็จ', r.message || '');
+    if (r.ok) loadCards();
+  }
+}
+
+$('btnActionOk').onclick = submitCardAction;
+$('btnActionCancel').onclick = closeCardAction;
+$('cardActionInput').onkeydown = e => {
+  if (e.key === 'Enter') { e.preventDefault(); submitCardAction(); }
+  else if (e.key === 'Escape') { e.preventDefault(); closeCardAction(); }
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('cardActionBox').hidden) closeCardAction();
+});
 
 $('demoNew').onclick = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(4));
@@ -410,7 +474,7 @@ $('demoNew').onclick = () => {
   api('/api/demo/tap', {workstation_id: WS, card_uid: uid, view: 'cards', prefix: $('prefix').value.trim() || 'N-'});
 };
 $('demoDup').onclick = () => {
-  api('/api/demo/tap', {workstation_id: WS, card_uid: '07B84E77', view: 'cards', prefix: $('prefix').value.trim() || 'N-'});
+  api('/api/demo/tap', {workstation_id: WS, card_uid: firstCardUid, view: 'cards', prefix: $('prefix').value.trim() || 'N-'});
 };
 
 async function init() {

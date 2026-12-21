@@ -202,11 +202,14 @@ async function loadHealth() {
   try {
     const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(x => x.json());
     const on = !!(h.bridge && h.bridge.online);
+    const hw = (h.bridge && h.bridge.reader) || 'ACR122U';
     $('dot').className = 'dot ' + (on ? 'on' : 'off');
-    $('reader').textContent = on ? 'เครื่องอ่านพร้อม · ยอดรวมไม่ระบุตัวตน' : 'ยอดรวมไม่มีข้อมูลระบุตัวตน';
+    $('dot').title = on ? hw : 'เครื่องอ่านยังไม่เชื่อมต่อ';
+    $('reader').textContent = on ? 'เครื่องอ่านพร้อม' : 'เครื่องอ่านยังไม่เชื่อมต่อ';
+    $('reader').title = on ? hw : '';
   } catch {
     $('dot').className = 'dot off';
-    $('reader').textContent = 'ยอดรวมไม่มีข้อมูลระบุตัวตน';
+    $('reader').textContent = 'เครื่องอ่านยังไม่เชื่อมต่อ';
   }
 }
 

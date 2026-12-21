@@ -173,11 +173,11 @@
     <section id="esi" aria-label="เลือกระดับ ESI"></section>
     <section id="demo" class="panel" hidden>
       <h2>โหมดทดสอบ: จำลองแตะบัตร</h2>
-      <div class="row">
-        <button class="btn small" data-uid="07B84E77">แตะ NFC-ER-001</button>
-        <button class="btn small" data-uid="AA11BB22">แตะ NFC-ER-002</button>
-        <button class="btn small" data-uid="CC33DD44">แตะ NFC-ER-003</button>
-        <button class="btn small" data-uid="EE55FF66">แตะ NFC-ER-004</button>
+      <div id="demoRow" class="row">
+        <button class="btn small" data-uid="07B84E77">แตะบัตรจำลอง 1</button>
+        <button class="btn small" data-uid="AA11BB22">แตะบัตรจำลอง 2</button>
+        <button class="btn small" data-uid="CC33DD44">แตะบัตรจำลอง 3</button>
+        <button class="btn small" data-uid="EE55FF66">แตะบัตรจำลอง 4</button>
         <label class="muted">UID อื่น <input id="demoUid" size="12" maxlength="14" style="min-height:40px;padding:6px 8px;border:1px solid #94a3b8;border-radius:8px"></label>
         <button class="btn small" id="demoOther">แตะ</button>
       </div>
@@ -355,7 +355,10 @@ function render() {
     if (S.note) detail = S.note + '\n' + detail;
     a.push(cancel);
   } else if (m === 'saving') { title = 'กำลังบันทึก'; detail = 'รอการยืนยันจากระบบ'; }
-  else if (m === 'done') { title = S.title; detail = S.detail; }
+  else if (m === 'done') {
+    title = S.title; detail = S.detail;
+    if (S.undoDepart) a.push(['ยกเลิกการจำหน่าย (ดึงเคสกลับ)', () => undoDepart(S.undoDepart)]);
+  }
   else if (m === 'error') {
     title = S.title; detail = S.detail;
     if (S.retry) a.push(['ลองบันทึกอีกครั้ง', S.retry, 'main']);
@@ -419,6 +422,11 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (['input','textarea','select'].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Enter' && S.mode === 'confirm') {
+    e.preventDefault();
+    if (S.kind === 'merge') saveLink(true); else saveCard(true);
+    return;
+  }
   if (/^[1-5]$/.test(e.key) && !$('esi').hidden && !['saving','link'].includes(S.mode) && S.kind !== 'merge') {
     e.preventDefault();
     pick(+e.key);
@@ -555,10 +563,28 @@ function drawReader() {
   $('dot').className = 'dot ' + (on ? 'on' : 'off');
   $('reader').textContent = !live ? 'หน้าจอหลุดจากระบบ กำลังต่อใหม่' : on ? 'เครื่องอ่านพร้อม' : 'เครื่องอ่านยังไม่เชื่อมต่อ ใช้บันทึกโดยไม่ใช้บัตรได้';
 }
+async function loadDemoCards() {
+  try {
+    const r = await fetch('/api/cards?filter=all').then(x => x.json());
+    if (!r.ok || !r.cards || !r.cards.length) return;
+    const btns = r.cards.slice(0, 4).map(c =>
+      `<button class="btn small" data-uid="${esc(c.uid)}">แตะ ${esc(c.label)}</button>`
+    ).join('');
+    const row = $('demoRow');
+    if (row) {
+      row.innerHTML = btns +
+        '<label class="muted">UID อื่น <input id="demoUid" size="12" maxlength="14" style="min-height:40px;padding:6px 8px;border:1px solid #94a3b8;border-radius:8px"></label>' +
+        '<button class="btn small" id="demoOther">แตะ</button>';
+      $('demoOther').onclick = () => demoTap($('demoUid').value);
+    }
+  } catch {}
+}
+let demoLoaded = false;
 async function health() {
   try {
     const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(r => r.json());
     bridge = h.bridge; $('demo').hidden = !h.demo_mode;
+    if (h.demo_mode && !demoLoaded) { demoLoaded = true; loadDemoCards(); }
   } catch { bridge = null; }
   drawReader();
 }
@@ -663,8 +689,9 @@ async function submitDepart(card, disp, delayReason, delayNote, key) {
     show({
       mode:'done',
       title:`ออกจาก ER แล้ว: ${card.card_label} (${DISP_LABEL[r.disposition] || r.disposition})`,
-      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที${delayTxt} · คืนบัตร ${card.card_label} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`
-    }, 12);
+      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที${delayTxt} · คืนบัตร ${card.card_label} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`,
+      undoDepart: {encounter_id: r.encounter_id || enc.id, card_uid: card.card_uid, card_label: card.card_label}
+    }, 15);
     loadLists();
   } else if (r.outcome === 'DELAY_REASON_REQUIRED') {
     show({mode:'card', card, showDepart:true, requireDelay:true, delayMins:r.er_los_minutes, keepFields:true}, 90);
@@ -674,6 +701,30 @@ async function submitDepart(card, disp, delayReason, delayNote, key) {
       ? () => submitDepart(card, disp, delayReason, delayNote, idem)
       : null;
     show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ', retry, keepFields:true});
+  }
+}
+
+async function undoDepart(info) {
+  show({mode:'saving'});
+  const r = await post('/api/triage/undo-depart', {
+    workstation_id: WS,
+    encounter_id: info.encounter_id,
+    card_uid: info.card_uid,
+    idempotency_key: 'er-undo-' + info.encounter_id
+  });
+  if (r.ok) {
+    show({
+      mode:'done',
+      title:`ยกเลิกการจำหน่ายแล้ว: ${r.card_label || info.card_label}`,
+      detail:'ดึงเคสกลับเข้าสู่ ER และคืนสิทธิ์บัตรให้ผู้ป่วยรายเดิมเรียบร้อยแล้ว'
+    }, 12);
+    loadLists();
+  } else {
+    show({
+      mode:'error',
+      title:'ไม่สามารถยกเลิกการจำหน่ายได้',
+      detail:r.message || r.error || 'เกิดข้อผิดพลาด'
+    });
   }
 }
 

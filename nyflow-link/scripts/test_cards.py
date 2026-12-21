@@ -267,4 +267,39 @@ check("zero PII in /api/er/summary", "000012345" not in sum_str and "VN691220001
 code, sum_csv = req("/api/er/summary.csv?shift=all")
 check("/api/er/summary.csv downloads with UTF-8 BOM and delay reason", code == 200 and sum_csv.startswith("\ufeff") and "รอเตียง Admit" in sum_csv)
 
+# 15. Undo ER Departure (/api/triage/undo-depart) & no native dialogs on /cards
+undo_key = uuid.uuid4().hex
+code, undo_res = req("/api/triage/undo-depart", {
+    "workstation_id": WS,
+    "encounter_id": reuse_res["encounter_id"],
+    "card_uid": uid_er,
+    "idempotency_key": undo_key,
+})
+check("undo-depart succeeds within 15 min window", code == 200 and undo_res["ok"] and undo_res["outcome"] == "DEPART_UNDONE", undo_res)
+code, undo_replay = req("/api/triage/undo-depart", {
+    "workstation_id": WS,
+    "encounter_id": reuse_res["encounter_id"],
+    "card_uid": uid_er,
+    "idempotency_key": undo_key,
+})
+check("undo-depart is idempotent on replay", code == 200 and undo_replay["ok"] and undo_replay.get("replayed") is True, undo_replay)
+enc_reopened = sql(f"select status, disposition is null, departed_at is null, delay_reason is null from app.encounter where id = '{reuse_res['encounter_id']}'")
+check("encounter reopened and departure fields cleared", enc_reopened == "open|t|t|t", enc_reopened)
+code, card_rebound = req(f"/api/cards?search={reg_er['card']['label']}")
+check("card returned to in_use after undo-depart", code == 200 and card_rebound["cards"][0]["status"] == "in_use" and card_rebound["cards"][0]["in_use"] is True, card_rebound)
+ev_undo = sql(f"select count(*) from app.encounter_event where encounter_id = '{reuse_res['encounter_id']}' and event_type = 'er_depart_undone'")
+check("undo-depart recorded er_depart_undone audit event", int(ev_undo) >= 1, ev_undo)
+
+# Cannot undo an earlier closed encounter if the card is now in use by another encounter
+code, undo_busy = req("/api/triage/undo-depart", {
+    "workstation_id": WS,
+    "encounter_id": tri_res["encounter_id"],
+    "card_uid": uid_er,
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("undo-depart rejected with CARD_IN_USE when card already reused", code == 200 and not undo_busy["ok"] and undo_busy["outcome"] == "CARD_IN_USE", undo_busy)
+
+code, html_cards_now = req("/cards")
+check("/cards uses inline action box without native prompt/confirm", code == 200 and "cardActionBox" in html_cards_now and "prompt(" not in html_cards_now and "confirm(" not in html_cards_now)
+
 print(f"\nALL {passed} CARD MANAGEMENT TESTS PASSED")

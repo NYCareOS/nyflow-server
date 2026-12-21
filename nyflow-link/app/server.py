@@ -332,18 +332,22 @@ function updateBridge(b) {
   const topDot = document.getElementById('topDot');
   const topReader = document.getElementById('topReader');
   if (b && b.online) {
-    const label = (b.reader || 'ACR122U') + ' พร้อมใช้งาน';
-    el.textContent = label;
+    const hw = b.reader || 'ACR122U';
+    el.textContent = hw + ' พร้อมใช้งาน';
     el.style.color = '#166534';
     dot.className = 'dot ok';
+    dot.title = hw;
     topDot.className = 'dot ok';
-    topReader.textContent = label;
+    topDot.title = hw;
+    topReader.textContent = 'เครื่องอ่านพร้อม';
+    topReader.title = hw;
   } else {
     el.textContent = 'ยังไม่เชื่อมต่อ (ตรวจ USB และโปรแกรมเชื่อมบัตร)';
     el.style.color = '#991b1b';
     dot.className = 'dot err';
     topDot.className = 'dot err';
-    topReader.textContent = 'ยังไม่เชื่อมต่อเครื่องอ่าน';
+    topReader.textContent = 'เครื่องอ่านยังไม่เชื่อมต่อ';
+    topReader.title = '';
   }
 }
 
@@ -905,6 +909,26 @@ class Handler(BaseHTTPRequestHandler):
             res = triage_rpc(
                 "select app.triage_depart_by_card(%s, %s, %s, %s::uuid, %s, %s, %s)",
                 (ws, uid, disp, expected, note, key, delay_reason),
+            )
+            if res.get("ok"):
+                broadcast_triage_update()
+                broadcast_cards_update()
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
+
+        elif parsed.path == "/api/triage/undo-depart":
+            ws = (body.get("workstation_id") or "").strip()
+            uid = (body.get("card_uid") or "").strip()
+            key = (body.get("idempotency_key") or "").strip() or str(uuid.uuid4())
+            try:
+                if not ws or not uid:
+                    raise ValueError("workstation_id and card_uid are required")
+                encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
+            except (ValueError, TypeError, AttributeError) as e:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลไม่ถูกต้อง", "error": str(e)})
+                return
+            res = triage_rpc(
+                "select app.triage_undo_depart(%s, %s::uuid, %s, %s)",
+                (ws, encounter_id, uid, key),
             )
             if res.get("ok"):
                 broadcast_triage_update()
