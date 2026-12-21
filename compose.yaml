@@ -84,7 +84,10 @@ services:
     environment:
       DATABASE_URL: postgresql://nyflow:${LINK_PASSWORD}@link-db:5432/nyflow
       BRIDGE_TOKEN: ${BRIDGE_TOKEN}
-      DEMO_MODE: ${LINK_DEMO_MODE:-true}
+      DEMO_MODE: ${LINK_DEMO_MODE:-false}
+      LINK_CODE_ER: ${LINK_CODE_ER:-}
+      LINK_CODE_REG: ${LINK_CODE_REG:-}
+      LINK_ALLOWED_IPS: ${LINK_ALLOWED_IPS:-}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
       # ER uses the pharmacy scan account (nyflow_scan_ro) unless LINK_HIWIN_* override it
       LINK_HIWIN_PORT: ${LINK_HIWIN_PORT:-${DB_PORT:-3306}}

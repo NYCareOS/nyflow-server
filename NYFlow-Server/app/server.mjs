@@ -34,6 +34,8 @@ const scanRooms = Object.fromEntries(ROOMS.map((r, i) => { const p = ["RX", "ER"
   return x.ips.length;
 }));
 const scanOn = Object.keys(scanRooms).length > 0;
+// ใน Docker คำขอจากเครื่องตัวเองมาเป็น IP gateway ของ Docker ไม่ใช่ 127.0.0.1 ค่านี้จึงไม่ตรงกับกล่องจริงเลย
+for (const x of Object.values(scanRooms)) if (x.ips.some(ip => ip.startsWith("127."))) console.warn(`คำเตือน: ${x.p}_ALLOWED_IP เป็น 127.x กล่องสแกนจะถูกปฏิเสธทุกครั้ง ให้ใส่ IP จริงของกล่อง`);
 const pendingHours = num("SCAN_PENDING_HOURS", 24, 1);
 if (scanOn) {
   for (const k of ["SCAN_DB_USER", "SCAN_DB_PASSWORD"]) if (!env[k]) stop(`เปิดรับสแกนแล้ว แต่ยังไม่ได้ใส่ ${k}`);

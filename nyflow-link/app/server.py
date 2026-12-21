@@ -4,7 +4,7 @@ Runs inside Docker Compose; receives NFC card taps from the lightweight Windows 
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 import json
 import os
 import queue
@@ -15,9 +15,11 @@ import uuid
 
 import psycopg
 import hiwin
+import linkauth
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
-BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "dev-bridge-token-change-me")
+BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "")
+AUTH = linkauth.LinkAuth(os.environ)
 DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() == "true"
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-000000000001")
 TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
@@ -325,6 +327,7 @@ HTML = r"""<!doctype html>
   </div>
 </div>
 
+<script src="/auth.js"></script>
 <script src="/presence.js"></script>
 <script>
 const params = new URLSearchParams(location.search);
@@ -581,7 +584,71 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(n).decode("utf-8"))
 
     def _check_bridge_token(self) -> bool:
-        return self.headers.get("X-Bridge-Token", "") == BRIDGE_TOKEN
+        return linkauth.bridge_token_ok(BRIDGE_TOKEN, self.headers.get("X-Bridge-Token", ""))
+
+    def _send(self, code: int, ctype: str, body: bytes, headers: dict | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _gate(self, path: str, query: str) -> bool:
+        """Allowlist + point login. Returns False after it has already answered."""
+        ip = self.client_address[0]
+        if path != "/api/health" and not AUTH.ip_allowed(ip):
+            self._json(403, {"ok": False, "error": "workstation_not_allowed", "message": "เครื่องนี้ไม่ได้รับอนุญาตให้ใช้ NYFlow Link"})
+            return False
+        need = linkauth.required_point(path)
+        if need is None or not AUTH.enabled:
+            return True
+        point = AUTH.point_from_cookie(self.headers.get("Cookie"))
+        if point and need in ("any", point):
+            return True
+        if self.command == "GET" and not path.startswith("/api/"):
+            target = path + ("?" + query if query else "")
+            self._send(303, "text/plain; charset=utf-8", b"", {"Location": "/login?next=" + quote(target, safe="")})
+            return False
+        body = json.dumps({"ok": False, "error": "login_required" if not point else "wrong_point",
+                           "message": "กรุณาใส่รหัสประจำจุดใหม่" if not point else "รหัสนี้ใช้กับหน้านี้ไม่ได้"},
+                          ensure_ascii=False).encode("utf-8")
+        self._send(401 if not point else 403, "application/json; charset=utf-8", body,
+                   {"X-Login-Required": "1"} if not point else None)
+        return False
+
+    def _login_routes(self, parsed) -> bool:
+        """Handles /login, /logout and /auth.js. Returns True when it answered."""
+        path = parsed.path
+        if path == "/auth.js" and self.command == "GET":
+            self._send(200, "application/javascript; charset=utf-8", linkauth.AUTH_JS)
+            return True
+        if path == "/logout":
+            self._send(303, "text/plain; charset=utf-8", b"", {"Location": "/login", "Set-Cookie": AUTH.clear_cookie_header()})
+            return True
+        if path != "/login":
+            return False
+        if not AUTH.enabled:
+            self._send(303, "text/plain; charset=utf-8", b"", {"Location": "/"})
+            return True
+        if self.command == "GET":
+            nxt = linkauth.safe_next((parse_qs(parsed.query).get("next") or [""])[0])
+            self._send(200, "text/html; charset=utf-8", linkauth.login_page(nxt))
+            return True
+        n = min(int(self.headers.get("Content-Length", "0") or 0), 4096)
+        code, nxt = linkauth.parse_login_form(self.rfile.read(n))
+        result = AUTH.try_login(self.client_address[0], code)
+        if result == "locked":
+            self._send(429, "text/html; charset=utf-8", linkauth.login_page(nxt, "ใส่รหัสผิดหลายครั้ง กรุณารอ 5 นาที"))
+        elif result == "bad":
+            self._send(401, "text/html; charset=utf-8", linkauth.login_page(nxt, "รหัสไม่ถูกต้อง"))
+        else:
+            need = linkauth.required_point(urlparse(nxt).path) if nxt else None
+            dest = nxt if need in ("any", result) else linkauth.HOME[result]
+            self._send(303, "text/plain; charset=utf-8", b"", {"Location": dest, "Set-Cookie": AUTH.cookie_header(result)})
+        return True
 
     def _triage_post(self, path: str, body: dict) -> None:
         ws = (body.get("workstation_id") or "").strip()
@@ -628,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if not self._gate(parsed.path, parsed.query) or self._login_routes(parsed):
+            return
         qs = parse_qs(parsed.query)
         ws = (qs.get("ws") or ["WS-REG-01"])[0]
 
@@ -785,6 +854,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if not self._gate(parsed.path, parsed.query) or self._login_routes(parsed):
+            return
         try:
             body = self._read_json()
         except Exception:
@@ -1079,5 +1150,11 @@ if __name__ == "__main__":
         print("ERROR: DATABASE_URL is required", file=sys.stderr, flush=True)
         sys.exit(1)
     hiwin_mode = "ovst_readonly" if hiwin.is_enabled() else "local_demo"
+    problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE)
+    if problems:
+        print("NYFlow Link ไม่เริ่มทำงาน ต้องแก้ค่าใน .env ก่อน:\n- " + "\n- ".join(problems), file=sys.stderr, flush=True)
+        sys.exit(2)
+    if not AUTH.enabled:
+        print("WARNING: ยังไม่ได้ตั้งรหัสประจำจุด (LINK_CODE_ER/LINK_CODE_REG) ทุกเครื่องเปิดหน้า Link ได้ ใช้ได้เฉพาะโหมดสาธิต", flush=True)
     print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE}, HIWIN={hiwin_mode})", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

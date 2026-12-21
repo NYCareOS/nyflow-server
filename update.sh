@@ -48,7 +48,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-echo "==> [1/4] ตรวจสอบเครื่องมือและไฟล์ตั้งค่า"
+echo "==> [1/5] ตรวจสอบเครื่องมือและไฟล์ตั้งค่า"
 if ! docker compose version >/dev/null 2>&1; then
   echo "ERROR: ไม่พบคำสั่ง 'docker compose' กรุณาติดตั้ง Docker Compose ก่อน" >&2
   exit 1
@@ -59,17 +59,16 @@ if [[ ! -f "compose.yaml" ]]; then
   exit 1
 fi
 
+if [[ -f "setup.py" ]] && command -v python3 >/dev/null 2>&1; then
+  # สร้าง .env ถ้ายังไม่มี หรือเติมค่าใหม่ที่ว่าง/เป็นรหัสสุ่ม โดยไม่แก้ค่าเดิม
+  python3 setup.py
+fi
 if [[ ! -f ".env" ]]; then
-  if [[ -f "setup.py" ]] && command -v python3 >/dev/null 2>&1; then
-    echo "    ไม่พบ .env กำลังสร้างค่าเริ่มต้นด้วย python3 setup.py ..."
-    python3 setup.py
-  else
-    echo "ERROR: ไม่พบไฟล์ .env กรุณารัน python3 setup.py ก่อน" >&2
-    exit 1
-  fi
+  echo "ERROR: ไม่พบไฟล์ .env กรุณารัน python3 setup.py ก่อน" >&2
+  exit 1
 fi
 
-echo "==> [2/4] อัปเดตโค้ดจาก Git"
+echo "==> [2/5] อัปเดตโค้ดจาก Git"
 if [[ "$SKIP_PULL" -eq 1 ]]; then
   echo "    ข้ามขั้นตอนนี้ (--skip-pull)"
 elif [[ ! -d ".git" ]]; then
@@ -104,8 +103,35 @@ else
   echo "    รุ่นปัจจุบัน: $(git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
 fi
 
-echo "==> [3/4] ตรวจสอบและรัน SQL Migration ของฐานข้อมูล"
 SERVICES="$(docker compose config --services)"
+
+echo "==> [3/5] สำรองฐานข้อมูลก่อนอัปเดต"
+# ไฟล์สำรองมี HN/VN: เก็บในเครื่องนี้เท่านั้น สิทธิ์ 700 และเก็บไว้ 5 ชุดล่าสุด
+BACKUP_DIR="backups/pre-update-$(date +%Y%m%d-%H%M%S)"
+backup_db() {
+  local svc="$1" user="$2" db="$3"
+  if ! printf '%s\n' "$SERVICES" | grep -qx "$svc"; then
+    return 0
+  fi
+  if [[ -z "$(docker compose ps --status running -q "$svc" 2>/dev/null)" ]]; then
+    echo "    $svc ยังไม่ทำงาน (ติดตั้งครั้งแรก) ข้ามการสำรอง"
+    return 0
+  fi
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 backups "$BACKUP_DIR"
+  if ! docker compose exec -T "$svc" pg_dump -U "$user" -d "$db" --no-owner | gzip > "$BACKUP_DIR/$svc.sql.gz"; then
+    echo "ERROR: สำรอง $svc ไม่สำเร็จ หยุดอัปเดตโดยยังไม่แตะฐานข้อมูล" >&2
+    exit 1
+  fi
+  echo "    $svc -> $BACKUP_DIR/$svc.sql.gz ($(du -h "$BACKUP_DIR/$svc.sql.gz" | cut -f1))"
+}
+backup_db link-db nyflow nyflow
+backup_db notify-db notify notify
+if [[ -d backups ]]; then
+  ls -1dt backups/pre-update-* 2>/dev/null | tail -n +6 | while read -r old; do rm -rf -- "$old"; done
+fi
+
+echo "==> [4/5] ตรวจสอบและรัน SQL Migration ของฐานข้อมูล"
 if printf '%s\n' "$SERVICES" | grep -qx 'link-db'; then
   docker compose up -d link-db >/dev/null
   echo "    รอ link-db พร้อมใช้งาน ..."
@@ -205,7 +231,7 @@ else
   echo "    ไม่ได้เปิด profile notify (ข้าม migration notify-db)"
 fi
 
-echo "==> [4/4] รีบิลด์และเริ่มบริการทั้งหมด (คงข้อมูลเดิมใน volume)"
+echo "==> [5/5] รีบิลด์และเริ่มบริการทั้งหมด (คงข้อมูลเดิมใน volume)"
 docker compose up -d --build
 
 echo "    รอตรวจสอบสถานะบริการ ..."
@@ -220,4 +246,13 @@ done
 echo ""
 docker compose ps
 echo ""
-echo "อัปเดต NYFlow Suite เสร็จเรียบร้อยครับ"
+if [[ -n "$UNHEALTHY" ]]; then
+  echo "ERROR: อัปเดตแล้วแต่บริการต่อไปนี้ยังไม่พร้อมภายใน 60 วินาที:" >&2
+  printf '    %s\n' "$UNHEALTHY" >&2
+  echo "    ดูสาเหตุ: docker compose logs --tail 50 <ชื่อบริการ>" >&2
+  if [[ -d "$BACKUP_DIR" ]]; then
+    echo "    ฐานข้อมูลก่อนอัปเดตสำรองไว้ที่ $BACKUP_DIR" >&2
+  fi
+  exit 1
+fi
+echo "อัปเดต NYFlow Suite เสร็จเรียบร้อยครับ (ตรวจข้อมูลเดินด้วย ./status.sh)"
