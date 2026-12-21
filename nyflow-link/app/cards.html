@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>จัดการบัตร NFC · NYFlow</title>
+<style>
+  :root { --bg:#f1f5f9; --card:#fff; --ink:#0f172a; --muted:#475569; --line:#cbd5e1; --blue:#1d4ed8; --ok:#15803d; --warn:#b45309; --err:#b91c1c; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { font-family:system-ui,-apple-system,"Noto Sans Thai","Leelawadee UI",sans-serif; margin:0; background:var(--bg); color:var(--ink); font-size:15px; line-height:1.45; }
+  button, input, select, a { font:inherit; }
+  button { cursor:pointer; }
+  :focus-visible { outline:3px solid var(--blue); outline-offset:2px; }
+
+  header { background:#0f172a; color:#fff; padding:10px 16px; display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; }
+  nav { display:flex; background:rgba(255,255,255,.12); border-radius:9px; padding:3px; }
+  nav a { color:#fff; text-decoration:none; padding:8px 14px; border-radius:7px; font-weight:600; }
+  nav a[aria-current] { background:#fff; color:#0f172a; }
+  .reader { margin-left:auto; font-size:14px; display:flex; align-items:center; gap:8px; }
+  .dot { width:11px; height:11px; border-radius:50%; background:#94a3b8; flex:none; }
+  .dot.on { background:#22c55e; } .dot.off { background:#ef4444; }
+
+  main { max-width:1280px; margin:0 auto; padding:14px 16px 32px; display:grid; gap:14px; grid-template-columns:420px minmax(0,1fr); align-items:start; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  h1, h2 { margin:0 0 8px; font-size:17px; }
+
+  .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:12px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .stat .k { font-size:12px; color:var(--muted); }
+  .stat .v { font-size:26px; font-weight:800; line-height:1.2; }
+  .stat.ok .v { color:var(--ok); }
+  .stat.blue .v { color:var(--blue); }
+  .stat.err .v { color:var(--err); }
+
+  .banner { border:2px solid var(--line); border-radius:10px; padding:12px; background:#f8fafc; min-height:92px; }
+  .banner.new { border-color:var(--blue); background:#eff6ff; }
+  .banner.ok { border-color:var(--ok); background:#f0fdf4; }
+  .banner.warn { border-color:var(--warn); background:#fffbeb; }
+  .banner.err { border-color:var(--err); background:#fef2f2; }
+  .banner-title { font-size:20px; font-weight:800; line-height:1.25; }
+  .banner-sub { margin-top:4px; font-size:14px; color:var(--muted); white-space:pre-line; }
+
+  .field { display:block; margin-top:10px; font-size:13px; font-weight:600; }
+  .field input { display:block; width:100%; margin-top:4px; padding:9px 10px; border:1px solid #94a3b8; border-radius:8px; font-size:15px; font-weight:400; background:#fff; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .between { justify-content:space-between; }
+
+  .btn { border:1px solid #94a3b8; background:#fff; color:var(--ink); border-radius:8px; padding:9px 14px; font-weight:600; }
+  .btn.pri { background:#0f172a; color:#fff; border-color:#0f172a; }
+  .btn.ok { background:var(--ok); color:#fff; border-color:var(--ok); }
+  .btn.err { background:#fff; color:var(--err); border-color:#fca5a5; }
+  .btn.sm { padding:5px 10px; font-size:13px; }
+  .btn:disabled { opacity:.45; cursor:default; }
+
+  .switch-box { margin-top:12px; padding:10px 12px; border-radius:9px; background:#f8fafc; border:1px solid var(--line); display:flex; align-items:flex-start; gap:10px; cursor:pointer; }
+  .switch-box input { width:18px; height:18px; margin-top:2px; flex:none; }
+  .switch-box.on { background:#eff6ff; border-color:#93c5fd; }
+
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#e2e8f0; color:#334155; }
+  .badge.available { background:#dcfce7; color:#166534; }
+  .badge.in_use { background:#dbeafe; color:#1e40af; }
+  .badge.disabled { background:#fee2e2; color:#991b1b; }
+
+  .filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .chip-btn { border:1px solid var(--line); background:#fff; color:var(--ink); padding:6px 11px; border-radius:999px; font-size:13px; font-weight:600; }
+  .chip-btn.active { background:#0f172a; color:#fff; border-color:#0f172a; }
+
+  .table-wrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:9px 8px; border-top:1px solid #e2e8f0; vertical-align:middle; }
+  th { border-top:0; font-size:12px; color:var(--muted); text-transform:uppercase; }
+  .mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; }
+  .muted { color:var(--muted); font-size:13px; }
+  .session-log { margin-top:10px; max-height:180px; overflow:auto; border-top:1px solid #e2e8f0; padding-top:8px; }
+  .log-item { font-size:13px; padding:4px 0; display:flex; justify-content:space-between; gap:8px; border-bottom:1px dashed #e2e8f0; }
+
+  #demo { margin-top:12px; border-style:dashed; }
+
+  @media (max-width:960px) {
+    main { grid-template-columns:minmax(0,1fr); }
+    .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    header { padding:10px; } nav { width:100%; } nav a { flex:1; text-align:center; padding:9px 6px; } .reader { margin-left:0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <nav aria-label="เลือกหน้าจอ">
+    <a id="navReg" href="/">ห้องบัตร</a>
+    <a id="navTri" href="/triage">คัดกรอง ER (ESI)</a>
+    <a id="navCards" href="/cards" aria-current="page">จัดการบัตร NFC</a>
+  </nav>
+  <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
+</header>
+
+<main>
+  <div>
+    <section class="panel">
+      <h1>ลงทะเบียนบัตร NFC ใบใหม่</h1>
+      <div id="banner" class="banner" aria-live="polite">
+        <div id="bannerTitle" class="banner-title">รอแตะบัตร NFC ใบใหม่</div>
+        <div id="bannerSub" class="banner-sub">วางบัตรบนเครื่องอ่าน ACR122U เพื่ออ่าน UID และตรวจบัตรซ้ำอัตโนมัติ</div>
+      </div>
+
+      <label id="autoBox" class="switch-box">
+        <input id="autoRegister" type="checkbox">
+        <div>
+          <b>โหมดแตะต่อเนื่อง (ลงทะเบียนอัตโนมัติ)</b>
+          <div class="muted">เหมาะสำหรับลงทะเบียนบัตรใหม่จำนวนมาก แตะบัตรปุ๊บจะตรวจซ้ำ ออกเลขถัดไป และบันทึกทันที</div>
+        </div>
+      </label>
+
+      <div class="row" style="margin-top:8px">
+        <label class="field" style="flex:1;margin-top:0">คำนำหน้าเลขอัตโนมัติ
+          <input id="prefix" value="N-" maxlength="20" placeholder="เช่น N- หรือ ER-">
+        </label>
+        <label class="field" style="flex:1;margin-top:0">เลขถัดไปที่แนะนำ
+          <input id="nextHint" readonly style="background:#f8fafc;color:#334155">
+        </label>
+      </div>
+
+      <label class="field">UID บัตร NFC (อ่านอัตโนมัติเมื่อแตะบัตร)
+        <input id="uid" class="mono" maxlength="20" autocomplete="off" placeholder="เช่น A1B2C3D4">
+      </label>
+
+      <label class="field">หมายเลขบนสติกเกอร์บัตร (เว้นว่างเพื่อรันเลขอัตโนมัติ)
+        <input id="label" maxlength="40" autocomplete="off" placeholder="เช่น N-0001">
+      </label>
+
+      <div class="row" style="margin-top:12px">
+        <button id="btnRegister" class="btn pri" style="flex:1">ยืนยันลงทะเบียนบัตร</button>
+        <button id="btnClear" class="btn">ล้างฟอร์ม</button>
+      </div>
+
+      <div id="sessionWrap" class="session-log" hidden>
+        <div class="row between" style="margin-bottom:4px">
+          <b style="font-size:13px">ลงทะเบียนในรอบนี้ (<span id="sessionCount">0</span> ใบ)</b>
+          <button id="btnClearLog" class="btn sm">ล้างรายการ</button>
+        </div>
+        <div id="sessionList"></div>
+      </div>
+    </section>
+
+    <section id="demo" class="panel" hidden>
+      <h2>โหมดทดสอบ: จำลองแตะบัตร</h2>
+      <div class="row">
+        <button id="demoNew" class="btn sm">สุ่มแตะบัตรใหม่</button>
+        <button id="demoDup" class="btn sm">แตะบัตรเดิม (NFC-ER-001)</button>
+      </div>
+    </section>
+  </div>
+
+  <div>
+    <div class="stats">
+      <div class="stat"><div class="k">บัตรทั้งหมด</div><div id="stTotal" class="v">-</div></div>
+      <div class="stat ok"><div class="k">ว่างพร้อมใช้</div><div id="stAvail" class="v">-</div></div>
+      <div class="stat blue"><div class="k">กำลังใช้งาน</div><div id="stUse" class="v">-</div></div>
+      <div class="stat err"><div class="k">ปิดใช้งาน</div><div id="stDis" class="v">-</div></div>
+    </div>
+
+    <section class="panel">
+      <div class="row between" style="margin-bottom:10px">
+        <h2 style="margin:0">ทะเบียนบัตร NFC ในระบบ</h2>
+        <button id="btnRefresh" class="btn sm">รีเฟรช</button>
+      </div>
+
+      <div class="row" style="margin-bottom:10px">
+        <input id="search" type="search" placeholder="ค้นหาหมายเลขบัตร หรือ UID..." style="flex:1;padding:8px 10px;border:1px solid #94a3b8;border-radius:8px">
+      </div>
+
+      <div class="filters" role="tablist" aria-label="กรองสถานะบัตร">
+        <button class="chip-btn active" data-filter="all">ทั้งหมด</button>
+        <button class="chip-btn" data-filter="available">ว่างพร้อมใช้</button>
+        <button class="chip-btn" data-filter="in_use">กำลังใช้งาน</button>
+        <button class="chip-btn" data-filter="disabled">ปิดใช้งาน</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>หมายเลขบัตร</th>
+              <th>UID</th>
+              <th>สถานะ</th>
+              <th>การใช้งาน</th>
+              <th>จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="tbody">
+            <tr><td colspan="5" class="muted">กำลังโหลด...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const LOC = {er:'ER', opd:'OPD', triage:'คัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
+const STATUS_LABEL = {available:'ว่างพร้อมใช้', in_use:'กำลังใช้งาน', disabled:'ปิดใช้งาน'};
+
+$('ws').textContent = WS;
+$('navReg').href = '/?ws=' + encodeURIComponent(WS);
+$('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
+$('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
+
+let currentFilter = 'all';
+let sessionAdded = [];
+let busy = false;
+
+function setBanner(kind, title, sub) {
+  const b = $('banner');
+  b.className = 'banner' + (kind ? ' ' + kind : '');
+  $('bannerTitle').textContent = title;
+  $('bannerSub').textContent = sub || '';
+}
+
+function setReader(b) {
+  const on = b && b.online;
+  $('dot').className = 'dot ' + (on ? 'on' : 'off');
+  $('reader').textContent = on ? (b.reader || 'ACR122U') + ' พร้อมใช้งาน' : 'ยังไม่เชื่อมต่อเครื่องอ่าน';
+}
+
+function addSessionLog(card) {
+  sessionAdded.unshift({label: card.label, uid: card.uid, at: new Date().toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit', second:'2-digit'})});
+  $('sessionWrap').hidden = false;
+  $('sessionCount').textContent = sessionAdded.length;
+  $('sessionList').innerHTML = sessionAdded.map(x =>
+    `<div class="log-item"><span><b>${esc(x.label)}</b> · <span class="mono">${esc(x.uid)}</span></span><span class="muted">${esc(x.at)}</span></div>`
+  ).join('');
+}
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? undefined : {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body)
+  });
+  return res.json();
+}
+
+async function loadCards() {
+  const prefix = $('prefix').value.trim() || 'N-';
+  const q = new URLSearchParams({
+    filter: currentFilter,
+    search: $('search').value.trim(),
+    prefix
+  });
+  const r = await api('/api/cards?' + q.toString());
+  if (!r.ok) {
+    $('tbody').innerHTML = `<tr><td colspan="5" class="muted">${esc(r.message || 'โหลดรายการบัตรไม่สำเร็จ')}</td></tr>`;
+    return;
+  }
+  const s = r.summary || {};
+  $('stTotal').textContent = s.total ?? 0;
+  $('stAvail').textContent = s.available ?? 0;
+  $('stUse').textContent = s.in_use ?? 0;
+  $('stDis').textContent = s.disabled ?? 0;
+  $('nextHint').value = r.next_suggested_label || '';
+
+  if (!r.cards || !r.cards.length) {
+    $('tbody').innerHTML = '<tr><td colspan="5" class="muted">ไม่พบบัตรตามเงื่อนไขที่เลือก</td></tr>';
+    return;
+  }
+
+  $('tbody').innerHTML = r.cards.map(c => {
+    const usage = c.in_use
+      ? `${LOC[c.current_location] || c.current_location || '-'}${c.current_acuity ? ' · ' + c.current_acuity : ''}`
+      : (c.active ? 'พร้อมจ่ายให้ผู้รับบริการ' : 'ระงับการใช้งาน');
+    const toggleBtn = c.active
+      ? `<button class="btn sm err" data-act="disable" data-id="${esc(c.id)}" data-label="${esc(c.label)}" data-use="${c.in_use ? '1' : '0'}">ปิดใช้งาน</button>`
+      : `<button class="btn sm" data-act="enable" data-id="${esc(c.id)}" data-label="${esc(c.label)}">เปิดใช้งาน</button>`;
+    return `<tr>
+      <td><b>${esc(c.label)}</b></td>
+      <td class="mono">${esc(c.uid)}</td>
+      <td><span class="badge ${esc(c.status)}">${esc(STATUS_LABEL[c.status] || c.status)}</span></td>
+      <td class="muted">${esc(usage)}</td>
+      <td><div class="row" style="gap:6px"><button class="btn sm" data-act="rename" data-id="${esc(c.id)}" data-label="${esc(c.label)}">แก้เลข</button>${toggleBtn}</div></td>
+    </tr>`;
+  }).join('');
+}
+
+async function registerCard(uid, customLabel) {
+  if (busy) return;
+  const cleanUid = (uid || '').trim();
+  if (!cleanUid) {
+    setBanner('err', 'กรุณาแตะบัตรหรือกรอก UID', '');
+    return;
+  }
+  busy = true;
+  $('btnRegister').disabled = true;
+  try {
+    const prefix = $('prefix').value.trim() || 'N-';
+    const r = await api('/api/cards/register', {
+      uid: cleanUid,
+      label: (customLabel || '').trim() || null,
+      prefix
+    });
+    if (r.ok) {
+      setBanner('ok', `ลงทะเบียนแล้ว: ${r.card.label}`, `UID ${r.card.uid} · ติดสติกเกอร์ "${r.card.label}" แล้วแตะใบถัดไปได้เลย`);
+      addSessionLog(r.card);
+      $('uid').value = '';
+      $('label').value = '';
+      if (r.next_suggested_label) $('nextHint').value = r.next_suggested_label;
+      await loadCards();
+    } else if (r.outcome === 'DUPLICATE_UID' && r.card) {
+      const st = STATUS_LABEL[r.card.status] || r.card.status;
+      setBanner('warn', `บัตรซ้ำ: ${r.card.label}`, `UID ${r.card.uid} ลงทะเบียนไว้แล้ว (${st}) ไม่ได้บันทึกซ้ำ`);
+    } else {
+      setBanner('err', 'ลงทะเบียนไม่สำเร็จ', r.message || r.error || 'เกิดข้อผิดพลาด');
+    }
+  } finally {
+    busy = false;
+    $('btnRegister').disabled = false;
+  }
+}
+
+async function handleTap(data) {
+  if (!data.ok) {
+    setBanner('err', 'อ่านบัตรไม่สำเร็จ', data.message || data.error || '');
+    return;
+  }
+  if (data.exists && data.card) {
+    const st = STATUS_LABEL[data.card.status] || data.card.status;
+    $('uid').value = data.uid || data.card.uid || '';
+    $('label').value = data.card.label || '';
+    setBanner('warn', `บัตรนี้ลงทะเบียนแล้ว: ${data.card.label}`, `UID ${data.card.uid} · สถานะ ${st} (ไม่ได้ลงทะเบียนซ้ำ)`);
+    return;
+  }
+  $('uid').value = data.uid || '';
+  if ($('autoRegister').checked) {
+    await registerCard(data.uid, '');
+    return;
+  }
+  $('label').value = data.suggested_label || $('nextHint').value || '';
+  setBanner('new', `พบบัตรใหม่: ${data.uid}`, `หมายเลขที่แนะนำคือ ${$('label').value} · กด "ยืนยันลงทะเบียนบัตร" เพื่อบันทึก`);
+  $('label').focus();
+  $('label').select();
+}
+
+$('autoRegister').onchange = () => {
+  $('autoBox').classList.toggle('on', $('autoRegister').checked);
+  if ($('autoRegister').checked) {
+    setBanner('new', 'เปิดโหมดแตะต่อเนื่องแล้ว', 'แตะบัตรใบใหม่บนเครื่องอ่านทีละใบ ระบบจะตรวจซ้ำและออกเลขอัตโนมัติทันที');
+  } else {
+    setBanner('', 'รอแตะบัตร NFC ใบใหม่', 'วางบัตรบนเครื่องอ่าน ACR122U เพื่ออ่าน UID และตรวจบัตรซ้ำอัตโนมัติ');
+  }
+};
+
+$('btnRegister').onclick = () => registerCard($('uid').value, $('label').value);
+$('btnClear').onclick = () => {
+  $('uid').value = '';
+  $('label').value = '';
+  setBanner('', 'รอแตะบัตร NFC ใบใหม่', 'วางบัตรบนเครื่องอ่าน ACR122U เพื่ออ่าน UID และตรวจบัตรซ้ำอัตโนมัติ');
+};
+$('btnClearLog').onclick = () => { sessionAdded = []; $('sessionWrap').hidden = true; $('sessionList').innerHTML = ''; };
+$('btnRefresh').onclick = loadCards;
+$('prefix').onchange = loadCards;
+$('search').oninput = loadCards;
+
+document.querySelectorAll('.chip-btn').forEach(btn => {
+  btn.onclick = () => {
+    currentFilter = btn.dataset.filter;
+    document.querySelectorAll('.chip-btn').forEach(b => b.classList.toggle('active', b === btn));
+    loadCards();
+  };
+});
+
+$('tbody').onclick = async e => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const id = btn.dataset.id;
+  const oldLabel = btn.dataset.label;
+
+  if (act === 'rename') {
+    const next = prompt(`เปลี่ยนหมายเลขบัตร "${oldLabel}" เป็น:`, oldLabel);
+    if (next === null || next.trim() === '' || next.trim() === oldLabel) return;
+    const r = await api('/api/cards/rename', {card_id: id, label: next.trim()});
+    setBanner(r.ok ? 'ok' : 'err', r.ok ? `เปลี่ยนชื่อเป็น ${r.card.label}` : 'เปลี่ยนชื่อไม่สำเร็จ', r.message || '');
+    if (r.ok) loadCards();
+  } else if (act === 'disable') {
+    const inUse = btn.dataset.use === '1';
+    const msg = inUse
+      ? `บัตร "${oldLabel}" กำลังใช้งานอยู่กับผู้รับบริการ\nยืนยันปิดใช้งาน (เช่น บัตรสูญหาย)?`
+      : `ยืนยันปิดใช้งานบัตร "${oldLabel}"?`;
+    if (!confirm(msg)) return;
+    const reason = prompt('ระบุเหตุผล (ไม่บังคับ เช่น บัตรสูญหาย/ชำรุด):', 'บัตรสูญหาย') ?? '';
+    const r = await api('/api/cards/toggle', {card_id: id, active: false, force: inUse, reason});
+    setBanner(r.ok ? 'warn' : 'err', r.ok ? `ปิดใช้งาน ${oldLabel} แล้ว` : 'ปิดใช้งานไม่สำเร็จ', r.message || '');
+    if (r.ok) loadCards();
+  } else if (act === 'enable') {
+    const r = await api('/api/cards/toggle', {card_id: id, active: true, reason: 'เปิดใช้งานอีกครั้ง'});
+    setBanner(r.ok ? 'ok' : 'err', r.ok ? `เปิดใช้งาน ${oldLabel} แล้ว` : 'เปิดใช้งานไม่สำเร็จ', r.message || '');
+    if (r.ok) loadCards();
+  }
+};
+
+$('demoNew').onclick = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  const uid = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  api('/api/demo/tap', {workstation_id: WS, card_uid: uid, view: 'cards', prefix: $('prefix').value.trim() || 'N-'});
+};
+$('demoDup').onclick = () => {
+  api('/api/demo/tap', {workstation_id: WS, card_uid: '07B84E77', view: 'cards', prefix: $('prefix').value.trim() || 'N-'});
+};
+
+async function init() {
+  const h = await api('/api/health?ws=' + encodeURIComponent(WS));
+  setReader(h.bridge);
+  if (h.demo_mode) $('demo').hidden = false;
+  await loadCards();
+}
+
+const es = new EventSource('/api/events?ws=' + encodeURIComponent(WS) + '&view=cards');
+es.addEventListener('bridge_status', e => setReader(JSON.parse(e.data)));
+es.addEventListener('card_scan', e => handleTap(JSON.parse(e.data)));
+es.addEventListener('cards_update', () => loadCards());
+
+init();
+</script>
+</body>
+</html>

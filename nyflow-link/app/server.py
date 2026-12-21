@@ -19,6 +19,7 @@ BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "dev-bridge-token-change-me")
 DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() == "true"
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-000000000001")
 TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
+CARDS_ACTOR_ID = os.environ.get("CARDS_ACTOR_ID", "00000000-0000-4000-8000-000000000003")
 PORT = int(os.environ.get("PORT", "8787"))
 
 # Workstation-scoped SSE subscribers: {workstation_id: [Queue, ...]}
@@ -26,6 +27,8 @@ sub_lock = threading.Lock()
 subscribers: dict[str, list[queue.Queue]] = {}
 # The triage page subscribes separately so its taps never reach the registration page
 triage_subscribers: dict[str, list[queue.Queue]] = {}
+# The NFC card management page subscribes separately so new-card taps never trigger registration/triage
+cards_subscribers: dict[str, list[queue.Queue]] = {}
 
 # Last bridge heartbeat per workstation
 bridge_lock = threading.Lock()
@@ -52,6 +55,17 @@ def broadcast_triage_update() -> None:
         for queues in triage_subscribers.values():
             for q in queues:
                 q.put_nowait(sse_message("triage_update", {}))
+
+
+def broadcast_cards_update() -> None:
+    """Every card-management screen refreshes its list when any workstation updates cards."""
+    with sub_lock:
+        for queues in cards_subscribers.values():
+            for q in queues:
+                try:
+                    q.put_nowait(sse_message("cards_update", {}))
+                except Exception:
+                    pass
 
 
 def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID):
@@ -96,6 +110,25 @@ def triage_tap(ws: str, uid: str, reader: str) -> dict:
     res = triage_rpc("select app.triage_card_context(%s)", (uid,))
     res.update(tap_id=str(uuid.uuid4()), workstation_id=ws, reader=reader, state="TRIAGE_CARD")
     broadcast(ws, "triage_tap", res, triage_subscribers)
+    return res
+
+
+def cards_rpc(sql: str, params: tuple) -> dict:
+    """Run a card-management RPC; database details go to the server log, not to the screen."""
+    try:
+        return db_rpc(sql, params, CARDS_ACTOR_ID)
+    except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        return {"ok": False, "outcome": "NOT_INSTALLED",
+                "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนจัดการบัตร (รัน db/init/04_nfc_card_management.sql)"}
+    except psycopg.Error as e:
+        print(f"[cards] database error: {e}", flush=True)
+        return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
+
+
+def cards_tap(ws: str, uid: str, reader: str, prefix: str = "N-") -> dict:
+    res = cards_rpc("select app.card_lookup_uid(%s, %s)", (uid, prefix or "N-"))
+    res.update(tap_id=str(uuid.uuid4()), workstation_id=ws, reader=reader, state="CARD_SCAN")
+    broadcast(ws, "card_scan", res, cards_subscribers)
     return res
 
 
@@ -191,7 +224,7 @@ HTML = r"""<!doctype html>
 
   <!-- Collapsible active binding drawer -->
   <div class="drawer">
-    <nav class="tabs" aria-label="เลือกหน้าจอ"><span aria-current="page">ห้องบัตร</span><a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a></nav>
+    <nav class="tabs" aria-label="เลือกหน้าจอ"><span aria-current="page">ห้องบัตร</span><a id="triageLink" href="/triage">คัดกรอง ER (ESI)</a><a id="cardsLink" href="/cards">จัดการบัตร NFC</a></nav>
     <div class="card">
       <div class="row between">
         <span id="state" class="badge">READY (รอแตะบัตร NFC)</span>
@@ -240,6 +273,7 @@ const params = new URLSearchParams(location.search);
 const WS = params.get('ws') || 'WS-REG-01';
 document.getElementById('wsName').textContent = WS;
 document.getElementById('triageLink').href = '/triage?ws=' + encodeURIComponent(WS);
+document.getElementById('cardsLink').href = '/cards?ws=' + encodeURIComponent(WS);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 if (params.get('mode') === 'full') document.body.classList.add('full');
 
@@ -420,6 +454,7 @@ init();
 
 
 TRIAGE_HTML = (Path(__file__).parent / "triage.html").read_bytes()
+CARDS_HTML = (Path(__file__).parent / "cards.html").read_bytes()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -504,6 +539,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(TRIAGE_HTML)))
             self.end_headers()
             self.wfile.write(TRIAGE_HTML)
+        elif parsed.path == "/cards":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(CARDS_HTML)))
+            self.end_headers()
+            self.wfile.write(CARDS_HTML)
+        elif parsed.path == "/api/cards":
+            flt = (qs.get("filter") or ["all"])[0]
+            search = (qs.get("search") or [""])[0]
+            prefix = (qs.get("prefix") or ["N-"])[0]
+            res = cards_rpc("select app.card_list(%s, %s, %s)", (flt, search, prefix))
+            self._json(200 if res["ok"] else 503, res)
         elif parsed.path == "/api/triage/recent":
             res = triage_rpc("select app.triage_recent(%s)", (15,))
             self._json(200 if res["ok"] else 503, res)
@@ -532,7 +579,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "keep-alive")
             self.end_headers()
             q: queue.Queue = queue.Queue()
-            channel = triage_subscribers if qs.get("view") == ["triage"] else subscribers
+            view = (qs.get("view") or [""])[0]
+            if view == "triage":
+                channel = triage_subscribers
+            elif view == "cards":
+                channel = cards_subscribers
+            else:
+                channel = subscribers
             with sub_lock:
                 channel.setdefault(ws, []).append(q)
             try:
@@ -572,6 +625,7 @@ class Handler(BaseHTTPRequestHandler):
             status = get_bridge_status(ws)
             broadcast(ws, "bridge_status", status)
             broadcast(ws, "bridge_status", status, triage_subscribers)
+            broadcast(ws, "bridge_status", status, cards_subscribers)
             self._json(200, {"ok": True, "workstation_id": ws, "bridge": status})
 
         elif parsed.path in ("/api/tap", "/api/demo/tap"):
@@ -587,12 +641,18 @@ class Handler(BaseHTTPRequestHandler):
             uid = (body.get("card_uid") or "").strip()
             reader = body.get("reader") or ("DEMO" if parsed.path == "/api/demo/tap" else "ACR122U")
 
-            # Same reader, two pages: send the tap to whichever page is open on this workstation.
-            # With no triage page open this block is skipped and registration works as before.
+            # Same reader, three pages: send the tap to whichever page is open on this workstation.
+            # When the card-management page is open, new-card taps go there first so they never trigger registration/triage errors.
+            demo_cards = parsed.path == "/api/demo/tap" and body.get("view") == "cards"
             demo_triage = parsed.path == "/api/demo/tap" and body.get("view") == "triage"
             with sub_lock:
+                cards_open = bool(cards_subscribers.get(ws))
                 triage_open = bool(triage_subscribers.get(ws))
                 registration_open = bool(subscribers.get(ws))
+            if demo_cards or cards_open:
+                tap = cards_tap(ws, uid, reader, body.get("prefix") or "N-")
+                self._json(200, tap)
+                return
             if demo_triage or triage_open:
                 tap = triage_tap(ws, uid, reader)
                 if demo_triage or not registration_open:
@@ -654,6 +714,54 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, res)
             except Exception as e:
                 self._json(400, {"ok": False, "error": str(e)})
+
+        elif parsed.path == "/api/cards/register":
+            uid = (body.get("uid") or "").strip()
+            label = body.get("label")
+            prefix = (body.get("prefix") or "N-").strip() or "N-"
+            note = body.get("note")
+            if len(prefix) > 20 or len(str(note or "")) > 200:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งยาวเกินกำหนด"})
+                return
+            res = cards_rpc("select app.card_register(%s, %s, %s, %s)", (uid, label, prefix, note))
+            if res.get("ok"):
+                broadcast_cards_update()
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
+
+        elif parsed.path == "/api/cards/toggle":
+            try:
+                card_id = str(uuid.UUID(body.get("card_id") or ""))
+                active = body.get("active")
+                if type(active) is not bool:
+                    raise ValueError("active must be boolean")
+                reason = body.get("reason")
+                if len(str(reason or "")) > 200:
+                    raise ValueError("reason too long")
+            except (ValueError, TypeError, AttributeError) as e:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลไม่ถูกต้อง", "error": str(e)})
+                return
+            res = cards_rpc(
+                "select app.card_set_active(%s::uuid, %s, %s, %s)",
+                (card_id, active, body.get("force") is True, reason),
+            )
+            if res.get("ok"):
+                broadcast_cards_update()
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
+
+        elif parsed.path == "/api/cards/rename":
+            try:
+                card_id = str(uuid.UUID(body.get("card_id") or ""))
+                label = (body.get("label") or "").strip()
+                reason = body.get("reason")
+                if not label or len(label) > 40 or len(str(reason or "")) > 200:
+                    raise ValueError("invalid label or reason")
+            except (ValueError, TypeError, AttributeError) as e:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "หมายเลขบัตรไม่ถูกต้อง", "error": str(e)})
+                return
+            res = cards_rpc("select app.card_rename(%s::uuid, %s, %s)", (card_id, label, reason))
+            if res.get("ok"):
+                broadcast_cards_update()
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
 
         elif parsed.path.startswith("/api/triage/"):
             self._triage_post(parsed.path, body)

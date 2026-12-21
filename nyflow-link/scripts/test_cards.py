@@ -1,0 +1,164 @@
+"""NFC Card Management test. Run ONLY against a throwaway instance with synthetic data.
+
+usage: python3 scripts/test_cards.py http://127.0.0.1:18787 <db-container>
+"""
+import json
+import queue
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+import uuid
+
+BASE, DB = sys.argv[1].rstrip("/"), sys.argv[2]
+WS = "WS-CARD-TEST"
+passed = 0
+
+
+def check(name, cond, info=""):
+    global passed
+    if not cond:
+        raise SystemExit(f"FAIL {name}: {info}")
+    passed += 1
+    print("PASS", name)
+
+
+def req(path, payload=None, headers=None):
+    r = urllib.request.Request(
+        BASE + path,
+        data=None if payload is None else json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", **(headers or {})},
+    )
+    try:
+        with urllib.request.urlopen(r, timeout=10) as resp:
+            ct = resp.headers.get("Content-Type", "")
+            raw = resp.read()
+            return resp.status, json.loads(raw) if "json" in ct else raw.decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def sql(q):
+    p = subprocess.run(
+        ["docker", "exec", DB, "sh", "-c", 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qAt -v ON_ERROR_STOP=1 -c "$1"', "_", q],
+        capture_output=True,
+        text=True,
+    )
+    return (p.stdout + p.stderr).strip()
+
+
+class Sse:
+    def __init__(self, ws, view=""):
+        self.q, ready = queue.Queue(), threading.Event()
+
+        def run():
+            with urllib.request.urlopen(f"{BASE}/api/events?ws={ws}{view}", timeout=40) as r:
+                ready.set()
+                name = None
+                for line in r:
+                    if line.startswith(b"event: "):
+                        name = line[7:].strip().decode()
+                    elif line.startswith(b"data: "):
+                        self.q.put((name, json.loads(line[6:])))
+
+        threading.Thread(target=run, daemon=True).start()
+        ready.wait(5)
+
+    def wait(self, name, timeout=3):
+        try:
+            while True:
+                n, d = self.q.get(timeout=timeout)
+                if n == name:
+                    return d
+        except queue.Empty:
+            return None
+
+
+# 1. HTML pages load and link to /cards
+code, html_cards = req("/cards")
+check("/cards page renders", code == 200 and "จัดการบัตร NFC" in html_cards and "โหมดแตะต่อเนื่อง" in html_cards)
+code, html_reg = req("/")
+check("/ links to /cards", code == 200 and "/cards" in html_reg)
+code, html_tri = req("/triage")
+check("/triage links to /cards", code == 200 and "/cards" in html_tri)
+
+# 2. List seeded cards & summary (no PII)
+code, lst = req("/api/cards")
+check("list seeded cards ok", code == 200 and lst["ok"] and lst["summary"]["total"] >= 4, lst)
+check("summary counts add up", lst["summary"]["available"] + lst["summary"]["in_use"] + lst["summary"]["disabled"] == lst["summary"]["total"], lst["summary"])
+check("next suggested label starts at N-0001", lst["next_suggested_label"] == "N-0001", lst)
+raw_list_str = json.dumps(lst, ensure_ascii=False)
+check("zero PII in /api/cards", "000012345" not in raw_list_str and "VN691220001" not in raw_list_str and "ทดสอบ" not in raw_list_str)
+
+# 3. SSE card tap routing when /cards is open (must not open registration session)
+sse_cards = Sse(WS, "&view=cards")
+sse_reg = Sse(WS, "")
+uid1 = "A1B2C3D4"
+sessions_before = sql("select count(*) from app.registration_binding_session")
+code, tap_res = req("/api/demo/tap", {"workstation_id": WS, "card_uid": uid1, "view": "cards"})
+check("new card tap detected", code == 200 and tap_res["ok"] and tap_res["exists"] is False and tap_res["suggested_label"] == "N-0001", tap_res)
+ev = sse_cards.wait("card_scan")
+check("cards SSE received card_scan", ev is not None and ev["uid"] == uid1 and ev["exists"] is False, ev)
+check("registration SSE did not receive card_tap", sse_reg.wait("card_tap", timeout=0.5) is None)
+check("no registration session opened", sql("select count(*) from app.registration_binding_session") == sessions_before)
+
+# 4. Register new card with auto-numbering + duplicate UID check
+code, reg1 = req("/api/cards/register", {"uid": "a1:b2-c3 d4", "prefix": "N-"})
+check("auto-numbered registration works with UID normalization", code == 200 and reg1["ok"] and reg1["card"]["uid"] == "A1B2C3D4" and reg1["card"]["label"] == "N-0001", reg1)
+check("next suggested increments to N-0002", reg1["next_suggested_label"] == "N-0002", reg1)
+
+code, dup = req("/api/cards/register", {"uid": "A1B2C3D4"})
+check("duplicate UID rejected with existing card info", code == 200 and not dup["ok"] and dup["outcome"] == "DUPLICATE_UID" and dup["card"]["label"] == "N-0001", dup)
+
+# Tap existing card -> reports exists=true
+code, tap_dup = req("/api/demo/tap", {"workstation_id": WS, "card_uid": "A1B2C3D4", "view": "cards"})
+check("existing card tap reports exists=true", code == 200 and tap_dup["ok"] and tap_dup["exists"] is True and tap_dup["card"]["label"] == "N-0001", tap_dup)
+
+# 5. Batch continuous registration (auto-numbering sequential)
+uid2 = "11223344"
+uid3 = "5566778899AABB"  # 14-hex UID (7-byte NTAG/Mifare Ultralight)
+code, reg2 = req("/api/cards/register", {"uid": uid2, "prefix": "N-"})
+code3, reg3 = req("/api/cards/register", {"uid": uid3, "prefix": "N-"})
+check("second auto-numbered card is N-0002", reg2["ok"] and reg2["card"]["label"] == "N-0002", reg2)
+check("7-byte (14-hex) UID accepted as N-0003", code3 == 200 and reg3["ok"] and reg3["card"]["label"] == "N-0003", reg3)
+
+# 6. Invalid UID & duplicate label rejected
+code, bad_uid = req("/api/cards/register", {"uid": "ZZZZ"})
+check("invalid UID rejected", code == 200 and not bad_uid["ok"] and bad_uid["outcome"] == "INVALID_UID", bad_uid)
+code, dup_lbl = req("/api/cards/register", {"uid": "99887766", "label": "n-0001"})
+check("duplicate label (case-insensitive) rejected", code == 200 and not dup_lbl["ok"] and dup_lbl["outcome"] == "DUPLICATE_LABEL", dup_lbl)
+
+# 7. Rename card
+card1_id = reg1["card"]["id"]
+code, ren = req("/api/cards/rename", {"card_id": card1_id, "label": "N-0100", "reason": "เปลี่ยนสติกเกอร์"})
+check("rename card succeeds", code == 200 and ren["ok"] and ren["card"]["label"] == "N-0100", ren)
+code, ren_dup = req("/api/cards/rename", {"card_id": card1_id, "label": "N-0002"})
+check("rename to duplicate label rejected", code == 200 and not ren_dup["ok"] and ren_dup["outcome"] == "DUPLICATE_LABEL", ren_dup)
+
+# 8. Disable / enable available card
+code, dis = req("/api/cards/toggle", {"card_id": card1_id, "active": False, "reason": "บัตรสูญหาย"})
+check("disable available card succeeds", code == 200 and dis["ok"] and dis["outcome"] == "DISABLED" and dis["card"]["status"] == "disabled", dis)
+code, en = req("/api/cards/toggle", {"card_id": card1_id, "active": True, "reason": "พบบัตรแล้ว"})
+check("re-enable card succeeds", code == 200 and en["ok"] and en["outcome"] == "ENABLED" and en["card"]["status"] == "available", en)
+
+# 9. Disabling in-use card requires confirmation (force=true)
+in_use_card = next(c for c in lst["cards"] if c["in_use"])
+code, dis_warn = req("/api/cards/toggle", {"card_id": in_use_card["id"], "active": False})
+check("disable in-use card without force asks confirmation", code == 200 and not dis_warn["ok"] and dis_warn["outcome"] == "CONFIRM_DISABLE_IN_USE", dis_warn)
+code, dis_force = req("/api/cards/toggle", {"card_id": in_use_card["id"], "active": False, "force": True, "reason": "หายระหว่างรอตรวจ"})
+check("disable in-use card with force succeeds", code == 200 and dis_force["ok"] and dis_force["outcome"] == "DISABLED", dis_force)
+
+# 10. Filter & search
+code, f_dis = req("/api/cards?filter=disabled")
+check("filter=disabled returns disabled card", code == 200 and any(c["id"] == in_use_card["id"] for c in f_dis["cards"]), f_dis)
+code, f_srch = req("/api/cards?search=N-0100")
+check("search by label finds renamed card", code == 200 and len(f_srch["cards"]) == 1 and f_srch["cards"][0]["id"] == card1_id, f_srch)
+
+# 11. Audit log is append-only
+ev_count = int(sql(f"select count(*) from app.nfc_card_event where card_id = '{card1_id}'"))
+check("audit events recorded (register, rename, disable, enable)", ev_count == 4, ev_count)
+for q in ("update app.nfc_card_event set note='x'", "delete from app.nfc_card_event", "truncate app.nfc_card_event"):
+    check("card_event append-only: " + q.split()[0], "append-only" in sql(q))
+
+print(f"\nALL {passed} CARD MANAGEMENT TESTS PASSED")

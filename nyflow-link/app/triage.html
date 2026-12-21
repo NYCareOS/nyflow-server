@@ -79,6 +79,7 @@
   <nav aria-label="เลือกหน้าจอ">
     <a id="navReg" href="/">ห้องบัตร</a>
     <a id="navTri" href="/triage" aria-current="page">คัดกรอง ER (ESI)</a>
+    <a id="navCards" href="/cards">จัดการบัตร NFC</a>
   </nav>
   <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
@@ -130,6 +131,7 @@ const LOCATIONS = {er:'ER', opd:'OPD', triage:'จุดคัดกรอง', 
 $('ws').textContent = WS;
 $('navReg').href = '/?ws=' + encodeURIComponent(WS);
 $('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
+$('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
 
 // S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | saving | done | error
 let S = {mode:'idle'}, timer = null;
