@@ -156,6 +156,55 @@ else
   echo "    ไม่ได้เปิด profile link (ข้าม migration link-db)"
 fi
 
+if printf '%s\n' "$SERVICES" | grep -qx 'notify-db'; then
+  docker compose up -d notify-db >/dev/null
+  echo "    รอ notify-db พร้อมใช้งาน ..."
+  READY=0
+  for _ in $(seq 1 30); do
+    if docker compose exec -T notify-db pg_isready -h 127.0.0.1 -U notify -d notify >/dev/null 2>&1; then
+      READY=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$READY" -ne 1 ]]; then
+    echo "ERROR: notify-db ไม่พร้อมภายใน 60 วินาที" >&2
+    exit 1
+  fi
+
+  docker compose exec -T notify-db psql -U notify -d notify -v ON_ERROR_STOP=1 -q <<'SQL'
+CREATE TABLE IF NOT EXISTS notify._schema_migrations (
+  filename text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+SQL
+
+  APPLIED_COUNT=0
+  SKIPPED_COUNT=0
+  for sql_file in nyflow-notify/db/migrations/[0-9][0-9][0-9]_*.up.sql; do
+    [[ -f "$sql_file" ]] || continue
+    fname="$(basename "$sql_file")"
+    # 001 และ 002 รันโดย entrypoint ตอนสร้างฐานครั้งแรกบน volume ว่างเท่านั้น
+    if [[ "$fname" == 001_* || "$fname" == 002_* ]]; then
+      continue
+    fi
+    ALREADY="$(docker compose exec -T notify-db psql -U notify -d notify -tAc \
+      "SELECT 1 FROM notify._schema_migrations WHERE filename = '${fname//\'/\'\'}' LIMIT 1;")"
+    if [[ "$ALREADY" == "1" ]]; then
+      SKIPPED_COUNT=$((SKIPPED_COUNT + 1))
+      continue
+    fi
+    echo "    [รันใหม่] $fname"
+    docker compose exec -T notify-db psql -U notify -d notify -v ON_ERROR_STOP=1 -q < "$sql_file"
+    docker compose exec -T notify-db psql -U notify -d notify -v ON_ERROR_STOP=1 -q -c \
+      "INSERT INTO notify._schema_migrations (filename) VALUES ('${fname//\'/\'\'}') ON CONFLICT DO NOTHING;"
+    APPLIED_COUNT=$((APPLIED_COUNT + 1))
+  done
+  echo "    SQL migration notify-db: รันใหม่ $APPLIED_COUNT ไฟล์, ข้ามที่รันแล้ว $SKIPPED_COUNT ไฟล์"
+else
+  echo "    ไม่ได้เปิด profile notify (ข้าม migration notify-db)"
+fi
+
 echo "==> [4/4] รีบิลด์และเริ่มบริการทั้งหมด (คงข้อมูลเดิมใน volume)"
 docker compose up -d --build
 

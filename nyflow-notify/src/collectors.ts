@@ -67,7 +67,7 @@ export function mapNyflowServerToSnapshots(args: {
     const status = health?.data === "starting" ? "starting" : "error";
     const monitorSnapshot: MetricSnapshotInput = {
       metric_key: "device_heartbeat_age_sec",
-      scope: "HOSPITAL",
+      scope: "INFRA",
       window_start: windowStart,
       window_end: nowIso,
       observed_at: nowIso,
@@ -163,7 +163,7 @@ export function mapNyflowServerToSnapshots(args: {
 
   const monitorSnapshot: MetricSnapshotInput = {
     metric_key: "device_heartbeat_age_sec",
-    scope: "HOSPITAL",
+    scope: "INFRA",
     window_start: windowStart,
     window_end: nowIso,
     observed_at: nowIso,

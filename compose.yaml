@@ -109,6 +109,7 @@ services:
       - alerts-data:/var/lib/postgresql/data
       - ./nyflow-notify/db/migrations/001_notify_schema.up.sql:/docker-entrypoint-initdb.d/001.sql:ro
       - ./nyflow-notify/db/migrations/002_seed_mvp_rules.up.sql:/docker-entrypoint-initdb.d/002.sql:ro
+      - ./nyflow-notify/db/migrations/003_fix_mon001_metric.up.sql:/docker-entrypoint-initdb.d/003.sql:ro
   notify:
     <<: *app
     profiles: [notify]

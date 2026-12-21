@@ -32,8 +32,8 @@ INSERT INTO notify.alert_rules (
     'Phase 0: pending verified HIWIN arrival/triage/first_md_contact timestamps; NFC research data prohibited', 1
   ),
   (
-    'MON-001', 'MONITOR', 'Device Heartbeat Offline (90s) or Data Stale', 'device_offline_sec', 'INFRA',
-    'GTE', 90, 0, 0, 60, 900,
+    'MON-001', 'MONITOR', 'Device Heartbeat Offline (90s) or Data Stale', 'device_heartbeat_age_sec', 'INFRA',
+    'GTE', 90, 0, 30, 60, 900,
     'WARNING', FALSE, TRUE, TRUE, NULL, 1
   )
 ON CONFLICT (id) DO NOTHING;
