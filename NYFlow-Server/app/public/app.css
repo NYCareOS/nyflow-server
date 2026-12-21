@@ -1,0 +1,42 @@
+:root{--navy:#102e42;--mint:#9ad8d5;--brand:#0f6e66;--brand-bg:#e5f5f2;--bg:#eff4f7;--line:#d4e0e6;--ink:#17354a;--mut:#496273}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Sarabun","Thonburi","Leelawadee UI","Noto Sans Thai",Tahoma,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+:is(button,select,[tabindex="0"]):focus-visible{outline:3px solid #07514d;outline-offset:2px}
+header{background:var(--navy);color:#fff;padding:10px 2%;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header button:focus-visible{outline-color:#fff}
+.brand{font-size:20px;font-weight:700;color:var(--mint);margin-right:8px}
+header button{font:inherit;font-weight:600;min-height:44px;padding:6px 14px;border-radius:8px;border:1.5px solid rgba(154,216,213,.65);background:transparent;color:#fff;cursor:pointer}
+header button[aria-pressed="true"]{background:#fff;color:var(--navy);border-color:#fff}
+.meta{margin-left:auto;font-size:14px;color:var(--mint)}
+main{max-width:1360px;margin:14px auto 24px;padding:0 2%}
+.msg{margin-bottom:12px;padding:12px 14px;border-radius:10px;font-weight:600;border:1px solid}
+.msg.warn{background:#fff3d8;color:#764709;border-color:#e8c78a}
+.msg.bad{background:#fff0ec;color:#922218;border-color:#f0b8b0}
+h2{font-size:20px;margin:0}h3{font-size:17px;margin:12px 0 0}
+p{margin:4px 0 10px}small,.mut{font-size:14px;color:var(--mut)}
+.card,.kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+.card{margin-bottom:14px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0 14px}
+.kpi{display:flex;flex-direction:column;gap:4px}
+.kpi b{font-size:28px;line-height:1.2}
+.kpi.teal{background:var(--brand);color:#fff}.kpi.teal small{color:#d4f0ec}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}.two>*{min-width:0}
+.head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+select{font:inherit;min-height:44px;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);max-width:100%}
+.scroll{overflow-x:auto}
+.bars{display:flex;align-items:flex-end;gap:6px;height:150px;margin:10px 0 8px}
+.hours .bars{min-width:700px;gap:3px}
+.bars div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;font-size:13px}
+.bars i{display:block;width:72%;max-width:46px;background:var(--brand);border-radius:4px 4px 0 0}
+.row{display:grid;grid-template-columns:140px 1fr;gap:10px;align-items:center;margin:9px 0}
+.stack{display:flex;height:30px;border-radius:6px;overflow:hidden;background:#e3ecef}
+.stack i{font-style:normal;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.c0{background:#0f6e66;color:#fff}.c1{background:#9ad8d5;color:#102e42}.c2{background:#f2cf8b;color:#4d2f05}.c3{background:#b42318;color:#fff}.c4{background:#c3cfd6;color:#17354a}
+.cx{flex:1;min-width:0;overflow:hidden;white-space:nowrap;background:repeating-linear-gradient(45deg,#e3ecef 0 6px,#d3dfe4 6px 12px);color:#496273}
+.leg{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:14px}
+.leg i{display:inline-block;width:13px;height:13px;border-radius:3px;margin-right:5px;vertical-align:-2px}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:right}
+:is(th,td):first-child{text-align:left}th{font-size:13.5px;color:var(--mut)}
+@media(max-width:980px){.two{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}}
+@media(max-width:680px){.row{grid-template-columns:1fr;gap:3px}.meta{margin-left:0;width:100%}.kpi b{font-size:24px}}

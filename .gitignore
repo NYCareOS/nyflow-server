@@ -1,0 +1,13 @@
+.worktrees/
+node_modules/
+__pycache__/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.zip
+*.png
+*.log
+test/log-*.txt
+scan-queue.json
+scan-report.json

@@ -1,0 +1,28 @@
+name: nyflow-notify
+
+services:
+  notify-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-nyflow_notify}
+      POSTGRES_USER: ${PGUSER:-nyflow_notify_app}
+      POSTGRES_PASSWORD: ${PGPASSWORD:?Set PGPASSWORD in .env}
+    volumes:
+      - notify-pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - notify-internal
+    # PostgreSQL port is NEVER published to the host LAN (Routine Zone internal only)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-nyflow_notify_app} -d ${PGDATABASE:-nyflow_notify}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  notify-pgdata:
+
+networks:
+  notify-internal:
+    internal: true

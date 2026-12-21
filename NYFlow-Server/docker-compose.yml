@@ -1,0 +1,17 @@
+name: nyflow-insight
+services:
+  nyflow:
+    build: .
+    image: nyflow-insight:1.1-scan
+    restart: unless-stopped
+    init: true
+    env_file: .env
+    ports: ["${WEB_PORT:-8081}:8080"]
+    volumes: ["nyflow-data:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+volumes:
+  nyflow-data:

@@ -1,0 +1,3 @@
+# Copy to popup.ini next to NYFlowPopup.exe (install-popup.cmd does this for you)
+SERVER=http://CENTRAL-IP:8080
+ROOM=pharmacy

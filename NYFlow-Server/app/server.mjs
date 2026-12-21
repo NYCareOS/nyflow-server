@@ -1,0 +1,146 @@
+import http from "node:http";
+import fs from "node:fs";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { withReadOnly } from "./db.mjs";
+import { buildReport, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
+import { ROOMS, goodKey, createStore, createScanServer, scanView } from "./scan.mjs";
+import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
+
+const env = process.env, FILE = "/data/latest.json", PUB = new URL("./public/", import.meta.url);
+const log = (event, extra = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), event, ...extra }));
+const num = (k, d, min) => { const v = Number(env[k] || d); if (!(v >= min)) stop(`${k} ต้องเป็นตัวเลขตั้งแต่ ${min}`); return v; };
+function stop(msg) { console.error("ตั้งค่าไม่ถูกต้อง: " + msg); process.exit(1); }
+
+for (const k of ["DB_HOST", "DB_USER", "DB_PASSWORD", "DB_NAME"]) if (!env[k]) stop(`ยังไม่ได้ใส่ ${k} ในไฟล์ .env`);
+const checkMode = process.argv[2]?.startsWith("--check");
+if (!checkMode && (env.VIEW_PASSWORD || "").length < 12) stop("VIEW_PASSWORD ต้องยาวอย่างน้อย 12 ตัว");
+const db = { host: env.DB_HOST, port: num("DB_PORT", 3306, 1), user: env.DB_USER, password: env.DB_PASSWORD, database: env.DB_NAME };
+// MySQL 8: ใช้กุญแจสาธารณะที่ IT ใส่เอง ไม่รับกุญแจจากเครือข่ายโดยไม่ตรวจ
+const key = (env.DB_PUBLIC_KEY || "").replace(/-----[^-]+-----|\s/g, "");
+if (key) db.serverPublicKey = `-----BEGIN PUBLIC KEY-----\n${key.match(/.{1,64}/g).join("\n")}\n-----END PUBLIC KEY-----\n`;
+const every = num("FETCH_MINUTES", 5, 5), staleDay = num("STALE_DAY_MINUTES", 30, 10), staleNight = num("STALE_NIGHT_MINUTES", 120, 10);
+// รหัสหอ:ชื่อ:เตียง เว้นเตียงว่างได้ถ้ายังไม่ยืนยัน
+const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:").split(",").map(s => {
+  const [code, label, beds] = s.split(":").map(x => x.trim());
+  if (!code || !label || (beds && !/^[1-9]\d{0,3}$/.test(beds))) stop("WARDS ต้องเป็น รหัส:ชื่อ:จำนวนเตียง");
+  return { code, label, beds: beds ? Number(beds) : null };
+});
+const words = wordsFor(wards);
+
+// ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง ใช้บัญชีฐานแยกจากบัญชียอดรวมเสมอ
+const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
+const scanRooms = Object.fromEntries(ROOMS.map((r, i) => { const p = ["RX", "ER"][i]; return [r, { key: env[p + "_SCANNER_KEY"], ips: ips(p + "_ALLOWED_IP"), screens: ips(p + "_SCREEN_IP"), p }]; }).filter(([, x]) => {
+  if (!x.ips.length && (x.key || x.screens.length)) stop(`ใส่ ${x.p}_ALLOWED_IP (IP ของกล่อง) ด้วย`);
+  return x.ips.length;
+}));
+const scanOn = Object.keys(scanRooms).length > 0;
+const pendingHours = num("SCAN_PENDING_HOURS", 24, 1);
+if (scanOn) {
+  for (const k of ["SCAN_DB_USER", "SCAN_DB_PASSWORD"]) if (!env[k]) stop(`เปิดรับสแกนแล้ว แต่ยังไม่ได้ใส่ ${k}`);
+  if (env.SCAN_DB_USER === env.DB_USER) stop("SCAN_DB_USER ต้องเป็นคนละบัญชีกับ DB_USER");
+  if (pendingHours > 72) stop("SCAN_PENDING_HOURS ต้องไม่เกิน 72");
+  const all = Object.values(scanRooms), box = all.flatMap(x => x.ips), keys = all.map(x => x.key).filter(Boolean);
+  if (new Set(box).size < box.length || new Set(keys).size < keys.length) stop("แต่ละห้องต้องใช้ IP กล่องและรหัสกล่องคนละค่า");
+}
+const scanDb = { ...db, user: env.SCAN_DB_USER, password: env.SCAN_DB_PASSWORD };
+
+const thai = (ms = Date.now()) => new Date(ms + 7 * 36e5).toISOString().slice(0, 16).replace("T", " ");
+const minsSince = t => Math.floor((Date.now() - Date.parse(t.replace(" ", "T") + ":00+07:00")) / 6e4);
+const problem = e => e.code === "WRITABLE" ? "writable" : e.code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED" ? "key" : /ACCESS_DENIED|DBACCESS/.test(e.code) ? "login"
+  : /^E(TIMEDOUT|CONN|HOST|NET|NOTFOUND|AI_)|PROTOCOL_/.test(e.code || "") ? "network" : "other";
+const skipped = (part, e) => log("part_skipped", { part, code: e.code || "UNKNOWN" }); // ไม่บันทึก message เพราะอาจมีค่าจากฐานปน
+
+if (process.argv[2] === "--check-scan") { // ตรวจบัญชีจับคู่สแกนโดยไม่อ่านข้อมูลใคร (ช่วงเวลาว่าง)
+  if (!scanOn) stop("ยังไม่ได้ตั้งค่าตัวรับสแกน");
+  try {
+    await withReadOnly(scanDb, async q => {
+      const none = ["0", "1900-01-01 00:00:00", "1900-01-01 00:00:00"];
+      await q(SCAN_SQL.latest, none.slice(1)); await q(SCAN_SQL.er, none); await q(SCAN_SQL.pharmacy, none);
+      const idx = (await q("SHOW INDEX FROM ovst")).some(x => x.Column_name === "hn" && Number(x.Seq_in_index) === 1);
+      console.log(`บัญชีจับคู่สแกน: ผ่าน\nดัชนี HN ใน ovst: ${idx ? "มี" : "ไม่มี (จะช้า แจ้งทีม OPD ก่อนเปิดใช้)"}\n` + Object.entries(scanRooms).map(([r, x]) => `${r}: รหัสกล่อง ${goodKey(x.key) ? "พร้อม" : "ยังใช้ไม่ได้"}`).join("\n"));
+    });
+    process.exit(0);
+  } catch (e) { console.error(`ไม่ผ่าน: ${problem(e)} (${e.code || "UNKNOWN"})`); process.exit(1); }
+}
+
+if (checkMode) {
+  const [from, until] = process.argv.slice(3);
+  const ok = d => /^\d{4}-\d\d-\d\d$/.test(d || "") && !Number.isNaN(Date.parse(d)) && addDays(d, 0) === d;
+  if (!ok(from) || !ok(until) || until < from || addDays(from, 31) <= until) stop("ใช้ --check วันแรก วันสุดท้าย เช่น --check 2026-12-07 2026-12-13 (ไม่เกิน 31 วัน)");
+  try {
+    await withReadOnly(db, async (q, info) => {
+      const r = await buildReport(q, from, addDays(until, 1), wards, skipped);
+      assertAggregate(r, words);
+      const n = id => r.clin.find(c => c.id === id).n, s = v => v ?? "ดึงไม่ได้";
+      console.log(["บัญชีอ่านอย่างเดียว: ผ่าน", `ฐานตั้งเป็น read_only: ${info.readOnlyServer ? "ใช่" : "ไม่ใช่ (โปรดยืนยันว่าเป็นฐานสำรอง)"}`, `ช่วง: ${from} ถึง ${until}`,
+        `รับบริการทั้งหมด: ${n("all")}`, `OPD: ${n("10100")}`, `ER: ${n("20100")}`, `มาตรงวันนัด: ${s(r.total.appt)}`, `คิว OPD: ${s(r.total.wait)}`,
+        `ยอดกระทบกัน: ${r.balanced ? "ตรง" : "ไม่ตรง"}`, `ส่วนที่ดึงไม่ได้: ${r.missing.join(", ") || "ไม่มี"}`, JSON.stringify(r)].join("\n"));
+    });
+    process.exit(0);
+  } catch (e) {
+    console.error(`ไม่ผ่าน: ${problem(e)} (${e.code || "UNKNOWN"})${e.privileges ? " สิทธิ์ที่เกิน: " + e.privileges.join(", ") : ""}`);
+    process.exit(1);
+  }
+}
+
+let state = { fetchedAt: null, latest: null, today: null, week: null, weekAt: null }, error = null;
+try { state = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
+
+async function fetchAll() {
+  try {
+    await withReadOnly(db, async q => {
+      const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
+      const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]);
+      const today = await buildReport(q, day, addDays(day, 1), wards, skipped);
+      let { week, weekAt } = state;
+      if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) { week = await buildReport(q, addDays(day, -7), day, wards, skipped); weekAt = now; }
+      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, today, week, weekAt };
+      assertAggregate(next, words);
+      fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
+      fs.renameSync(FILE + ".tmp", FILE);
+      state = next;
+    });
+    if (error) log("recovered");
+    error = null;
+    log("fetched", { missing: [...new Set([...state.today.missing, ...state.week.missing])] });
+  } catch (e) {
+    error = problem(e);
+    log("fetch_failed", { problem: error, code: e.code || "UNKNOWN", ...(e.privileges && { privileges: e.privileges }) });
+  }
+  setTimeout(fetchAll, every * 6e4);
+}
+
+function status() {
+  const now = thai(), h = Number(now.slice(11, 13)), age = state.latest && minsSince(state.latest);
+  return { now, error, fetchedAt: state.fetchedAt, latest: state.latest, latestAge: age,
+    stopped: Boolean(state.fetchedAt) && minsSince(state.fetchedAt) > every * 2 + 5,
+    stale: Boolean(state.fetchedAt) && (age === null || age > (h >= 8 && h < 16 ? staleDay : staleNight)) };
+}
+
+let scan = null, scanFailed = false;
+if (scanOn) try { // ตัวรับสแกนมีปัญหาต้องไม่พาหน้าเว็บยอดรวมล้ม
+  const store = createStore({ dir: "/data", pendingHours });
+  const matching = startMatching({ store, log, withDb: work => withReadOnly(scanDb, work) });
+  createScanServer({ rooms: scanRooms, store, log, degraded: matching.failing })
+    .on("error", e => { scanFailed = true; log("scan_listen_failed", { code: e.code || "UNKNOWN" }); }).listen(8090, () => log("scan_started", { rooms: Object.keys(scanRooms) }));
+  scan = { store, matching };
+} catch (e) { scanFailed = true; log("scan_start_failed", { code: e.code || "UNKNOWN" }); }
+const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.failing() ? "degraded" : "ok";
+
+const digest = s => createHash("sha256").update(s).digest();
+const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
+const files = { "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"] };
+const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
+
+http.createServer((req, res) => {
+  const send = (code, type, body, extra) => { res.writeHead(code, { ...head, "Content-Type": type + "; charset=utf-8", ...extra }); res.end(body); };
+  const path = req.url.split("?")[0];
+  if (req.method !== "GET") return send(405, "text/plain", "GET only");
+  if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: s.error || (!s.fetchedAt ? "starting" : s.stopped ? "stopped" : s.stale ? "stale" : "ok"), fetchedAt: s.fetchedAt, scan: scanHealth() })); }
+  if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), Object.keys(scanRooms), scan && scan.store.report(), thai().slice(0, 10)) }));
+  if (files[path]) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
+  send(404, "text/plain", "ไม่พบหน้า");
+}).listen(8080, () => { log("started"); fetchAll(); });
+for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => process.exit(0));

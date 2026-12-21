@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NYFlow · โรงพยาบาลน้ำยืน</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <span class="brand">NYFlow</span>
+  <button type="button" id="tToday" aria-pressed="true">วันนี้</button>
+  <button type="button" id="tWeek" aria-pressed="false">7 วันที่ผ่านมา</button>
+  <span class="meta" id="meta"></span>
+</header>
+<main>
+  <div id="alert" role="status" aria-live="polite"></div>
+  <div id="view"><p>กำลังโหลด</p></div>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

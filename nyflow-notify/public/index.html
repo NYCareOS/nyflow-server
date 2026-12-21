@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NYFlow Notify Console — โรงพยาบาลน้ำยืน</title>
+  <link rel="stylesheet" href="/console.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>NYFlow Notify Console</h1>
+      <span id="adapterBadge" class="badge badge-info">กำลังตรวจโหมด...</span>
+    </div>
+    <div class="auth-bar">
+      <input id="tokenInput" type="password" placeholder="ใส่ Notify API Token" autocomplete="off" />
+      <button id="connectBtn" class="btn btn-primary" type="button">เชื่อมต่อ</button>
+      <button id="refreshBtn" class="btn" type="button">รีเฟรช</button>
+    </div>
+  </header>
+
+  <div id="alertStripMount" class="strip-wrap"></div>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview" type="button">ภาพรวม</button>
+    <button class="tab" data-tab="incidents" type="button">เหตุการณ์</button>
+    <button class="tab" data-tab="rules" type="button">กฎแจ้งเตือน</button>
+    <button class="tab" data-tab="routes" type="button">เส้นทางส่ง</button>
+    <button class="tab" data-tab="deliveries" type="button">ประวัติการส่ง</button>
+    <button class="tab" data-tab="health" type="button">สุขภาพระบบ</button>
+  </nav>
+
+  <main class="container">
+    <div id="statusBanner" class="banner hidden"></div>
+
+    <section id="panel-overview" class="panel">
+      <div class="kpi-grid">
+        <div class="card"><div class="kpi-label">เหตุการณ์ค้างดำเนินการ</div><div id="kpiActive" class="kpi-value">-</div></div>
+        <div class="card"><div class="kpi-label">กฎที่เปิดใช้งาน</div><div id="kpiEnabled" class="kpi-value">-</div></div>
+        <div class="card"><div class="kpi-label">กฎที่ข้อมูลยังไม่พร้อม</div><div id="kpiUnavailable" class="kpi-value">-</div></div>
+        <div class="card"><div class="kpi-label">งานรอส่ง (Outbox)</div><div id="kpiOutbox" class="kpi-value">-</div></div>
+      </div>
+      <div class="card note-box">
+        <strong>หลักความปลอดภัย:</strong> ระบบนี้สนับสนุนงานบริหารจากยอดรวมเท่านั้น ไม่ใช่ระบบ clinical alarm และไม่ส่ง HN/VN/ชื่อผู้ป่วย/UID ออกภายนอก การรับทราบ (ACK) ใช้ยืนยันว่าเห็นเหตุการณ์แล้ว ไม่ถือว่าปิดปัญหา
+      </div>
+    </section>
+
+    <section id="panel-incidents" class="panel hidden">
+      <div class="panel-head">
+        <h2>รายการเหตุการณ์ (Incidents)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rule</th>
+              <th>หน่วยงาน</th>
+              <th>ระดับ</th>
+              <th>สถานะ</th>
+              <th>เวลาเปิด</th>
+              <th>รับทราบ (ACK)</th>
+              <th>จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="incidentsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="panel-rules" class="panel hidden">
+      <div class="panel-head">
+        <h2>กฎแจ้งเตือน (MVP Rules)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>รหัส</th>
+              <th>โมดูล</th>
+              <th>ชื่อกฎ</th>
+              <th>เกณฑ์</th>
+              <th>ความพร้อมข้อมูล</th>
+              <th>โหมด</th>
+              <th>จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="rulesBody"></tbody>
+        </table>
+      </div>
+      <pre id="dryRunOutput" class="code-box hidden"></pre>
+    </section>
+
+    <section id="panel-routes" class="panel hidden">
+      <div class="panel-head">
+        <h2>เส้นทางและกลุ่มผู้รับ (Approved Routes)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Route ID</th>
+              <th>หน่วยงาน</th>
+              <th>ปลายทาง</th>
+              <th>ประเภท</th>
+              <th>สถานะ</th>
+              <th>ทดสอบ Sandbox</th>
+            </tr>
+          </thead>
+          <tbody id="routesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="panel-deliveries" class="panel hidden">
+      <div class="panel-head">
+        <h2>คิวและประวัติการส่ง (Redacted Outbox)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Outbox ID</th>
+              <th>Route</th>
+              <th>สถานะ</th>
+              <th>ครั้งที่ลอง</th>
+              <th>ข้อความ (ย่อ)</th>
+              <th>จัดการ</th>
+            </tr>
+          </thead>
+          <tbody id="deliveriesBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="panel-health" class="panel hidden">
+      <div class="panel-head">
+        <h2>สุขภาพระบบและตัวดึงข้อมูล</h2>
+      </div>
+      <pre id="healthOutput" class="code-box">กำลังโหลด...</pre>
+    </section>
+  </main>
+
+  <script src="/alert-strip.js"></script>
+  <script src="/console.js"></script>
+</body>
+</html>

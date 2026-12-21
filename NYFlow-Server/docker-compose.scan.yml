@@ -1,0 +1,4 @@
+# เปิดพอร์ตรับสแกน ใช้ร่วมกับ docker-compose.yml (ตั้ง COMPOSE_FILE ใน .env)
+services:
+  nyflow:
+    ports: ["${SCAN_PORT:-8080}:8090"]
