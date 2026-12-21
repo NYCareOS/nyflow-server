@@ -200,4 +200,40 @@ code, bind_again = req("/api/triage/bind", {
 })
 check("inline ER bind rejects already-bound card", code == 200 and not bind_again["ok"] and bind_again["outcome"] == "ALREADY_BOUND", bind_again)
 
+# 13. ER Departure & Automatic Card Return (/api/triage/depart)
+check("/triage contains depart UI", "departBox" in html_tri and "/api/triage/depart" in html_tri)
+depart_key = uuid.uuid4().hex
+code, dep = req("/api/triage/depart", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "disposition": "discharge",
+    "expected_encounter_id": tri_res["encounter_id"],
+    "idempotency_key": depart_key,
+})
+check("ER depart succeeds with LOS and disposition", code == 200 and dep["ok"] and dep["outcome"] == "DEPARTED" and dep["disposition"] == "discharge" and dep["er_los_minutes"] >= 0, dep)
+code, dep_replay = req("/api/triage/depart", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "disposition": "discharge",
+    "expected_encounter_id": tri_res["encounter_id"],
+    "idempotency_key": depart_key,
+})
+check("ER depart is idempotent on replay", code == 200 and dep_replay["ok"] and dep_replay.get("replayed") is True, dep_replay)
+enc_closed = sql(f"select status, disposition, departed_at is not null from app.encounter where id = '{tri_res['encounter_id']}'")
+check("encounter closed with departed_at and disposition", enc_closed == "closed|discharge|t", enc_closed)
+# Card is immediately available again!
+code, card_after = req(f"/api/cards?search={reg_er['card']['label']}")
+check("card automatically returned to available", code == 200 and card_after["cards"][0]["status"] == "available" and card_after["cards"][0]["in_use"] is False, card_after)
+# Card can be immediately reused for next patient's ESI triage!
+code, reuse_res = req("/api/triage/record", {
+    "workstation_id": WS,
+    "card_uid": uid_er,
+    "esi": 3,
+    "expected_encounter_id": None,
+    "expected_acuity": None,
+    "confirmed": False,
+    "idempotency_key": uuid.uuid4().hex,
+})
+check("returned card can immediately start a new ER triage", code == 200 and reuse_res["ok"] and reuse_res["encounter_id"] != tri_res["encounter_id"], reuse_res)
+
 print(f"\nALL {passed} CARD MANAGEMENT TESTS PASSED")

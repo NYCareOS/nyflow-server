@@ -67,6 +67,14 @@
   .tag.ok { background:#dcfce7; color:#166534; }
   .tag.warn { background:#fef9c3; color:#854d0e; }
   .tag.err { background:#fee2e2; color:#991b1b; }
+  #departBox { margin-top:12px; padding-top:12px; border-top:1px solid #cbd5e1; }
+  .depart-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-top:8px; }
+  .depart-btn { border:1.5px solid #94a3b8; background:#fff; color:var(--ink); border-radius:9px; padding:10px 8px; min-height:48px; font-weight:700; font-size:15px; }
+  .depart-btn.dc { border-color:#15803d; background:#f0fdf4; color:#166534; }
+  .depart-btn.admit { border-color:#1d4ed8; background:#eff6ff; color:#1e40af; }
+  .depart-btn.refer { border-color:#b45309; background:#fffbeb; color:#92400e; }
+  .depart-btn:hover { filter:brightness(.97); }
+  @media (max-width:600px) { .depart-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
   #demo { margin-top:14px; border-style:dashed; }
   #demo .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
 
@@ -122,6 +130,15 @@
         </div>
         <div id="bindMsg" style="margin-top:8px;font-size:14px;font-weight:600"></div>
       </div>
+      <div id="departBox" hidden>
+        <div id="departTitle" style="font-size:14px;font-weight:700">จำหน่ายออกจาก ER และคืนบัตรว่าง</div>
+        <div class="depart-grid">
+          <button type="button" class="depart-btn dc" data-disp="discharge">กลับบ้าน (D/C)</button>
+          <button type="button" class="depart-btn admit" data-disp="admit">Admit</button>
+          <button type="button" class="depart-btn refer" data-disp="refer">Refer ส่งต่อ</button>
+          <button type="button" class="depart-btn" data-disp="opd">OPD / อื่นๆ</button>
+        </div>
+      </div>
       <div id="actions"></div>
     </section>
     <section id="esi" aria-label="เลือกระดับ ESI"></section>
@@ -155,6 +172,7 @@ const levelName = n => `ESI ${n} ${LEVELS[n-1][1]}`;
 const acuityName = a => { const m = /^ESI-([1-5])$/.exec(a || ''); return m ? levelName(+m[1]) : a; };
 const QUALITY = {estimated:'เวลาประมาณการ', backfilled:'เชื่อมย้อนหลัง'};
 const LOCATIONS = {er:'ER', opd:'OPD', triage:'จุดคัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
+const DISP_LABEL = {discharge:'กลับบ้าน (D/C)', admit:'Admit', refer:'Refer ส่งต่อ', opd:'OPD / อื่นๆ', lwbs:'กลับก่อนตรวจ', dead:'เสียชีวิต', other:'อื่นๆ'};
 
 $('ws').textContent = WS;
 $('navReg').href = '/?ws=' + encodeURIComponent(WS);
@@ -210,9 +228,9 @@ function render() {
     const e = S.card.encounter;
     const canInlineBind = !!(e && e.current_acuity && e.registration_status !== 'bound');
     title = canInlineBind
-      ? `${S.card.card_label}: สแกน HN ผูก Visit หรือเลือก ESI ใหม่`
+      ? `${S.card.card_label}: สแกน HN ผูก Visit (หรือจำหน่ายออก / ปรับ ESI)`
       : e?.current_acuity
-        ? `${S.card.card_label}: ผูก VN แล้ว · เลือก ESI ใหม่หากอาการเปลี่ยน`
+        ? `${S.card.card_label}: พร้อมจำหน่ายออกจาก ER & คืนบัตร (หรือปรับ ESI)`
         : `${S.card.card_label}: เลือก ESI`;
     detail = (S.note ? S.note + '\n' : '') + cardDetail(S.card);
     if (!S.showTime) a.push(timeBtn);
@@ -251,6 +269,13 @@ function render() {
   const wasBindHidden = $('bindBox').hidden;
   $('bindBox').hidden = !showBind;
   if (showBind && wasBindHidden) setTimeout(() => $('bindHn').focus(), 0);
+  const showDepart = m === 'card' && !!(S.card.encounter && S.card.encounter.current_acuity);
+  $('departBox').hidden = !showDepart;
+  if (showDepart) {
+    $('departTitle').textContent = S.card.encounter.registration_status === 'bound'
+      ? 'จำหน่ายออกจาก ER และคืนบัตรว่าง (กดเลือกแล้วบัตรพร้อมใช้ต่อทันที)'
+      : 'หรือจำหน่ายออกจาก ER & คืนบัตรเลย (กรณียังไม่ผูก VN เช่น ส่งต่อด่วน)';
+  }
   $('actions').replaceChildren(...a.map(([text, fn, cls]) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'btn ' + (cls || ''); b.textContent = text; b.onclick = fn;
@@ -371,7 +396,9 @@ document.addEventListener('visibilitychange', () => {
 function listItem(x, link) {
   const tags = [x.previous_acuity ? `เดิม ${x.previous_acuity.replace('-', ' ')}` : '', x.times > 1 ? `คัดกรอง ${x.times} ครั้ง` : '', QUALITY[x.time_quality] || '', x.reason || '']
     .filter(Boolean).map(esc).join(' · ');
-  const reg = x.card_label ? {temporary:'รอห้องบัตร', pending_vn:'รอ VN', bound:'ผูก VN แล้ว'}[x.registration_status] : 'ยังไม่มีบัตร';
+  const reg = x.status === 'closed' && x.disposition
+    ? `ออก ER (${DISP_LABEL[x.disposition] || x.disposition})`
+    : x.card_label ? {temporary:'รอห้องบัตร', pending_vn:'รอ VN', bound:'ผูก VN แล้ว'}[x.registration_status] : 'ยังไม่มีบัตร';
   return `<div class="item"><span class="chip e${x.esi}" aria-label="ESI ${x.esi}">${x.esi}</span><div><b>${esc(x.card_label || x.temp_code)}</b> · ${dhm(x.triaged_at)}` +
     `<br><span class="muted">${esc([x.bed_label, reg].filter(Boolean).join(' · '))}${tags ? '<br>' + tags : ''}</span></div>` +
     (link ? `<button type="button" class="btn small" data-link="${esc(x.encounter_id)}">เชื่อมบัตร</button>` : '') + '</div>';
@@ -488,6 +515,36 @@ async function doInlineBind(pending) {
 }
 $('btnBindConfirm').onclick = () => doInlineBind(false);
 $('btnBindPending').onclick = () => doInlineBind(true);
+
+$('departBox').onclick = async e => {
+  const btn = e.target.closest('button[data-disp]');
+  if (!btn || S.mode !== 'card' || !S.card || !S.card.encounter) return;
+  const disp = btn.dataset.disp;
+  const enc = S.card.encounter;
+  if (enc.registration_status !== 'bound') {
+    if (!confirm(`เคสนี้ยังไม่ผูก VN ยืนยันจำหน่ายออกจาก ER (${DISP_LABEL[disp] || disp}) และคืนบัตร ${S.card.card_label} เลยหรือไม่?`)) return;
+  }
+  const cardLabel = S.card.card_label;
+  const cardUid = S.card.card_uid;
+  show({mode:'saving'});
+  const r = await post('/api/triage/depart', {
+    workstation_id: WS,
+    card_uid: cardUid,
+    disposition: disp,
+    expected_encounter_id: enc.id,
+    idempotency_key: 'er-depart-' + newKey()
+  });
+  if (r.ok) {
+    show({
+      mode:'done',
+      title:`ออกจาก ER แล้ว: ${cardLabel} (${DISP_LABEL[r.disposition] || r.disposition})`,
+      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที · คืนบัตร ${cardLabel} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`
+    }, 12);
+    loadLists();
+  } else {
+    show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'เกิดข้อผิดพลาด'});
+  }
+};
 
 show({mode:'idle'});
 health(); setInterval(health, 15000);

@@ -763,6 +763,30 @@ class Handler(BaseHTTPRequestHandler):
                 broadcast_cards_update()
             self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
 
+        elif parsed.path == "/api/triage/depart":
+            ws = (body.get("workstation_id") or "").strip()
+            uid = (body.get("card_uid") or "").strip()
+            disp = (body.get("disposition") or "").strip()
+            key = (body.get("idempotency_key") or "").strip() or str(uuid.uuid4())
+            note = body.get("note")
+            try:
+                if not ws or not uid or not disp:
+                    raise ValueError("workstation_id, card_uid, and disposition are required")
+                expected = str(uuid.UUID(body.get("expected_encounter_id") or ""))
+                if len(str(note or "")) > 200:
+                    raise ValueError("note too long")
+            except (ValueError, TypeError, AttributeError) as e:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลไม่ถูกต้อง", "error": str(e)})
+                return
+            res = triage_rpc(
+                "select app.triage_depart_by_card(%s, %s, %s, %s::uuid, %s, %s)",
+                (ws, uid, disp, expected, note, key),
+            )
+            if res.get("ok"):
+                broadcast_triage_update()
+                broadcast_cards_update()
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
+
         elif parsed.path == "/api/triage/bind":
             ws = (body.get("workstation_id") or "WS-REG-01").strip()
             uid = (body.get("card_uid") or "").strip()
