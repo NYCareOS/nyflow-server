@@ -13,5 +13,12 @@ scan-queue.json
 scan-report.json
 backups/
 
+# ใบรับรองและกุญแจ ห้ามเข้า Git
+https/certs/*
+!https/certs/.gitkeep
+*.crt
+*.pem
+*.key
+
 # ไฟล์ image สำหรับเครื่องไม่มีอินเทอร์เน็ต (offline-images.sh)
 nyflow-images-*

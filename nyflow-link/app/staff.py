@@ -70,8 +70,8 @@ def token_from_cookie(header: str | None) -> str:
     return ""
 
 
-def cookie_header(token: str) -> str:
-    return f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_HOURS * 3600 if token else 0}"
+def cookie_header(token: str, secure: bool = False) -> str:
+    return f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_HOURS * 3600 if token else 0}{'; Secure' if secure else ''}"
 
 
 def fail(outcome: str, message: str) -> dict:
@@ -86,8 +86,10 @@ class StaffAuth:
         self.idle_raw = (env.get("LINK_STAFF_IDLE_MIN") or "10").strip()
         self.idle_min = int(self.idle_raw) if self.idle_raw.isdigit() else 0
 
-    def problems(self) -> list[str]:
+    def problems(self, real_hiwin: bool = False) -> list[str]:
         out = []
+        if real_hiwin and not self.enabled:
+            out.append("เปิดล็อกอินรายคน LINK_STAFF_LOGIN=true ก่อนต่อฐาน HiWin จริง (เพิ่มหัวหน้าเวรคนแรกตาม README)")
         if not self.enabled and self.flag not in ("", "false", "off", "0", "no"):
             out.append("LINK_STAFF_LOGIN ต้องเป็น true หรือ false")
         if not 2 <= self.idle_min <= 60:

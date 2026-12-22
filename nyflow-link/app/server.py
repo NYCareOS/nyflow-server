@@ -249,6 +249,13 @@ def parse_triaged_at(raw):
     return value
 
 
+def demo_patients_present() -> bool:
+    """True when the synthetic patients of demo mode are in this database. HiWin rows carry no names, so names identify them."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        return conn.execute("""select exists (select 1 from app.his_patient where (hn, last_name) in
+                               (('000012345', 'หนึ่ง'), ('000054321', 'สองวิสิท'), ('000099999', 'สาม')))""").fetchone()[0]
+
+
 def get_bridge_status(ws: str) -> dict:
     with bridge_lock:
         info = bridges.get(ws)
@@ -698,7 +705,10 @@ class Handler(BaseHTTPRequestHandler):
         """Allowlist + point login. Returns False after it has already answered."""
         request_staff_id.set(None)
         self.point = None
-        ip = self.client_address[0]
+        self.client_ip, self.secure = ip, secure = AUTH.client(self.client_address[0], self.headers)
+        if path != "/api/health" and AUTH.require_https and not secure:
+            self._json(403, {"ok": False, "error": "https_required", "message": "เปิด NYFlow Link ด้วยที่อยู่ https:// เท่านั้น"})
+            return False
         if path != "/api/health" and not AUTH.ip_allowed(ip):
             self._json(403, {"ok": False, "error": "workstation_not_allowed", "message": "เครื่องนี้ไม่ได้รับอนุญาตให้ใช้ NYFlow Link"})
             return False
@@ -729,7 +739,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/logout":
             if STAFF.enabled:
                 try:
-                    STAFF.logout(self._staff_token(), ip=self.client_address[0])
+                    STAFF.logout(self._staff_token(), ip=self.client_ip)
                 except psycopg.Error as e:
                     print(f"[staff] database error: {db_error_code(e)}", flush=True)
             self._send(303, "text/plain; charset=utf-8", b"", {"Location": "/login", "Set-Cookie": AUTH.clear_cookie_header()})
@@ -745,7 +755,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         n = min(int(self.headers.get("Content-Length", "0") or 0), 4096)
         code, nxt = linkauth.parse_login_form(self.rfile.read(n))
-        result = AUTH.try_login(self.client_address[0], code)
+        result = AUTH.try_login(self.client_ip, code)
         if result == "locked":
             self._send(429, "text/html; charset=utf-8", linkauth.login_page(nxt, "ใส่รหัสผิดหลายครั้ง กรุณารอ 5 นาที"))
         elif result == "bad":
@@ -753,7 +763,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             need = linkauth.required_point(urlparse(nxt).path) if nxt else None
             dest = nxt if need in ("any", result) else linkauth.HOME[result]
-            self._send(303, "text/plain; charset=utf-8", b"", {"Location": dest, "Set-Cookie": AUTH.cookie_header(result)})
+            self._send(303, "text/plain; charset=utf-8", b"", {"Location": dest, "Set-Cookie": AUTH.cookie_header(result, self.secure)})
         return True
 
     def _staff_token(self) -> str:
@@ -761,7 +771,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _staff_gate(self, path: str, body: dict) -> bool:
         """Who is saving. Returns False after it has already answered. The body can only disagree, never choose."""
-        ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_address[0]
+        ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_ip
         who = STAFF.current(self._staff_token(), touch=True)
         if not who:
             STAFF.denied("write_denied", None, ws, ip, path)
@@ -781,13 +791,13 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _staff_routes(self, path: str, body: dict) -> None:
-        ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_address[0]
+        ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_ip
         if not STAFF.enabled:
             self._json(404, staff.fail("STAFF_LOGIN_OFF", "ยังไม่ได้เปิดล็อกอินรายคน"))
         elif path == "/api/staff/login":
             res, token = STAFF.login(body.get("code"), body.get("pin"), body.get("new_pin"), ws, ip, self._staff_token())
             raw = json.dumps(res, ensure_ascii=False).encode("utf-8")
-            self._send(200, "application/json; charset=utf-8", raw, {"Set-Cookie": staff.cookie_header(token)} if token else None)
+            self._send(200, "application/json; charset=utf-8", raw, {"Set-Cookie": staff.cookie_header(token, self.secure)} if token else None)
         elif path == "/api/staff/logout":
             STAFF.logout(self._staff_token(), ws, ip)
             self._send(200, "application/json; charset=utf-8", b'{"ok": true}', {"Set-Cookie": staff.cookie_header("")})
@@ -1026,6 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/health":
             try:
                 db_ok = db_rpc("select 1", ()) == 1
+                staff_ready = STAFF.enabled and STAFF.supervisors() > 0
             except Exception as e:
                 self._json(503, {"ok": False, "db": False, "error": str(e)})
                 return
@@ -1036,6 +1047,9 @@ class Handler(BaseHTTPRequestHandler):
                 "hiwin_mode": "ovst_readonly" if hiwin.is_enabled() else "local_demo",
                 "workstation_id": ws,
                 "bridge": get_bridge_status(ws),
+                "https_required": AUTH.require_https,
+                "staff_login": STAFF.enabled,
+                "staff_ready": staff_ready,
             })
         elif parsed.path == "/api/recent-events":
             try:
@@ -1427,10 +1441,24 @@ if __name__ == "__main__":
         print("ERROR: DATABASE_URL is required", file=sys.stderr, flush=True)
         sys.exit(1)
     hiwin_mode = "ovst_readonly" if hiwin.is_enabled() else "local_demo"
-    problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE) + STAFF.problems()
+    problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE,
+                             sample=not hiwin.is_real()) + STAFF.problems(hiwin.is_real())
     if problems:
         print("NYFlow Link ไม่เริ่มทำงาน ต้องแก้ค่าใน .env ก่อน:\n- " + "\n- ".join(problems), file=sys.stderr, flush=True)
         sys.exit(2)
+    if "--check-config" in sys.argv[1:]:
+        print("ค่าใน .env ของ Link ใช้ได้", flush=True)
+        sys.exit(0)
+    if hiwin.is_real():
+        try:
+            demo_data = demo_patients_present()
+        except psycopg.Error as e:
+            print(f"ERROR: ตรวจฐาน Link ก่อนเริ่มไม่ได้ ({db_error_code(e)})", file=sys.stderr, flush=True)
+            sys.exit(1)
+        if demo_data:
+            print("NYFlow Link ไม่เริ่มทำงาน: ฐานนี้มีผู้ป่วยสมมติจากโหมดสาธิต ห้ามใช้ร่วมกับ HiWin จริง\n"
+                  "- ติดตั้งชุดใหม่ด้วย python3 setup.py --production (COMPOSE_PROJECT_NAME คนละชื่อ จะได้ฐานใหม่ที่ว่าง)", file=sys.stderr, flush=True)
+            sys.exit(2)
     if not AUTH.enabled:
         print("WARNING: ยังไม่ได้ตั้งรหัสประจำจุด (LINK_CODE_ER/LINK_CODE_REG) ทุกเครื่องเปิดหน้า Link ได้ ใช้ได้เฉพาะโหมดสาธิต", flush=True)
     print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE}, HIWIN={hiwin_mode})", flush=True)

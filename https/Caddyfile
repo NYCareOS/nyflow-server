@@ -1,0 +1,43 @@
+# ประตู HTTPS ของ NYFlow: รับ HTTPS จากเครื่องหน้างาน แล้วส่งต่อให้ Link และหน้า Dashboard ภายใน Docker
+{
+	auto_https disable_redirects
+	default_sni {$HTTPS_HOST}
+	skip_install_trust
+	pki {
+		ca local {
+			name "NYFlow Internal CA"
+			root_cn "NYFlow Internal CA"
+			intermediate_lifetime 365d
+		}
+	}
+}
+
+# HTTPS_TLS=internal: ออกใบรับรองเองจาก CA ภายในของชุดนี้ (ต้องติดตั้ง root CA บนเครื่องหน้างาน)
+(tls_internal) {
+	tls {
+		issuer internal {
+			lifetime 30d
+		}
+	}
+}
+
+# HTTPS_TLS=files: ใช้ใบรับรองจาก IT ที่ https/certs/cert.pem และ https/certs/key.pem
+(tls_files) {
+	tls /etc/caddy/certs/cert.pem /etc/caddy/certs/key.pem
+}
+
+https://{$HTTPS_HOST}:8443 {
+	import tls_{$HTTPS_TLS}
+	header -Server
+	reverse_proxy link-app:8787 {
+		# Link เชื่อ IP ผู้ใช้จากหัวนี้เฉพาะเมื่อรหัสตรงกัน เครื่องหน้างานจึงปลอม IP ไม่ได้
+		header_up X-NYFlow-Gateway {$LINK_GATEWAY_KEY}
+		header_up X-Real-IP {remote_host}
+	}
+}
+
+https://{$HTTPS_HOST}:8444 {
+	import tls_{$HTTPS_TLS}
+	header -Server
+	reverse_proxy server:8080
+}

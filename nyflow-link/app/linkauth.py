@@ -3,6 +3,9 @@
 Each point (ER, registration) has its own code. A correct code gives the browser a
 signed 12-hour cookie for that point only. LINK_ALLOWED_IPS limits which machines
 may open the pages at all. Bridge calls keep using X-Bridge-Token.
+
+Behind the HTTPS gateway the TCP peer is the gateway, so the real address comes from X-Real-IP.
+It is trusted only together with the shared LINK_GATEWAY_KEY.
 """
 import hashlib
 import hmac
@@ -66,10 +69,13 @@ class LinkAuth:
                 self.nets.append(ipaddress.ip_network(item, strict=False))
             except ValueError:
                 self.bad_nets.append(item)
+        self.gateway_key = (env.get("LINK_GATEWAY_KEY") or "").strip()
+        self.https_flag = (env.get("LINK_REQUIRE_HTTPS") or "").strip().lower()
+        self.require_https = self.https_flag == "true"
         self.fails: dict[str, list[float]] = {}
         self.lock = threading.Lock()
 
-    def problems(self, real_hiwin: bool, demo: bool) -> list[str]:
+    def problems(self, real_hiwin: bool, demo: bool, sample: bool = False) -> list[str]:
         """Settings that must be fixed before the server may start."""
         out = [f"LINK_ALLOWED_IPS มีค่าที่อ่านไม่ได้: {x}" for x in self.bad_nets]
         set_codes = [c for c in self.codes.values() if c]
@@ -77,16 +83,29 @@ class LinkAuth:
             out.append("LINK_CODE_ER / LINK_CODE_REG ต้องยาวอย่างน้อย 6 ตัว")
         if len(set_codes) == 2 and set_codes[0] == set_codes[1]:
             out.append("LINK_CODE_ER กับ LINK_CODE_REG ต้องไม่ซ้ำกัน")
+        if self.https_flag not in ("", "true", "false"):
+            out.append("LINK_REQUIRE_HTTPS ต้องเป็น true หรือ false")
+        if self.require_https and len(self.gateway_key) < 32:
+            out.append("LINK_REQUIRE_HTTPS=true ต้องมี LINK_GATEWAY_KEY (รัน python3 setup.py)")
+        if not demo and not all(self.codes.values()):
+            out.append("ตั้งรหัสประจำจุด LINK_CODE_ER และ LINK_CODE_REG (ไม่ถามรหัสได้เฉพาะโหมดสาธิต)")
         if real_hiwin:
+            if not sample and not self.require_https:
+                out.append("เปิดใช้ HTTPS แล้วตั้ง LINK_REQUIRE_HTTPS=true (ดู README หัวข้อ HTTPS)")
             if demo:
                 out.append("ปิด LINK_DEMO_MODE=false ก่อนต่อฐาน HiWin จริง (กันบัตรสาธิตปนข้อมูลจริง)")
             if self.bridge_token in WEAK_TOKENS:
                 out.append("ตั้ง BRIDGE_TOKEN เป็นค่าสุ่ม (รัน python3 setup.py)")
-            if not all(self.codes.values()):
-                out.append("ตั้งรหัสประจำจุด LINK_CODE_ER และ LINK_CODE_REG")
             if not self.nets:
                 out.append("ตั้ง LINK_ALLOWED_IPS เป็น IP ของเครื่องที่ ER และห้องบัตร")
         return out
+
+    def client(self, peer: str, headers) -> tuple[str, bool]:
+        """(workstation address, came over HTTPS). Headers count only when the gateway key matches."""
+        given = headers.get("X-NYFlow-Gateway") or ""
+        if self.gateway_key and hmac.compare_digest(given.encode("utf-8"), self.gateway_key.encode("utf-8")):
+            return (headers.get("X-Real-IP") or "").strip() or peer, True
+        return peer, False
 
     def ip_allowed(self, ip: str) -> bool:
         if not self.nets:
@@ -100,9 +119,9 @@ class LinkAuth:
     def _sign(self, point: str, exp: int) -> str:
         return hmac.new(self.key, f"{point}.{exp}".encode(), hashlib.sha256).hexdigest()[:40]
 
-    def cookie_header(self, point: str) -> str:
+    def cookie_header(self, point: str, secure: bool = False) -> str:
         exp = int(self.now()) + TTL_S
-        return f"{COOKIE}={point}.{exp}.{self._sign(point, exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL_S}"
+        return f"{COOKIE}={point}.{exp}.{self._sign(point, exp)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL_S}{'; Secure' if secure else ''}"
 
     @staticmethod
     def clear_cookie_header() -> str:

@@ -7,7 +7,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 PS_OUT="$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null </dev/null)"
 DOCKER_ROOT="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null </dev/null)"
 PS_OUT="$PS_OUT" DOCKER_ROOT="$DOCKER_ROOT" exec python3 -I - <<'PY'
-import json, os, shutil, sys, urllib.request
+import json, os, shutil, subprocess, sys, urllib.request
 
 env = {}
 for line in open(".env", encoding="utf8"):
@@ -64,8 +64,31 @@ if "link" in profiles:
     say("ok" if l.get("ok") and l.get("db") else "x", f"Link (ER): {'ok' if l.get('ok') else l.get('_error') or 'db error'}")
     if l.get("demo_mode"):
         say("!", "Link เปิดโหมดสาธิตอยู่ (LINK_DEMO_MODE=true)")
+    if l.get("staff_login") and not l.get("staff_ready"):
+        say("x", "เปิดล็อกอินรายคนแล้วแต่ยังไม่มีหัวหน้าเวร ER จะบันทึกไม่ได้ (เพิ่มตาม README)")
+    if l.get("ok") and not l.get("demo_mode") and not l.get("staff_login"):
+        say("!", "ER ยังไม่ได้เปิดล็อกอินรายคน (LINK_STAFF_LOGIN)")
+    if l.get("ok") and not l.get("demo_mode") and not l.get("https_required"):
+        say("!", "Link ยังรับ HTTP ที่ไม่เข้ารหัส (LINK_REQUIRE_HTTPS)")
     if l.get("ok") and not (l.get("bridge") or {}).get("online"):
         say("!", "เครื่องอ่านบัตร ER ไม่ได้ต่ออยู่ (ตรวจตัวเชื่อมบนเครื่อง ER)")
+
+if "https" in profiles:
+    print("HTTPS")
+    name, days = env.get("HTTPS_HOST", ""), 5 if (env.get("HTTPS_TLS") or "internal") == "internal" else 21
+    for label, port in (("Link", env.get("HTTPS_LINK_PORT") or "443"), ("Dashboard", env.get("HTTPS_SERVER_PORT") or "8444")):
+        try:
+            p = subprocess.run(["openssl", "s_client", "-connect", f"{host('HTTPS_BIND')}:{port}", "-servername", name],
+                               input=b"", capture_output=True, timeout=8)
+            c = subprocess.run(["openssl", "x509", "-noout", "-enddate", "-checkend", str(days * 86400)], input=p.stdout, capture_output=True, timeout=8)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            say("x", f"{label}: ตรวจใบรับรองไม่ได้ ({type(e).__name__})")
+            continue
+        end = c.stdout.decode().partition("notAfter=")[2].splitlines()[:1]
+        if not end:
+            say("x", f"{label}: ต่อ HTTPS พอร์ต {port} ไม่ได้")
+        else:
+            say("ok" if c.returncode == 0 else "x", f"{label}: ใบรับรองใช้ได้ถึง {end[0]}")
 
 print("ดิสก์")
 for label, path in (("Docker", os.environ.get("DOCKER_ROOT") or "/var/lib/docker"), ("โฟลเดอร์ระบบ", ".")):
@@ -84,7 +107,21 @@ if not daily:
 else:
     hours = (time.time() - os.path.getmtime(daily[-1])) / 3600
     name = os.path.basename(os.path.dirname(daily[-1]))
-    say("ok" if hours <= 36 else "!", f"สำรองรายวันล่าสุด: {name} ({hours:.0f} ชม. ที่แล้ว)")
+    say("ok" if hours <= 36 else "x", f"สำรองรายวันล่าสุด: {name} ({hours:.0f} ชม. ที่แล้ว)")
+if not env.get("BACKUP_OFFSITE_DIR"):
+    say("!", "ยังไม่มีสำเนานอกเครื่อง ถ้าดิสก์เสียจะเสียทั้งระบบและชุดสำรอง (BACKUP_OFFSITE_DIR ดู ./offsite.sh)")
+else:
+    try:
+        hours = (time.time() - os.path.getmtime("backups/offsite.last")) / 3600
+        copy = os.path.join(env["BACKUP_OFFSITE_DIR"], open("backups/offsite.last").read().strip() + ".cms")
+        if not os.path.exists(copy):
+            say("x", "ไม่พบสำเนานอกเครื่องล่าสุดที่ปลายทาง (mount หลุดหรือไฟล์ถูกลบ)")
+        else:
+            say("ok" if hours <= 36 else "x", f"สำเนานอกเครื่องล่าสุด: {os.path.basename(copy)} ({hours:.0f} ชม. ที่แล้ว)")
+    except OSError:
+        say("x", "ตั้งที่เก็บนอกเครื่องแล้ว แต่ยังไม่เคยคัดลอกสำเร็จ (ดู backups/backup.log)")
+if glob.glob("backups/*.key"):
+    say("!", "พบกุญแจเปิดสำเนาในโฟลเดอร์ backups ให้ย้ายออกจากเครื่องนี้")
 
 print()
 print("สรุป:", "ปกติ" if not bad and not warn else f"ต้องแก้ {bad} ข้อ, ควรดู {warn} ข้อ")
