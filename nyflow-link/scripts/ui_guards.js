@@ -58,11 +58,11 @@ const CASES = [
     P.btn('บันทึก'); await P.until(() => P.mode() === 'error', 'no error'); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
     ok(await bedCount(bed) === 1, 'patients=' + await bedCount(bed)); }],
   ['no_false_success', 'ระบบไม่ตอบ ต้องไม่ขึ้นว่าบันทึกแล้ว',
-   [["catch { return {ok:false, outcome:'NETWORK',", "catch { return {ok:true, outcome:'RECORDED', esi:body.esi, card_label:'?', triaged_at:Date.now(), encounter:{},"]], async P => {
+   [["catch { r = {ok:false, outcome:'NETWORK',", "catch { r = {ok:true, outcome:'RECORDED', esi:body.esi, card_label:'?', triaged_at:Date.now(), encounter:{},"]], async P => {
     const a = await card(); await P.tap(a); await P.until(() => P.mode() === 'card', 'no card'); await fault({path:'/api/triage/record', mode:'refuse', times:1});
     P.esi(3); await P.until(() => P.mode() !== 'saving', 'stuck'); ok(P.title().includes('ยังไม่ยืนยัน'), P.title()); }],
   ['reload_keeps_unconfirmed', 'ไฟดับหรือรีโหลดหลังฐานบันทึกแล้วแต่จอยังไม่รู้: เปิดใหม่ต้องเตือน และส่งซ้ำแล้วไม่ซ้ำราย',
-   [["if (path === '/api/triage/record-no-card') remember({path, body, ctx, at:Date.now()});", ""]], async P => {
+   [["    remember({path, body, ctx, at:Date.now()});", ""]], async P => {
     P.esi(2); const bed = P.$('bed').value = 'BED-' + newUid(); await fault({path:'/api/triage/record-no-card', mode:'delay', seconds:0.8, times:1});
     P.btn('บันทึก'); await sleep(150); await P.load(); await sleep(1200);
     ok(P.title().includes('ยังไม่ยืนยันก่อนหน้าจอปิด'), 'เปิดใหม่แล้วไม่เตือน: ' + P.title()); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
@@ -107,7 +107,7 @@ const CASES = [
   const attempt = async (cut, fn) => { await fault(null); try { const P = await page(cut); localStorage.removeItem('nyflow-pending-' + P.ws); await fn(P); return 'PASS'; } catch (e) { return e.message; } };
   for (const [name, what, cut, fn] of CASES) {
     const row = {scenario:name, what, with_guard: await attempt(null, fn)};
-    if (cut) { row.without_guard = await attempt(cut, fn); row.caught = row.without_guard !== 'PASS'; }
+    if (cut) { row.without_guard = await attempt(cut, fn); row.caught = row.without_guard !== 'PASS' && !row.without_guard.startsWith('guard text found'); }
     rows.push(row); out.textContent = rows.map(r => JSON.stringify(r)).join('\n');
   }
   await fault(null);
