@@ -3,7 +3,7 @@
 # วิธีใช้:
 #   ./backup.sh                 สำรองทันที (ชุด manual เก็บ 10 ชุดล่าสุด)
 #   ./backup.sh daily           ใช้กับงานตั้งเวลา (เก็บ 14 ชุดล่าสุด)
-#   ./backup.sh --install-cron  ตั้งสำรองรายวัน 02:15 ใน crontab ของผู้ใช้นี้ (รันซ้ำได้ ไม่เพิ่มซ้ำ)
+#   ./backup.sh --install-cron  ตั้งสำรองรายวัน 02:15 เวลาไทย ใน crontab ของผู้ใช้นี้ (รันซ้ำได้ ไม่เพิ่มซ้ำ)
 # ไฟล์สำรองมี HN/VN: เก็บในเครื่องนี้เท่านั้น โฟลเดอร์สิทธิ์ 700
 set -euo pipefail
 
@@ -11,7 +11,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 if [[ "${1:-}" == "--install-cron" ]]; then
-  line="15 2 * * * cd '$SCRIPT_DIR' && mkdir -p backups && ./backup.sh daily >> backups/backup.log 2>&1"
+  # cron ใช้เวลาของเครื่อง (บาง server เป็น UTC) จึงแปลง 02:15 เวลาไทยเป็นเวลาเครื่องก่อน
+  if ! at="$(date -d 'TZ="Asia/Bangkok" 02:15' '+%M %H' 2>/dev/null)"; then
+    echo "ERROR: แปลงเวลาไทยเป็นเวลาเครื่องไม่ได้ (ต้องใช้ GNU date) ให้ IT ตั้งงานเรียก ./backup.sh daily เอง" >&2
+    exit 1
+  fi
+  line="$at * * * cd '$SCRIPT_DIR' && mkdir -p backups && ./backup.sh daily >> backups/backup.log 2>&1"
   if ! command -v crontab >/dev/null; then
     echo "ERROR: เครื่องนี้ไม่มี crontab ให้ IT ตั้งงานตั้งเวลาเรียก ./backup.sh daily วันละครั้งแทน" >&2
     exit 1
@@ -21,7 +26,7 @@ if [[ "${1:-}" == "--install-cron" ]]; then
     echo "มีงานสำรองรายวันอยู่แล้ว ไม่ได้เพิ่มซ้ำ"
   else
     printf '%s\n%s\n' "$current" "$line" | sed '/^$/d' | crontab -
-    echo "ตั้งสำรองรายวันเวลา 02:15 แล้ว ผลบันทึกที่ backups/backup.log"
+    echo "ตั้งสำรองรายวันเวลา 02:15 น. เวลาไทยแล้ว (cron ของเครื่อง: $at) ผลบันทึกที่ backups/backup.log"
   fi
   exit 0
 fi
