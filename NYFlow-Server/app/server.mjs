@@ -1,3 +1,4 @@
+import { overview, overviewAccess } from "./overview.mjs";
 import http from "node:http";
 import fs from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -131,7 +132,8 @@ const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.
 
 const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
-const files = { "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"] };
+const permitted = overviewAccess(env);
+const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"] };
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
@@ -140,9 +142,17 @@ http.createServer((req, res) => {
   const path = req.url.split("?")[0];
   if (req.method !== "GET") return send(405, "text/plain", "GET only");
   if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: s.error || (!s.fetchedAt ? "starting" : s.stopped ? "stopped" : s.stale ? "stale" : "ok"), fetchedAt: s.fetchedAt, scan: scanHealth() })); }
+  if (path === "/" || path === "/overview.js" || path === "/api/overview") {
+    if (permitted(req.headers)) {
+      if (path === "/api/overview") return send(200, "application/json", JSON.stringify(overview(state.today, status(), db.host === "sample")));
+      const script = path === "/overview.js";
+      return send(200, script ? "text/javascript" : "text/html", fs.readFileSync(new URL(script ? "overview.js" : "overview.html", PUB)));
+    }
+    if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
+  }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
   if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), Object.keys(scanRooms), scan && scan.store.report(), thai().slice(0, 10)) }));
-  if (files[path]) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
+  if (Object.hasOwn(files, path)) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
   send(404, "text/plain", "ไม่พบหน้า");
 }).listen(8080, () => { log("started"); fetchAll(); });
 for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => process.exit(0));

@@ -51,6 +51,9 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-}
       DB_PUBLIC_KEY: ${DB_PUBLIC_KEY:-}
       VIEW_PASSWORD: ${VIEW_PASSWORD}
+      DASHBOARD_CLIENT_SHA256: ${DASHBOARD_CLIENT_SHA256:-}
+      DASHBOARD_ALLOWED_IPS: ${DASHBOARD_ALLOWED_IPS:-}
+      DASHBOARD_GATEWAY_KEY: ${DASHBOARD_GATEWAY_KEY:-}
       WARDS: ${WARDS:-}
       FETCH_MINUTES: ${FETCH_MINUTES:-5}
       STALE_DAY_MINUTES: ${STALE_DAY_MINUTES:-30}
@@ -154,7 +157,10 @@ services:
     command: ["sh","-c","[ -n \"$$HTTPS_HOST\" ] || { echo 'ยังไม่ได้ใส่ HTTPS_HOST ใน .env (ชื่อหรือ IP ที่เครื่องหน้างานใช้เปิด)'; exit 1; }; exec caddy run --config /etc/caddy/Caddyfile"]
     environment:
       HTTPS_HOST: ${HTTPS_HOST:-}
+      DASHBOARD_HOST: ${DASHBOARD_HOST:-${HTTPS_HOST:-}}
+      DASHBOARD_TLS_SUFFIX: ${DASHBOARD_CLIENT_SHA256:+_device}
       HTTPS_TLS: ${HTTPS_TLS:-internal}
+      DASHBOARD_GATEWAY_KEY: ${DASHBOARD_GATEWAY_KEY:-}
       LINK_GATEWAY_KEY: ${LINK_GATEWAY_KEY:-}
     ports:
       - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_LINK_PORT:-443}:8443"

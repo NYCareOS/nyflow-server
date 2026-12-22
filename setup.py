@@ -79,6 +79,8 @@ except FileExistsError:
     missing = [line for line in template
                if (m := KEY.match(line)) and m.group(1) not in have
                and ("@generate@" in line or "@pin@" in line) and not (production and m.group(1).startswith("SAMPLE_"))]
+    if (have.get("DASHBOARD_ALLOWED_IPS") or have.get("DASHBOARD_CLIENT_SHA256")) and "DASHBOARD_GATEWAY_KEY" not in have:
+        missing.append("DASHBOARD_GATEWAY_KEY=@generate@\n")
     if missing:
         with open(env_path, "a", encoding="utf8") as f:
             f.write("\n# เพิ่มโดย setup.py จาก .env.example รุ่นใหม่\n" + "".join(fill(l if l.endswith("\n") else l + "\n") for l in missing))

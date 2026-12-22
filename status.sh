@@ -78,7 +78,7 @@ if "https" in profiles:
     name, days = env.get("HTTPS_HOST", ""), 5 if (env.get("HTTPS_TLS") or "internal") == "internal" else 21
     for label, port in (("Link", env.get("HTTPS_LINK_PORT") or "443"), ("Dashboard", env.get("HTTPS_SERVER_PORT") or "8444")):
         try:
-            p = subprocess.run(["openssl", "s_client", "-connect", f"{host('HTTPS_BIND')}:{port}", "-servername", name],
+            p = subprocess.run(["openssl", "s_client", "-connect", f"{host('HTTPS_BIND')}:{port}", "-servername", (env.get("DASHBOARD_HOST") or name) if label == "Dashboard" else name],
                                input=b"", capture_output=True, timeout=8)
             c = subprocess.run(["openssl", "x509", "-noout", "-enddate", "-checkend", str(days * 86400)], input=p.stdout, capture_output=True, timeout=8)
         except (OSError, subprocess.TimeoutExpired) as e:

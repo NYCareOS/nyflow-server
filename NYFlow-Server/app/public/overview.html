@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NYFlow · ภาพรวมวันนี้</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf3f5;color:#102e40;font:clamp(16px,1.32vw,26px)/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main,nav{width:min(94%,90em);margin:auto}
+header{background:#102e40;color:white}
+nav,.line,section,article,.row{display:flex;align-items:center;gap:1em}
+nav,.line,.row{justify-content:space-between}
+nav{padding:.85em 0}strong{font-size:1.35em}strong span{color:#65e7cb}
+a{color:white;text-decoration:none;border:1px solid #89a9b5;border-radius:.5em;padding:.42em .85em}
+a:hover,a:focus{background:#225369}
+.line{padding:.95em 0;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:1.65em}h2{font-size:1.15em}
+section{align-items:stretch;margin-bottom:1em}
+article{display:block;flex:1;min-width:0;padding:1.2em;background:white;border:1px solid #d6e3e7;border-radius:.85em}
+article:first-child b{color:#007363}
+b{display:block;font-size:clamp(2em,3.7vw,4em);line-height:1.3}
+small,footer{color:#476273;font-size:.91em}
+.row{margin-top:.65em;gap:.6em}
+.row span{min-width:8em}
+.row output{min-width:3em;text-align:right;font-weight:700}
+meter{flex:1;width:100%;height:1.1em;appearance:none;background:#e3edf1;border:0;border-radius:1em;overflow:hidden}
+meter::-webkit-meter-bar{background:#e3edf1;border:none}
+meter::-webkit-meter-optimum-value{background:#007d77;border-radius:1em}
+#levels meter::-webkit-meter-optimum-value{background:#3667a5}
+#status{color:#006458;font-weight:600}#status.warn,mark{background:#fff0c7;color:#804400;border-radius:.45em;padding:.32em .7em}
+[hidden]{display:none!important}
+@media(max-width:850px){section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}section:last-child{grid-template-columns:1fr}article{padding:.85em}.line{gap:.4em}a{font-size:.85em}}
+@media(max-width:440px){main,nav{width:94%}section{gap:.45em}.row span{min-width:7em}article{padding:.68em}}
+</style>
+<script defer src="/overview.js"></script>
+</head>
+<body>
+<header><nav><strong>NY<span>Flow</span></strong><mark hidden id="demo">ข้อมูลสมมติ</mark><a href="/details">เข้าสู่รายงานละเอียด</a></nav></header>
+<main>
+<div class="line"><h1>ภาพรวมวันนี้</h1><p role="status" id="status">กำลังโหลดข้อมูล…</p></div>
+<div id="board" hidden>
+<section>
+<article>รับบริการทั้งหมด<b id="total"></b><small>ครั้ง · ทุกหน่วย</small></article>
+<article>ผู้ป่วยนอกทั่วไป<b id="opd"></b><small>ครั้ง · OPD</small></article>
+<article>ฉุกเฉิน<b id="er"></b><small>ครั้ง · ER</small></article>
+<article>ครองเตียง<b id="occupancy"></b><small id="capacity"></small></article>
+</section>
+<section>
+<article><h2>OPD · เวลารอเรียกคิว</h2><small>จำนวนคิวตั้งแต่สร้างถึงเริ่มเรียกที่จุด 45</small><div id="wait"></div></article>
+<article><h2>ER · ระดับคัดกรอง</h2><small>จำนวนครั้งตามระดับที่บันทึกใน HiWin</small><div id="levels"></div></article>
+</section>
+</div>
+<footer>ตรวจข้อมูลใหม่ทุกนาที · ขีดหมายถึงข้อมูลที่ซ่อนหรือไม่พร้อมแสดง · ความยาวแท่งเทียบกับค่าสูงสุดในแต่ละกราฟ<br>นับการรับบริการเป็นครั้ง คนเดียวอาจมาหลายครั้ง · คิวที่ไม่มีเวลาเริ่มอาจยังรออยู่หรือไม่ได้บันทึกเวลา</footer>
+</main></body></html>
