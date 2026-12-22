@@ -183,7 +183,7 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}) {
     dent: dent && { ...small(dent), v: safe["dent.v"] },
     ward: ward && { used: safe["w.used"], none: mask(ward.none), noneOld: mask(ward.noneOld), other: mask(ward.other),
       rows: ward.rows.map(([label, , beds], i) => [label, safe[`w.${i}.n`], beds, safe[`w.${i}.a`], safe[`w.${i}.d`]]) },
-    missing, balanced: !checks.includes(false),
+    missing, balanced: checks.includes(false) ? false : checks.some(x => x !== true) ? null : true, // null = มีข้อที่ตรวจไม่ได้ ห้ามถือว่าตรง
   };
 }
 

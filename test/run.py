@@ -62,7 +62,9 @@ COL={'ovstdr':'(vn,dct,srvdttm)'}
 sql=DDL+''.join(f"INSERT INTO {t}{COL.get(t,'')} VALUES"+','.join('('+','.join(q(x) for x in r)+')' for r in rows)+';' for t,rows in T.items())
 user=(PKG/'sql/create-user.sql').read_text().replace('<DB>','hisim').replace('<APP_IP>','%').replace('<PASSWORD>',ro)
 sql+=user+f"CREATE USER 'writer'@'%' IDENTIFIED BY '{rw}';GRANT SELECT,INSERT ON hisim.* TO 'writer'@'%';"
-db=run('docker','run','-d','--name','nyft-'+tag,'-p','127.0.0.1::3306','-e','MYSQL_ROOT_PASSWORD',img).stdout.strip();tmp=pathlib.Path(tempfile.mkdtemp(prefix='nyft'))
+# Docker Desktop มีชื่อ host.docker.internal ส่วน Docker บน Linux ไม่มี จึงใช้ IP ของ bridge ซึ่งเข้าถึงได้เฉพาะในเครื่อง
+HOST,BIND=('host.docker.internal','127.0.0.1') if sys.platform!='linux' else (run('docker','network','inspect','bridge','-f','{{(index .IPAM.Config 0).Gateway}}').stdout.strip(),)*2
+db=run('docker','run','-d','--name','nyft-'+tag,'-p',BIND+'::3306','-e','MYSQL_ROOT_PASSWORD',img).stdout.strip();tmp=pathlib.Path(tempfile.mkdtemp(prefix='nyft'))
 app=tmp/'app';P='nyft'+tag
 cli=lambda s,u='root',pw=root,ok=True:run('docker','exec','-e','MYSQL_PWD='+pw,'-i',db,'mysql','--default-character-set=utf8mb4','-h127.0.0.1','-u'+u,'-NB',inp=s,ok=ok)
 dc=lambda *a,ok=True:run('docker','compose','-p',P,*a,cwd=app,ok=ok)
@@ -76,8 +78,9 @@ try:
         time.sleep(.5)
     cli(sql);port=run('docker','port',db,'3306').stdout.strip().split(':')[-1]
     shutil.copytree(PKG,app,ignore=shutil.ignore_patterns('node_modules','.env'))
+    y=app/'docker-compose.yml';y.write_text(y.read_text().replace('nyflow-insight:1.1-scan',os.environ.get('NYFLOW_TEST_IMAGE','nyflow-insight:1.1-scan')))
     import socket;s=socket.socket();s.bind(('127.0.0.1',0));web=s.getsockname()[1];s.close()
-    def conf(user='nyflow_ro',pw=ro,host='host.docker.internal',key=True):
+    def conf(user='nyflow_ro',pw=ro,host=HOST,key=True):
         (app/'.env').write_text(f"DB_HOST={host}\nDB_PORT={port}\nDB_NAME=hisim\nDB_USER={user}\nDB_PASSWORD='{pw}'\nDB_PUBLIC_KEY='{pub if key else ''}'\nVIEW_PASSWORD='{view}'\nWEB_PORT={web}\nWARDS='02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:'\n")
     def get(path,pw=view,raw=False):
         r=urllib.request.Request(f'http://127.0.0.1:{web}{path}',headers={'Authorization':'Basic '+base64.b64encode(f'nyflow:{pw}'.encode()).decode()} if pw else {})

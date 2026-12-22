@@ -57,6 +57,7 @@ services:
       WARDS: ${WARDS:-}
       FETCH_MINUTES: ${FETCH_MINUTES:-5}
       STALE_DAY_MINUTES: ${STALE_DAY_MINUTES:-30}
+      REPLICA_LAG_MINUTES: ${REPLICA_LAG_MINUTES:-15}
       STALE_NIGHT_MINUTES: ${STALE_NIGHT_MINUTES:-120}
       SCAN_DB_USER: ${SCAN_DB_USER:-}
       SCAN_DB_PASSWORD: ${SCAN_DB_PASSWORD:-}
@@ -125,6 +126,7 @@ services:
       - ./nyflow-notify/db/migrations/001_notify_schema.up.sql:/docker-entrypoint-initdb.d/001.sql:ro
       - ./nyflow-notify/db/migrations/002_seed_mvp_rules.up.sql:/docker-entrypoint-initdb.d/002.sql:ro
       - ./nyflow-notify/db/migrations/003_fix_mon001_metric.up.sql:/docker-entrypoint-initdb.d/003.sql:ro
+      - ./nyflow-notify/db/migrations/004_delivery_safety.up.sql:/docker-entrypoint-initdb.d/004.sql:ro
   notify:
     <<: *app
     profiles: [notify]

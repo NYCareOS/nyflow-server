@@ -10,11 +10,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 const DEFAULT_MOPH_URL = "https://morpromt2f.moph.go.th/api/notify/send";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_CHARS = 1900;
-const STATE_TTL_MS = 48 * 3600 * 1000;
+// ต้องนานกว่าช่วงที่ NYFlow อาจกู้ข้อมูลสำรองแล้วส่งรายการเดิมมาอีก
+const STATE_TTL_MS = 90 * 24 * 3600 * 1000;
+// ผิดพลาดก่อนต่อปลายทางได้ = ยังไม่ได้ส่งแน่นอน ลองใหม่ได้
+const NOT_SENT_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
 
 // ด่านกันข้อมูลผู้ป่วยชั้นที่สอง (ชั้นแรกอยู่ใน nyflow-notify/src/privacy.ts)
 const FORBIDDEN_TEXT_PATTERNS = [
@@ -64,6 +67,13 @@ export function readConfig(env = process.env) {
     (mophUrl.protocol === "https:" && (mophUrl.hostname === "moph.go.th" || mophUrl.hostname.endsWith(".moph.go.th"))) ||
     (allowLocalMoph && mophUrl.protocol === "http:" && isLocalHost(mophUrl.hostname));
   if (!mophOk) throw new Error("MOPH_NOTIFY_URL ต้องเป็น https://*.moph.go.th เท่านั้น");
+  // กุญแจของกลุ่มทดลองกับกลุ่มจริงต้องเป็นคนละชุด ไม่งั้นข้อความทดลองจะไปถึงกลุ่มจริง
+  const owners = { true: new Set(), false: new Set() };
+  for (const [k, v] of Object.entries(env)) {
+    const m = /^MOPH_(?:CLIENT|SECRET)_KEY_([A-Z0-9_]+)$/.exec(k);
+    if (m && v) owners[m[1].startsWith("SANDBOX_")].add(v);
+  }
+  if ([...owners.true].some((v) => owners.false.has(v))) throw new Error("กุญแจ MOPH ของกลุ่มทดลอง (SANDBOX_) ซ้ำกับกลุ่มจริง ต้องใช้คนละชุด");
   const allowFrom = (env.RELAY_ALLOW_FROM || "")
     .split(",")
     .map((s) => s.trim())
@@ -110,17 +120,24 @@ function clientIp(req) {
   return (req.socket.remoteAddress || "").replace(/^::ffff:/, "");
 }
 
-/** จำ idempotency key ที่ส่งแล้ว กันส่งซ้ำเมื่อ NYFlow Notify ลองใหม่ */
+/**
+ * จำ idempotency key กันส่งซ้ำเมื่อ NYFlow Notify ลองใหม่
+ * บันทึก pending ลงดิสก์ก่อนส่งเสมอ ถ้าเครื่องดับกลางทาง รายการนั้นจะกลายเป็น unknown ไม่ถูกส่งซ้ำ
+ */
 class SentLog {
   constructor(file) {
     this.file = file;
     this.map = new Map();
     if (file && fs.existsSync(file)) {
+      let saved;
       try {
-        for (const [k, v] of Object.entries(JSON.parse(fs.readFileSync(file, "utf8")))) this.map.set(k, v);
+        saved = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("shape");
       } catch {
-        // ไฟล์เสีย เริ่มใหม่ ไม่ทำให้บริการล้ม
+        // เริ่มใหม่เองจะลืมว่าเคยส่งอะไรไปแล้ว จึงต้องให้คนตัดสินใจ
+        throw new Error(`ไฟล์สถานะเสีย: ${file} เก็บสำเนาไว้ ตรวจรายการที่ค้างใน NYFlow Notify แล้วจึงย้ายไฟล์ออกและเปิดใหม่`);
       }
+      for (const [k, v] of Object.entries(saved)) this.map.set(k, v.status === "pending" ? { ...v, status: "unknown" } : v);
     }
     this.prune();
   }
@@ -132,18 +149,23 @@ class SentLog {
   }
   set(k, v) {
     this.map.set(k, { ...v, at: Date.now() });
-    if (v.status !== "pending") this.save();
+    this.save();
   }
   delete(k) {
     this.map.delete(k);
+    this.save();
   }
   save() {
     if (!this.file) return;
     this.prune();
-    const keep = {};
-    for (const [k, v] of this.map) if (v.status !== "pending") keep[k] = v;
     const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(keep));
+    const fd = fs.openSync(tmp, "w", 0o600);
+    try {
+      fs.writeSync(fd, JSON.stringify(Object.fromEntries(this.map)));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.renameSync(tmp, this.file);
   }
 }
@@ -193,8 +215,8 @@ export async function sendToMoph(config, keys, text, fetchImpl = globalThis.fetc
     });
   } catch (err) {
     const name = err instanceof Error ? err.name : "Error";
-    if (name === "TimeoutError" || name === "AbortError") return { kind: "unknown", detail: "moph_timeout" };
-    return { kind: "retryable", detail: "moph_network_error" };
+    if (NOT_SENT_CODES.has(err?.cause?.code)) return { kind: "retryable", detail: "moph_unreachable" };
+    return { kind: "unknown", detail: name === "TimeoutError" || name === "AbortError" ? "moph_timeout" : "moph_connection_lost" };
   }
   let data = null;
   try {
@@ -203,16 +225,25 @@ export async function sendToMoph(config, keys, text, fetchImpl = globalThis.fetc
     // บางครั้งไม่มี JSON
   }
   const code = data && typeof data === "object" ? data.message_code : undefined;
-  if (res.ok && (code === undefined || code === null || Number(code) === 200)) {
-    return { kind: "ok", httpStatus: res.status };
-  }
+  if (res.ok && Number(code) === 200) return { kind: "ok", httpStatus: res.status };
+  // ตอบ 2xx แต่ไม่มี message_code ยืนยัน: อาจส่งแล้วหรือยังก็ได้
+  if (res.ok && (code === undefined || code === null)) return { kind: "unknown", detail: "moph_unverified_response" };
   if (res.status === 429) return { kind: "rate_limited", retryAfter: res.headers.get("retry-after") || "60" };
-  if (res.status >= 500) return { kind: "retryable", detail: `moph_http_${res.status}` };
+  if (res.status === 503) return { kind: "retryable", detail: "moph_http_503" };
+  if (res.status >= 500 || res.status === 408) return { kind: "unknown", detail: `moph_http_${res.status}` };
   return { kind: "rejected", detail: res.ok ? `moph_message_code_${code}` : `moph_http_${res.status}` };
 }
 
 export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
   const sent = new SentLog(config.stateFile);
+  // ส่งไปแล้วแต่บันทึกผลไม่ได้: บนดิสก์ยังเป็น pending ซึ่งเปิดใหม่จะถือเป็น unknown จึงไม่ส่งซ้ำ
+  const remember = (save) => {
+    try {
+      save();
+    } catch {
+      log("state_save_failed");
+    }
+  };
   let windowStart = Date.now();
   let windowCount = 0;
 
@@ -270,6 +301,11 @@ export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
     }
 
     const prev = sent.get(key);
+    const hash = crypto.createHash("sha256").update(`${ref}\0${text}`).digest("hex");
+    if (prev && prev.hash && prev.hash !== hash) {
+      log("key_reused", meta);
+      return reply(res, 422, { error: "idempotency_key_reused" }); // กุญแจเดิมแต่ข้อความหรือปลายทางเปลี่ยน: ไม่ส่ง
+    }
     if (prev && prev.status === "sent") return reply(res, 200, { id: prev.ref, duplicate: true });
     if (prev) {
       // pending = กำลังส่งอยู่, unknown = ส่งแล้วไม่รู้ผล: ไม่ส่งซ้ำเพื่อกันข้อความเบิ้ล
@@ -288,20 +324,26 @@ export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
       return reply(res, 422, { error: "route_has_no_moph_keys" });
     }
 
-    sent.set(key, { status: "pending" });
+    try {
+      sent.set(key, { status: "pending", hash });
+    } catch {
+      sent.map.delete(key);
+      log("state_save_failed", meta);
+      return reply(res, 503, { error: "relay_state_unavailable" }); // จำไม่ได้ว่าส่ง = ไม่ส่ง
+    }
     const result = await sendToMoph(config, keys, text, fetchImpl);
     if (result.kind === "ok") {
       const id = `relay-${crypto.randomUUID()}`;
-      sent.set(key, { status: "sent", ref: id });
+      remember(() => sent.set(key, { status: "sent", ref: id, hash }));
       log("sent", { ...meta, id, http: result.httpStatus });
       return reply(res, 200, { id });
     }
     if (result.kind === "unknown") {
-      sent.set(key, { status: "unknown" });
+      remember(() => sent.set(key, { status: "unknown", hash }));
       log("unknown", { ...meta, detail: result.detail });
-      return reply(res, 409, { error: "moph_timeout_unknown" });
+      return reply(res, 409, { error: result.detail === "moph_timeout" ? "moph_timeout_unknown" : `${result.detail}_unknown` });
     }
-    sent.delete(key);
+    remember(() => sent.delete(key));
     log("failed", { ...meta, kind: result.kind, detail: result.detail });
     if (result.kind === "rate_limited") {
       return reply(res, 429, { error: "moph_rate_limited" }, { "retry-after": String(result.retryAfter) });
@@ -325,7 +367,14 @@ if (isMain) {
     console.error(`ตั้งค่าไม่ครบ: ${err.message}`);
     process.exit(1);
   }
-  createRelay(config).listen(config.port, config.host, () => {
+  let relay;
+  try {
+    relay = createRelay(config);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+  relay.listen(config.port, config.host, () => {
     log("started", {
       version: VERSION,
       listen: `${config.host}:${config.port}`,

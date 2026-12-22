@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import { InMemoryNotifyStore, PostgresNotifyStore, type NotifyStore } from "./store.js";
-import { MockProviderAdapter, type ProviderAdapter } from "./outboxWorker.js";
+import { SimulatedProviderAdapter, type ProviderAdapter } from "./outboxWorker.js";
 import { SandboxWebhookAdapter } from "./sandboxAdapter.js";
 import { NyflowServerCollector } from "./collectors.js";
 import { NotifyScheduler } from "./scheduler.js";
@@ -195,7 +195,7 @@ async function bootstrap(): Promise<void> {
         allowLocalHttp: process.env.SANDBOX_ALLOW_LOCAL_HTTP === "true",
         allowLanHttp: process.env.SANDBOX_ALLOW_LAN_HTTP === "true",
       })
-    : new MockProviderAdapter();
+    : new SimulatedProviderAdapter();
 
   const collector = process.env.NYFLOW_SERVER_URL
     ? new NyflowServerCollector({
@@ -231,9 +231,14 @@ async function bootstrap(): Promise<void> {
     scheduler.start();
   });
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     scheduler.stop();
     server.close();
+    // Docker kills the container after 10 s; anything still unsaved then shows as "unknown" next start.
+    await Promise.race([scheduler.drain(), new Promise((resolve) => setTimeout(resolve, 9_000))]);
     if (pool) await pool.end();
     process.exit(0);
   };

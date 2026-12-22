@@ -10,7 +10,11 @@ services:
       POSTGRES_PASSWORD: ${PGPASSWORD:?Set PGPASSWORD in .env}
     volumes:
       - notify-pgdata:/var/lib/postgresql/data
-      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+      # Only the "up" files: mounting the folder also runs the "down" files.
+      - ./db/migrations/001_notify_schema.up.sql:/docker-entrypoint-initdb.d/001.sql:ro
+      - ./db/migrations/002_seed_mvp_rules.up.sql:/docker-entrypoint-initdb.d/002.sql:ro
+      - ./db/migrations/003_fix_mon001_metric.up.sql:/docker-entrypoint-initdb.d/003.sql:ro
+      - ./db/migrations/004_delivery_safety.up.sql:/docker-entrypoint-initdb.d/004.sql:ro
     networks:
       - notify-internal
     # PostgreSQL port is NEVER published to the host LAN (Routine Zone internal only)

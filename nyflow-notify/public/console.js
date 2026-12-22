@@ -9,7 +9,7 @@
   let token = sessionStorage.getItem(TOKEN_KEY) || "";
   let stripHandle = null;
   let refreshTimer = null;
-  let state = { incidents: [], rules: [], routes: [], outbox: [], health: null };
+  let state = { incidents: [], rules: [], routes: [], outbox: [], health: null, sending: { paused: false } };
 
   const $ = (id) => document.getElementById(id);
 
@@ -31,10 +31,22 @@
       PENDING: "รอส่ง",
       PROCESSING: "กำลังส่ง",
       ACCEPTED_BY_PROVIDER: "ส่งสำเร็จ",
+      SIMULATED: "จำลอง (ไม่ได้ส่งจริง)",
       RETRY_WAIT: "รอส่งซ้ำ",
       UNKNOWN: "ไม่ทราบผล",
       DEAD_LETTER: "ส่งไม่สำเร็จ",
       CANCELLED: "ยกเลิก",
+    },
+    hold: {
+      sending_paused: "พักไว้: หยุดส่งทั้งหมดอยู่",
+      channel_disabled: "พักไว้: ช่องทางส่งปิดอยู่",
+      route_disabled: "พักไว้: ปลายทางปิดอยู่",
+      rule_disabled: "พักไว้: กฎปิดอยู่",
+      rule_dry_run: "พักไว้: กฎอยู่โหมดทดลอง",
+    },
+    deliveryProblem: {
+      no_route: "ไม่มีปลายทางส่ง",
+      privacy_blocked: "ไม่ได้ส่ง: ข้อความมีข้อมูลต้องห้าม",
     },
     unit: { sec: "วินาที", min: "นาที", count: "ราย", "%": "%" },
   };
@@ -48,6 +60,12 @@
     route_disabled: "ปลายทางนี้ถูกปิดอยู่",
     route_test_requires_sandbox_route: "ทดสอบได้เฉพาะปลายทางทดสอบเท่านั้น",
     provider_adapter_not_configured: "ยังไม่ได้ตั้งค่าตัวส่งข้อความ",
+    channel_disabled: "ช่องทางส่งนี้ถูกปิดอยู่",
+    sending_paused: "ตอนนี้หยุดส่งทั้งหมดอยู่ เปิดส่งก่อนแล้วลองใหม่",
+    incident_already_resolved: "เหตุการณ์นี้ปิดไปแล้ว",
+    recovery_threshold_inverted: "ค่ากลับปกติอยู่ผิดด้านของเกณฑ์แจ้งเตือน",
+    threshold_required: "กฎนี้ต้องมีเกณฑ์แจ้งเตือน",
+    delivery_changed_meanwhile: "รายการนี้เปลี่ยนไปแล้ว ระบบโหลดข้อมูลใหม่ให้",
     resolution_reason_required: "ต้องระบุเหตุผลการปิด",
     invalid_ack_payload: "ข้อมูลรับทราบไม่ครบ",
     network: "ติดต่อ NYFlow Notify ไม่ได้ ตรวจเครือข่ายหรือแจ้ง IT",
@@ -117,10 +135,15 @@
     return badge(label("state", s), cls);
   }
 
+  function problemBadge(inc) {
+    return inc.delivery_problem ? badge(label("deliveryProblem", inc.delivery_problem), "badge-crit") : null;
+  }
+
   function showBanner(msg) {
     const b = $("statusBanner");
     b.textContent = msg || "";
     b.classList.toggle("hidden", !msg);
+    if (msg) $("toast").classList.add("hidden");
   }
   let toastTimer = null;
   function toast(msg) {
@@ -260,8 +283,8 @@
       toast("รับทราบแล้ว: " + ruleTitle(ruleById(inc.rule_id), inc.rule_id) + " · ระบบยังเฝ้าต่อจนค่ากลับปกติ");
       await loadAll();
     } catch (e) {
-      showBanner("รับทราบไม่สำเร็จ: " + errorText(e));
       await loadAll();
+      showBanner("รับทราบไม่สำเร็จ: " + errorText(e));
     }
   }
 
@@ -284,8 +307,8 @@
       toast("ปิดเหตุการณ์แล้ว: " + ruleTitle(ruleById(inc.rule_id), inc.rule_id));
       await loadAll();
     } catch (e) {
-      showBanner("ปิดเหตุการณ์ไม่สำเร็จ: " + errorText(e));
       await loadAll();
+      showBanner("ปิดเหตุการณ์ไม่สำเร็จ: " + errorText(e));
     }
   }
 
@@ -328,7 +351,7 @@
       ];
       const v = currentValueText(rule, inc.scope);
       const lines = [
-        el("div", { cls: "incident-top" }, [severityBadge(inc.severity), stateBadge(inc.state), inc.data_stale ? badge("ข้อมูลล่าช้า", "badge-neutral") : null]),
+        el("div", { cls: "incident-top" }, [severityBadge(inc.severity), stateBadge(inc.state), inc.data_stale ? badge("ข้อมูลล่าช้า", "badge-neutral") : null, problemBadge(inc)]),
         el("h3", { text: ruleTitle(rule, inc.rule_id) }),
         el("div", { cls: "incident-meta muted" }, meta),
         v ? el("div", { cls: "incident-value", text: "ค่าล่าสุด: " + v + " · เกณฑ์ " + thresholdText(rule) }) : null,
@@ -360,7 +383,7 @@
           td(el("span", { text: ruleTitle(rule, inc.rule_id), title: inc.rule_id })),
           td(label("scope", inc.scope)),
           td(severityBadge(inc.severity)),
-          td(el("span", null, [stateBadge(inc.state), inc.data_stale ? " ข้อมูลล่าช้า" : ""])),
+          td(el("span", null, [stateBadge(inc.state), inc.data_stale ? " ข้อมูลล่าช้า" : "", problemBadge(inc)])),
           td(el("span", { text: thaiTime(inc.opened_at), title: ago(inc.opened_at) })),
           td(thaiTime(inc.acknowledged_at)),
           td(incidentButtons(inc)),
@@ -413,10 +436,11 @@
         body: JSON.stringify(Object.assign({ expected_revision: r.revision }, patch)),
       });
       toast(okMsg);
+      await loadAll();
     } catch (e) {
+      await loadAll();
       showBanner("แก้กฎไม่สำเร็จ: " + errorText(e));
     }
-    await loadAll();
   }
 
   async function dryRunRule(r) {
@@ -533,12 +557,14 @@
     try {
       const out = await apiFetch(`/api/v1/notify/routes/${encodeURIComponent(rt.id)}/test`, { method: "POST" });
       const kind = out && out.result && out.result.kind;
+      await loadAll();
       if (kind === "accepted") toast("ส่งทดสอบสำเร็จ: " + rt.destination_ref);
+      else if (kind === "simulated") toast("ทดสอบแบบจำลอง: ไม่มีข้อความเข้า LINE จริง");
       else showBanner("ส่งทดสอบไม่สำเร็จ (" + (kind || "ไม่ทราบผล") + ") ดูประวัติการส่ง");
     } catch (e) {
+      await loadAll();
       showBanner("ส่งทดสอบไม่สำเร็จ: " + errorText(e));
     }
-    await loadAll();
   }
 
   function renderRoutes() {
@@ -578,20 +604,88 @@
         ["สถานะเดิม", label("outbox", item.state)],
         ["ข้อความ", (item.payload && item.payload.text) || "-"],
       ],
-      warning: item.state === "UNKNOWN" ? "สถานะเดิมไม่ทราบผล ข้อความอาจเคยถึงปลายทางแล้ว การส่งซ้ำอาจทำให้ได้รับสองครั้ง" : "",
       confirmLabel: "ส่งซ้ำ",
     });
     if (!ans) return;
     try {
       await apiFetch(`/api/v1/notify/deliveries/${encodeURIComponent(item.id)}/retry`, { method: "POST" });
       toast("เข้าคิวส่งซ้ำแล้ว");
+      await loadAll();
     } catch (e) {
+      await loadAll();
       showBanner("ส่งซ้ำไม่สำเร็จ: " + errorText(e));
     }
-    await loadAll();
+  }
+
+  async function reconcileDelivery(item, delivered) {
+    const ans = await askAction({
+      title: delivered ? "ยืนยันว่าข้อความถึงแล้ว" : "ยืนยันว่าข้อความไม่ถึง แล้วส่งใหม่",
+      context: [
+        ["ปลายทาง", item.route_id],
+        ["ข้อความ", (item.payload && item.payload.text) || "-"],
+      ],
+      warning: delivered ? "" : "เปิดกลุ่ม LINE ดูก่อน ถ้าข้อความเคยถึงแล้ว การส่งใหม่จะทำให้ได้รับสองครั้ง",
+      noteLabel: "ตรวจจากที่ไหน (บันทึกในประวัติ)",
+      noteRequired: true,
+      confirmLabel: delivered ? "ถึงแล้ว" : "ไม่ถึง ส่งใหม่",
+      danger: !delivered,
+    });
+    if (!ans) return;
+    try {
+      await apiFetch(`/api/v1/notify/deliveries/${encodeURIComponent(item.id)}/reconcile`, {
+        method: "POST",
+        body: JSON.stringify({ delivered, reason: ans.note }),
+      });
+      toast(delivered ? "บันทึกว่าถึงแล้ว" : "เข้าคิวส่งใหม่แล้ว");
+      await loadAll();
+    } catch (e) {
+      await loadAll();
+      showBanner("บันทึกผลไม่สำเร็จ: " + errorText(e));
+    }
+  }
+
+  async function toggleSending() {
+    const pause = !state.sending.paused;
+    const held = state.outbox.filter((o) => o.state === "PENDING" || o.state === "RETRY_WAIT").length;
+    const ans = await askAction({
+      title: pause ? "หยุดส่งข้อความทั้งหมด" : "เปิดส่งข้อความอีกครั้ง",
+      context: [["ข้อความรอส่ง", held + " รายการ"]],
+      warning: pause
+        ? "จะไม่มีข้อความแจ้งเตือนออกไปเลยจนกว่าจะเปิดส่งอีกครั้ง ระบบยังตรวจและแสดงเหตุการณ์ในหน้านี้ตามเดิม"
+        : "ข้อความที่พักไว้จะถูกส่งออกไปทันที แม้เหตุการณ์จะผ่านไปแล้ว",
+      noteLabel: "เหตุผล (บันทึกในประวัติ)",
+      noteRequired: true,
+      confirmLabel: pause ? "หยุดส่ง" : "เปิดส่ง",
+      danger: pause,
+    });
+    if (!ans) return;
+    try {
+      await apiFetch("/api/v1/notify/sending", {
+        method: "POST",
+        body: JSON.stringify({ paused: pause, reason: ans.note }),
+      });
+      toast(pause ? "หยุดส่งทั้งหมดแล้ว" : "เปิดส่งแล้ว");
+      await loadAll();
+    } catch (e) {
+      await loadAll();
+      showBanner("เปลี่ยนสถานะการส่งไม่สำเร็จ: " + errorText(e));
+    }
+  }
+
+  function renderSending() {
+    const s = state.sending;
+    const btn = $("sendingBtn");
+    btn.textContent = s.paused ? "เปิดส่งอีกครั้ง…" : "หยุดส่งทั้งหมด…";
+    btn.className = "btn " + (s.paused ? "btn-primary" : "btn-danger-outline");
+    const note = $("sendingNote");
+    note.classList.toggle("hidden", !s.paused);
+    note.textContent = s.paused
+      ? "หยุดส่งทั้งหมดอยู่ ตั้งแต่ " + thaiTime(s.changed_at) + " โดย " + (s.changed_by || "-") + " · เหตุผล: " + (s.reason || "-")
+      : "";
   }
 
   function renderDeliveries() {
+    renderSending();
     const body = $("deliveriesBody");
     clearEl(body);
     if (!state.outbox.length) {
@@ -604,7 +698,14 @@
       const st = item.state;
       const cls = st === "ACCEPTED_BY_PROVIDER" ? "badge-ok" : st === "DEAD_LETTER" ? "badge-crit" : st === "UNKNOWN" ? "badge-warn" : "badge-neutral";
       const act = el("div", { cls: "btn-row" });
-      if (st === "DEAD_LETTER" || st === "UNKNOWN") {
+      if (st === "UNKNOWN") {
+        for (const [text, delivered] of [["ถึงแล้ว…", true], ["ไม่ถึง ส่งใหม่…", false]]) {
+          const b = el("button", { cls: "btn btn-ghost", text, attrs: { type: "button" } });
+          b.addEventListener("click", () => void reconcileDelivery(item, delivered));
+          act.appendChild(b);
+        }
+      }
+      if (st === "DEAD_LETTER") {
         const b = el("button", { cls: "btn btn-ghost", text: "ส่งซ้ำ…", attrs: { type: "button" } });
         b.addEventListener("click", () => void retryDelivery(item));
         act.appendChild(b);
@@ -614,7 +715,10 @@
         el("tr", null, [
           td(el("span", { text: thaiTime(item.next_attempt_at), title: item.id })),
           td(item.route_id),
-          td(badge(label("outbox", st), cls)),
+          td(el("div", null, [
+            badge(label("outbox", st), cls),
+            item.hold_reason ? el("div", { cls: "muted small", text: label("hold", item.hold_reason) }) : null,
+          ])),
           td(String(item.attempts)),
           td(el("span", { cls: "msg-preview", text: text.length > 90 ? text.slice(0, 90) + "…" : text, title: text })),
           td(act),
@@ -640,6 +744,8 @@
       ["ดึงข้อมูลล่าสุด", sch.lastCollectAt ? thaiTime(sch.lastCollectAt) + " · " + ago(sch.lastCollectAt) : "ยังไม่ได้ดึง", "info"],
       ["แหล่งข้อมูล NYFlow-Server", srcText, src && src !== "ok" ? "crit" : "ok"],
       ["ดึงพลาดติดกัน", String(sch.consecutiveCollectErrors ?? 0) + " ครั้ง", (sch.consecutiveCollectErrors || 0) > 0 ? "warn" : "ok"],
+      ["การส่งข้อความ", h.sending_paused ? "หยุดส่งทั้งหมดอยู่" : "เปิด", h.sending_paused ? "warn" : "ok"],
+      ["ส่งไม่ถึงหรือไม่ทราบผล", String(h.undelivered ?? 0) + " รายการ", (h.undelivered || 0) > 0 ? "crit" : "ok"],
       ["ข้อความค้างส่ง", String(h.outbox_backlog ?? 0) + (h.oldest_pending_age_sec ? " (เก่าสุด " + h.oldest_pending_age_sec + " วินาที)" : ""), (h.outbox_backlog || 0) > 0 ? "warn" : "ok"],
     ];
     for (const [k, v, tone] of items) {
@@ -689,7 +795,7 @@
         apiFetch("/api/v1/notify/routes").catch(() => []),
         apiFetch("/api/v1/notify/deliveries").catch(() => ({ outbox: [], logs: [] })),
       ]);
-      state = Object.assign(state, { incidents, rules, routes, outbox: deliveries.outbox || [] });
+      state = Object.assign(state, { incidents, rules, routes, outbox: deliveries.outbox || [], sending: summary.sending || { paused: false } });
       showBanner("");
 
       const open = incidents.filter((i) => i.state === "OPEN").length;
@@ -743,6 +849,7 @@
   });
   window.addEventListener("hashchange", route);
 
+  $("sendingBtn").addEventListener("click", () => void toggleSending());
   $("incidentFilter").addEventListener("change", renderIncidentsTable);
 
   $("connectBtn").addEventListener("click", () => {

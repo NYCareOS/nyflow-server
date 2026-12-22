@@ -1,6 +1,8 @@
 import type {
+  NotificationLogEntry,
   NotifyLogger,
   OutboundPayload,
+  OutboxRecord,
   ProviderSendResult,
 } from "./types.js";
 import { noopLogger } from "./types.js";
@@ -47,6 +49,13 @@ export class MockProviderAdapter implements ProviderAdapter {
   }
 }
 
+/** Used when no relay is set up: records what would be sent and says plainly that nothing was. */
+export class SimulatedProviderAdapter implements ProviderAdapter {
+  async send(args: { readonly idempotencyKey: string }): Promise<ProviderSendResult> {
+    return { kind: "simulated", providerRef: `simulated:${args.idempotencyKey}` };
+  }
+}
+
 export interface OutboxWorkerOptions {
   readonly store: NotifyStore;
   readonly adapter: ProviderAdapter;
@@ -57,23 +66,34 @@ export interface OutboxWorkerOptions {
   readonly maxBackoffSec?: number;
   readonly random?: () => number;
   readonly logger?: NotifyLogger;
+  /** Checked before each message so a shutdown does not start another send. */
+  readonly shouldStop?: () => boolean;
 }
 
 export interface WorkerTickResult {
   readonly claimed: number;
   readonly accepted: number;
+  readonly simulated: number;
   readonly retried: number;
   readonly deadLettered: number;
   readonly unknown: number;
 }
 
+type Settled = Pick<OutboxRecord, "state"> & {
+  readonly outcome: NotificationLogEntry["outcome"];
+  readonly providerRef: string | null;
+  readonly errorCategory: string | null;
+  readonly delaySec: number;
+};
+
 /**
- * FR-04 & FR-05: Processes one batch of claimable/lease-expired outbox rows.
- * - Re-checks outbound privacy gate before every send.
- * - Marks ACCEPTED_BY_PROVIDER (never marks incident acknowledged).
- * - Uses exponential backoff + jitter (honoring Retry-After) on transient errors.
- * - Moves permanent rejections or exhausted retries to DEAD_LETTER.
- * - Marks uncertain timeouts as UNKNOWN (requires operator review before resend).
+ * FR-04 & FR-05: Sends up to `batchSize` waiting messages, one at a time.
+ * - Takes one message, saves "sending started", sends, then saves the result and its log together.
+ *   Taking them one by one keeps a slow batch from outliving its lease.
+ * - Re-checks the outbound privacy gate before every send.
+ * - Exponential backoff + jitter (honoring Retry-After) only when the message surely did not arrive.
+ * - Anything uncertain (timeout, crash after sending started, adapter exception) becomes UNKNOWN and
+ *   waits for an operator; it is never resent automatically.
  */
 export async function processOutboxBatch(
   opts: OutboxWorkerOptions,
@@ -86,164 +106,106 @@ export async function processOutboxBatch(
   const baseBackoffSec = opts.baseBackoffSec ?? 15;
   const maxBackoffSec = opts.maxBackoffSec ?? 900;
   const rand = opts.random ?? Math.random;
+  const startedMs = Date.now();
+  const clock = () => new Date(Date.parse(nowIso) + (Date.now() - startedMs)).toISOString();
 
-  const claimed = await opts.store.claimOutboxBatch({
-    workerId: opts.workerId,
-    nowIso,
-    leaseSec,
-    limit: batchSize,
-  });
+  const totals = { claimed: 0, accepted: 0, simulated: 0, retried: 0, deadLettered: 0, unknown: 0 };
 
-  let accepted = 0;
-  let retried = 0;
-  let deadLettered = 0;
-  let unknown = 0;
+  for (const id of await opts.store.expireStartedSends(clock())) {
+    logger.warn("delivery_outcome_unknown", { outbox_id: id, error_category: "worker_lost_after_send_started" });
+    totals.unknown += 1;
+  }
 
-  for (const item of claimed) {
-    const attemptNo = item.attempts + 1;
-    const nowMs = Date.parse(nowIso);
-
-    // Final defense-in-depth privacy check before hitting any provider adapter
-    const check = validateOutboundPayload(item.payload);
-    if (!check.ok) {
-      await opts.store.updateOutboxState({
-        id: item.id,
-        state: "DEAD_LETTER",
-        attempts: attemptNo,
-        nextAttemptAt: nowIso,
-        leaseUntil: null,
-        leaseOwner: null,
-      });
-      await opts.store.appendNotificationLog({
-        outbox_id: item.id,
-        attempt_no: attemptNo,
-        outcome: "REJECTED",
-        provider_ref: null,
-        error_category: `privacy_gate:${check.reason}`,
-        attempted_at: nowIso,
-      });
-      deadLettered += 1;
-      continue;
-    }
-
-    const result = await opts.adapter.send({
-      payload: item.payload,
-      routeId: item.route_id,
-      idempotencyKey: item.idempotency_key,
-    });
-
+  const settle = (result: ProviderSendResult, attemptNo: number): Settled => {
     switch (result.kind) {
-      case "accepted": {
-        await opts.store.updateOutboxState({
-          id: item.id,
-          state: "ACCEPTED_BY_PROVIDER",
-          attempts: attemptNo,
-          nextAttemptAt: nowIso,
-          leaseUntil: null,
-          leaseOwner: null,
-        });
-        await opts.store.appendNotificationLog({
-          outbox_id: item.id,
-          attempt_no: attemptNo,
-          outcome: "ACCEPTED",
-          provider_ref: result.providerRef,
-          error_category: null,
-          attempted_at: nowIso,
-        });
-        accepted += 1;
-        break;
-      }
-
+      case "accepted":
+        return { state: "ACCEPTED_BY_PROVIDER", outcome: "ACCEPTED", providerRef: result.providerRef, errorCategory: null, delaySec: 0 };
+      case "simulated":
+        return { state: "SIMULATED", outcome: "SIMULATED", providerRef: result.providerRef, errorCategory: null, delaySec: 0 };
       case "retryable": {
-        const exhausted = attemptNo >= maxAttempts;
-        const computedDelay = Math.min(
-          maxBackoffSec,
-          baseBackoffSec * Math.pow(2, attemptNo - 1),
-        );
+        const computedDelay = Math.min(maxBackoffSec, baseBackoffSec * Math.pow(2, attemptNo - 1));
         const jitter = Math.floor(rand() * Math.max(1, computedDelay * 0.25));
-        const delaySec =
-          result.retryAfterSec !== undefined
-            ? Math.max(result.retryAfterSec, 1)
-            : computedDelay + jitter;
-        const nextAttemptAt = new Date(nowMs + delaySec * 1000).toISOString();
-
-        await opts.store.updateOutboxState({
-          id: item.id,
-          state: exhausted ? "DEAD_LETTER" : "RETRY_WAIT",
-          attempts: attemptNo,
-          nextAttemptAt,
-          leaseUntil: null,
-          leaseOwner: null,
-        });
-        await opts.store.appendNotificationLog({
-          outbox_id: item.id,
-          attempt_no: attemptNo,
+        return {
+          state: attemptNo >= maxAttempts ? "DEAD_LETTER" : "RETRY_WAIT",
           outcome: "RETRYABLE",
-          provider_ref: null,
-          error_category: result.errorCategory,
-          attempted_at: nowIso,
-        });
-        if (exhausted) {
-          deadLettered += 1;
-        } else {
-          retried += 1;
-        }
-        break;
+          providerRef: null,
+          errorCategory: result.errorCategory,
+          delaySec: result.retryAfterSec !== undefined ? Math.max(result.retryAfterSec, 1) : computedDelay + jitter,
+        };
       }
-
-      case "rejected": {
-        await opts.store.updateOutboxState({
-          id: item.id,
-          state: "DEAD_LETTER",
-          attempts: attemptNo,
-          nextAttemptAt: nowIso,
-          leaseUntil: null,
-          leaseOwner: null,
-        });
-        await opts.store.appendNotificationLog({
-          outbox_id: item.id,
-          attempt_no: attemptNo,
-          outcome: "REJECTED",
-          provider_ref: null,
-          error_category: result.errorCategory,
-          attempted_at: nowIso,
-        });
-        deadLettered += 1;
-        break;
-      }
-
-      case "unknown": {
-        // Timeout / unknown provider state: do NOT blindly retry; flag for operator review
-        await opts.store.updateOutboxState({
-          id: item.id,
-          state: "UNKNOWN",
-          attempts: attemptNo,
-          nextAttemptAt: nowIso,
-          leaseUntil: null,
-          leaseOwner: null,
-        });
-        await opts.store.appendNotificationLog({
-          outbox_id: item.id,
-          attempt_no: attemptNo,
-          outcome: "UNKNOWN",
-          provider_ref: null,
-          error_category: result.errorCategory,
-          attempted_at: nowIso,
-        });
-        logger.warn("delivery_outcome_unknown", {
-          outbox_id: item.id,
-          error_category: result.errorCategory,
-        });
-        unknown += 1;
-        break;
-      }
-
+      case "rejected":
+        return { state: "DEAD_LETTER", outcome: "REJECTED", providerRef: null, errorCategory: result.errorCategory, delaySec: 0 };
+      case "unknown":
+        return { state: "UNKNOWN", outcome: "UNKNOWN", providerRef: null, errorCategory: result.errorCategory, delaySec: 0 };
       default: {
         const _exhaustive: never = result;
         return _exhaustive;
       }
     }
+  };
+
+  while (totals.claimed < batchSize && !opts.shouldStop?.()) {
+    const [item] = await opts.store.claimOutboxBatch({ workerId: opts.workerId, nowIso: clock(), leaseSec, limit: 1 });
+    if (!item?.claim_token) break;
+    totals.claimed += 1;
+    const claimToken = item.claim_token;
+    const attemptNo = item.attempts + 1;
+    const attemptedAt = clock();
+
+    // Final defense-in-depth privacy check before hitting any provider adapter
+    const check = validateOutboundPayload(item.payload);
+    let result: ProviderSendResult;
+    if (!check.ok) {
+      result = { kind: "rejected", errorCategory: `privacy_gate:${check.reason}` };
+    } else {
+      if (!(await opts.store.markSendStarted({ id: item.id, claimToken, nowIso: attemptedAt, leaseSec }))) {
+        logger.warn("delivery_claim_lost", { outbox_id: item.id, before_send: true });
+        continue;
+      }
+      try {
+        result = await opts.adapter.send({
+          payload: item.payload,
+          routeId: item.route_id,
+          idempotencyKey: item.idempotency_key,
+        });
+      } catch {
+        result = { kind: "unknown", errorCategory: "adapter_error_unknown" };
+      }
+    }
+
+    const s = settle(result, attemptNo);
+    const saved = await opts.store.finishOutbox({
+      id: item.id,
+      claimToken,
+      state: s.state,
+      attempts: attemptNo,
+      nextAttemptAt: new Date(Date.parse(clock()) + s.delaySec * 1000).toISOString(),
+      log: {
+        outbox_id: item.id,
+        attempt_no: attemptNo,
+        outcome: s.outcome,
+        provider_ref: s.providerRef,
+        error_category: s.errorCategory,
+        attempted_at: attemptedAt,
+      },
+    });
+    if (!saved) {
+      // Our lease ran out while sending; another worker already recorded the row as UNKNOWN.
+      logger.warn("delivery_claim_lost", { outbox_id: item.id, outcome: s.outcome });
+      continue;
+    }
+    if (s.state === "ACCEPTED_BY_PROVIDER") totals.accepted += 1;
+    else if (s.state === "SIMULATED") totals.simulated += 1;
+    else if (s.state === "RETRY_WAIT") totals.retried += 1;
+    else if (s.state === "DEAD_LETTER") totals.deadLettered += 1;
+    else if (s.state === "UNKNOWN") totals.unknown += 1;
+    if (s.state === "UNKNOWN" || s.state === "DEAD_LETTER") {
+      logger.warn(s.state === "UNKNOWN" ? "delivery_outcome_unknown" : "delivery_failed", {
+        outbox_id: item.id,
+        error_category: s.errorCategory,
+      });
+    }
   }
 
-  return { claimed: claimed.length, accepted, retried, deadLettered, unknown };
+  return totals;
 }

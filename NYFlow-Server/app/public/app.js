@@ -7,6 +7,7 @@ const dFull = s => `${dt(s).getUTCDate()} ${MO[dt(s).getUTCMonth()]} ${dt(s).get
 const bars = (a, l) => { const mx = Math.max(...a, 5), z = v => v === -2 ? 5 : Math.max(v, 2); return `<div class="bars">${a.map((v, i) => `<div><span>${f(v)}</span><i style="height:${v ? Math.max(3, Math.round(72 * z(v) / mx)) : 0}%"></i><span>${l[i]}</span></div>`).join("")}</div>`; };
 const stack = (a, t, c = ["c0", "c1", "c2", "c3"]) => `<div class="stack">${t > 0 ? a.map((v, i) => v <= 0 ? "" : `<i class="${c[i]}" style="width:${100 * v / t}%" title="${f(v)} ครั้ง">${v / t >= .09 ? p(v, t) : ""}</i>`).join("") : ""}${a.some(v => v < 0) ? '<i class="cx">จำนวนน้อย</i>' : ""}</div>`;
 const leg = a => `<div class="leg">${a.map(([c, t]) => `<span><i class="${c}"></i>${t}</span>`).join("")}</div>`;
+const PART = { out: "หลังรับบริการไปไหน", wait: "คิว OPD", er: "ER", appt: "วันนัด", admit: "หอผู้ป่วย", disch: "หอผู้ป่วย", census: "หอผู้ป่วย", start: "หอผู้ป่วย", lab: "แล็บ", xr: "เอกซเรย์", img: "เอกซเรย์", rx: "ใบสั่งยา", cash: "ใบเสร็จ", dent: "ทันตกรรม" };
 const card = (title, ok, body) => `<div class="card"><h2>${title}</h2>${ok ? body() : '<p class="mut">ดึงข้อมูลส่วนนี้ไม่ได้ในรอบล่าสุด ส่วนอื่นใช้ได้ตามปกติ</p>'}</div>`;
 const table = (h, rows) => `<div class="scroll" tabindex="0"><table><thead><tr>${h.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
@@ -19,11 +20,12 @@ function scanBody(s) {
   const note = s.state === "error" ? '<div class="msg bad">ตัวรับสแกนไม่ทำงาน แจ้ง IT กล่องจะเก็บรายการไว้ส่งใหม่เอง</div>'
     : s.state === "degraded" ? '<div class="msg warn">จับคู่เวลากับฐานข้อมูลไม่ได้ชั่วคราว กล่องยังสแกนได้ ตัวเลขอาจยังไม่ครบ</div>' : "";
   const rooms = s.rooms.filter(r => ROOM[r]), days = live ? s.days.slice(-1) : s.days.slice(0, -1), min = v => v === null ? "ซ่อน" : `${f(v)} นาที`;
-  const rows = days.flatMap(d => rooms.filter(r => live || d[r]?.n).map(r => { const x = d[r], name = live ? ROOM[r][0] : `${dShort(d.day)} ${ROOM[r][0]}`;
-    return !x?.n ? [name, "ยังไม่มี", "—", "—", "—"] : x.n < 5 ? [name, "&lt;5", "ซ่อน", "ซ่อน", "ซ่อน"] : [name, f(x.n), `<strong>${min(x.med)}</strong>`, `${f(x.p25)}-${min(x.p75)}`, min(x.p80)]; }));
+  const left = x => x?.left === undefined || x.left === null ? "—" : x.left < 0 ? "มีบางส่วน" : x.left && x.n >= 5 ? `${f(x.left)} (${p(x.left, x.left + x.n)})` : f(x.left);
+  const rows = days.flatMap(d => rooms.filter(r => live || d[r] && (d[r].n || d[r].left)).map(r => { const x = d[r], name = live ? ROOM[r][0] : `${dShort(d.day)} ${ROOM[r][0]}`;
+    return [...(!x?.n ? [name, "ยังไม่มี", "—", "—", "—"] : x.n < 5 ? [name, "&lt;5", "ซ่อน", "ซ่อน", "ซ่อน"] : [name, f(x.n), `<strong>${min(x.med)}</strong>`, `${f(x.p25)}-${min(x.p75)}`, min(x.p80)]), left(x)]; }));
   if (!s.days.length) return note || '<p class="mut">ยังไม่มีข้อมูลจากการสแกน</p>';
-  return note + (rows.length ? table([live ? "จุด" : "วันและจุด", "ครั้งที่วัดได้", "ค่ากลาง (Median)", "ช่วงกลาง (P25-P75)", "8 ใน 10 ครั้งไม่เกิน (P80)"], rows) : `<p class="mut">ยังไม่มีผลสแกนใน 7 วันที่ผ่านมา</p>`)
-    + `<p class="mut" style="margin-top:8px">${rooms.map(r => `${ROOM[r][0]}: ${ROOM[r][1]}`).join(" · ")}<br>นับเฉพาะรายการที่สแกนและจับคู่เวลาได้ ไม่ใช่ผู้รับบริการทั้งหมด${rooms.includes("pharmacy") ? " นิยามของห้องยายังเป็นแบบชั่วคราวจนกว่าจะตรวจกับหน้างาน" : ""}${s.updatedAt ? ` · อัปเดต ${when(s.updatedAt)}` : ""}</p>`;
+  return note + (rows.length ? table([live ? "จุด" : "วันและจุด", "ครั้งที่วัดได้", "ค่ากลาง (Median)", "ช่วงกลาง (P25-P75)", "8 ใน 10 ครั้งไม่เกิน (P80)", "ไม่ได้นำมานับ"], rows) : `<p class="mut">ยังไม่มีผลสแกนใน 7 วันที่ผ่านมา</p>`)
+    + `<p class="mut" style="margin-top:8px">${rooms.map(r => `${ROOM[r][0]}: ${ROOM[r][1]}`).join(" · ")}<br>นับเฉพาะรายการที่สแกนและจับคู่เวลาได้ ไม่ใช่ผู้รับบริการทั้งหมด "ไม่ได้นำมานับ" คือหาใบยาหรือการลงทะเบียนไม่พบ เวลาผิดลำดับ หรือมาหลายครั้งจนบอกไม่ได้ว่าเป็นครั้งไหน${rooms.includes("pharmacy") ? " นิยามของห้องยายังเป็นแบบชั่วคราวจนกว่าจะตรวจกับหน้างาน" : ""}${s.updatedAt ? ` · อัปเดต ${when(s.updatedAt)}` : ""}</p>`;
 }
 function drawScan(force) {
   let body; try { body = scanBody(D?.scan); } catch { body = '<p class="mut">แสดงผลสแกนไม่ได้ ส่วนอื่นใช้ได้ตามปกติ</p>'; }
@@ -75,8 +77,10 @@ function banner() {
     const why = { writable: "หยุดดึงข้อมูล: บัญชีฐานข้อมูลนี้มีสิทธิ์เกินอ่านอย่างเดียว แจ้ง IT", login: "เข้าฐานข้อมูลไม่ได้: ชื่อผู้ใช้ รหัสผ่าน หรือสิทธิ์ไม่ถูกต้อง แจ้ง IT", key: "ฐานเป็น MySQL 8 ต้องใส่ DB_PUBLIC_KEY ก่อน แจ้ง IT", network: "ต่อฐานข้อมูลไม่ได้ ระบบจะลองใหม่เอง", other: "ดึงข้อมูลไม่สำเร็จ ระบบจะลองใหม่เอง" }[s.error];
     if (why) m.push(["bad", why + "." + keep]); else if (s.stopped) m.push(["bad", "การดึงข้อมูลหยุดนานผิดปกติ." + keep]);
     if (D.today && D.today.from !== s.now.slice(0, 10)) m.push(["bad", `ยังไม่มีข้อมูลของวันนี้ หน้าแรกเป็นข้อมูลวันที่ ${dFull(D.today.from)}`]);
-    else if (!s.error && s.stale) m.push(["warn", s.latest ? `ไม่มีรายการใหม่มา ${s.latestAge} นาที อาจไม่มีผู้ป่วย หรือฐานสำรองหยุดอัปเดต` : "ไม่พบรายการใหม่ตั้งแต่เมื่อวาน ฐานสำรองอาจหยุดอัปเดต"]);
-    if ((live ? D.today : D.week)?.balanced === false) m.push(["warn", "ยอดบางส่วนไม่ตรงกัน โปรดตรวจก่อนนำไปใช้"]);
+    else if (!s.error && s.stale) m.push(["warn", s.lag === -1 ? "ฐานสำรองหยุดรับข้อมูลจากฐานหลัก แจ้ง IT ตัวเลขอาจไม่ใช่ปัจจุบัน" : s.lag > 0 ? `ฐานสำรองตามหลังฐานหลัก ${Math.round(s.lag / 60)} นาที` : s.latest ? `ไม่มีรายการใหม่มา ${s.latestAge} นาที อาจไม่มีผู้ป่วย หรือฐานสำรองหยุดอัปเดต` : "ไม่พบรายการใหม่ตั้งแต่เมื่อวาน ฐานสำรองอาจหยุดอัปเดต"]);
+    const R = live ? D.today : D.week, lost = [...new Set((R?.missing || []).map(k => PART[k] || "ส่วนอื่น"))];
+    if (R?.balanced === false) m.push(["warn", "ยอดบางส่วนไม่ตรงกัน โปรดตรวจก่อนนำไปใช้"]);
+    if (lost.length || R?.balanced === null) m.push(["warn", `ข้อมูลไม่ครบ${lost.length ? ` ดึงไม่ได้: ${lost.join(", ")}` : ""}${R.balanced === null ? " จึงยังตรวจไม่ได้ว่ายอดกระทบกันครบ" : ""}`]);
   }
   const html = m.map(([c, t]) => `<div class="msg ${c}">${t}</div>`).join("");
   if ($("alert").innerHTML !== html) $("alert").innerHTML = html;

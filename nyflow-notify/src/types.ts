@@ -43,6 +43,8 @@ export const OutboxStateSchema = z.enum([
   "PENDING",
   "PROCESSING",
   "ACCEPTED_BY_PROVIDER",
+  /** Handled by a mock sender or a relay in dry-run mode: nothing reached LINE. */
+  "SIMULATED",
   "RETRY_WAIT",
   "UNKNOWN",
   "DEAD_LETTER",
@@ -137,7 +139,11 @@ export interface AlertIncident {
   readonly last_valid_observed_at: string | null;
   readonly last_notified_at: string | null;
   readonly data_stale: boolean;
+  /** Set when the incident could not be put in the send queue; shown on the console. */
+  readonly delivery_problem?: DeliveryProblem | null;
 }
+
+export type DeliveryProblem = "no_route" | "privacy_blocked";
 
 export interface AlertEvent {
   readonly id: string;
@@ -158,6 +164,9 @@ export interface NotificationRoute {
   readonly approved_by: string | null;
   readonly sandbox: boolean;
   readonly enabled: boolean;
+  /** Goes up every time the destination, channel, unit, severity or sandbox flag changes. */
+  readonly version?: number;
+  readonly channel_enabled?: boolean;
 }
 
 export interface OutboxRecord {
@@ -171,6 +180,27 @@ export interface OutboxRecord {
   readonly next_attempt_at: string;
   readonly lease_until: string | null;
   readonly lease_owner: string | null;
+  /** Fencing token of the current claim; a worker that lost its lease no longer matches it. */
+  readonly claim_token?: string | null;
+  /** Saved before the message leaves; if the lease then expires, the result is unknown. */
+  readonly send_started_at?: string | null;
+  /** Why a waiting row is not being sent; filled in when the queue is read. */
+  readonly hold_reason?: HoldReason | null;
+}
+
+export type HoldReason =
+  | "sending_paused"
+  | "channel_disabled"
+  | "route_disabled"
+  | "rule_disabled"
+  | "rule_dry_run";
+
+/** Kill switch for all outbound messages. */
+export interface SendingControl {
+  readonly paused: boolean;
+  readonly reason: string | null;
+  readonly changed_by: string | null;
+  readonly changed_at: string | null;
 }
 
 export interface OutboundPayload {
@@ -185,7 +215,7 @@ export interface OutboundPayload {
 export interface NotificationLogEntry {
   readonly outbox_id: string;
   readonly attempt_no: number;
-  readonly outcome: "ACCEPTED" | "RETRYABLE" | "REJECTED" | "UNKNOWN";
+  readonly outcome: "ACCEPTED" | "SIMULATED" | "RETRYABLE" | "REJECTED" | "UNKNOWN";
   readonly provider_ref: string | null;
   readonly error_category: string | null;
   readonly attempted_at: string;
@@ -208,6 +238,7 @@ export interface Actor {
 
 export type ProviderSendResult =
   | { readonly kind: "accepted"; readonly providerRef: string }
+  | { readonly kind: "simulated"; readonly providerRef: string }
   | {
       readonly kind: "retryable";
       readonly errorCategory: string;
