@@ -214,6 +214,7 @@
 
 <script src="/auth.js"></script>
 <script src="/presence.js"></script>
+<script src="/staff.js"></script>
 <script>
 const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
 const $ = id => document.getElementById(id);
@@ -263,13 +264,10 @@ function addSessionLog(card) {
   ).join('');
 }
 
+const STAFF = nyStaff(WS);
 async function api(path, body) {
-  const res = await fetch(path, body === undefined ? undefined : {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body)
-  });
-  return res.json();
+  if (body !== undefined) return STAFF.send(path, {workstation_id: WS, ...body});
+  return (await fetch(path)).json();
 }
 
 async function loadCards() {

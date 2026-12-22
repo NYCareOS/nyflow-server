@@ -24,11 +24,13 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def reply(self, body, ctype="application/json", code=200):
+    def reply(self, body, ctype="application/json", code=200, extra=()):
         self.send_response(code)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for k, v in extra:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -74,7 +76,8 @@ class H(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self.connection.close()
             if u.path != "/api/events":
-                return self.reply(r.read(), r.getheader("Content-Type", "text/plain").split(";")[0], r.status)
+                return self.reply(r.read(), r.getheader("Content-Type", "text/plain").split(";")[0], r.status,
+                                  [(k, v) for k, v in r.getheaders() if k in ("Set-Cookie", "X-Staff-Required", "X-Login-Required", "Location")])
             self.send_response(r.status)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()

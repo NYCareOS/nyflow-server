@@ -203,6 +203,7 @@
 </main>
 <script src="/auth.js"></script>
 <script src="/presence.js"></script>
+<script src="/staff.js"></script>
 <script>
 const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
 const $ = id => document.getElementById(id);
@@ -321,8 +322,8 @@ function cardDetail(c) {
   const L = [...(id ? [id] : []), `มาถึง ${dhm(e.arrived_at)}${QUALITY[e.arrived_time_quality] ? ' (ประมาณการ)' : ''} · จุด ${LOCATIONS[e.current_location] || e.current_location}`];
   if (e.current_acuity) {
     const h = e.history[0];
-    L.push(`ESI เดิม: ${acuityName(e.current_acuity)}` + (h ? ` เมื่อ ${dhm(h.triaged_at)}` : ' (ไม่มีเวลาบันทึกเดิม)'));
-    if (e.history.length > 1) L.push('ประวัติ: ' + [...e.history].reverse().map(x => `${x.esi} (${hm(x.triaged_at)})`).join(' → '));
+    L.push(`ESI เดิม: ${acuityName(e.current_acuity)}` + (h ? ` เมื่อ ${dhm(h.triaged_at)}${h.recorded_by ? ' โดย ' + h.recorded_by : ''}` : ' (ไม่มีเวลาบันทึกเดิม)'));
+    if (e.history.length > 1) L.push('ประวัติ: ' + [...e.history].reverse().map(x => `${x.esi} (${hm(x.triaged_at)}${x.recorded_by ? ' ' + x.recorded_by : ''})`).join(' → '));
   } else L.push('ยังไม่เคยคัดกรอง');
   if (e.is_old) L.push('ระวัง: รายการนี้เปิดค้างเกิน 12 ชั่วโมง บัตรอาจเป็นของผู้ป่วยรายก่อน');
   if (e.is_other_location) L.push('ระวัง: รายการนี้ไม่ได้อยู่ที่ ER');
@@ -502,32 +503,51 @@ function backTime() {
   return d.toISOString();
 }
 
+// ผลที่ยังไม่รู้ว่าบันทึกหรือไม่: ให้ลองซ้ำด้วยรหัสเดิม และเป็นชื่อคนที่กดครั้งแรกเสมอ
+const UNSURE = ['NETWORK','ERROR','NOT_INSTALLED','STAFF_CHANGED'];
+let pressedBy = {};
+// เปลี่ยนคนหรือหมดเวลาใช้งาน: ล้างสิ่งที่คนก่อนเลือกค้างไว้ ยกเว้นรายการที่ยังไม่รู้ผล
+const STAFF = nyStaff(WS, (now, before) => {
+  if (!before || S.mode === 'idle' || S.mode === 'saving' || (S.mode === 'error' && S.retry)) return;
+  show({mode:'idle', note:'เปลี่ยนผู้ใช้งานหรือหมดเวลา ล้างรายการที่ยังไม่บันทึกแล้ว'});
+});
 async function post(path, body) {
-  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
-  try {
-    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal:ctl.signal});
-    return await r.json();
-  } catch { return {ok:false, outcome:'NETWORK', message:'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ'}; }
-  finally { clearTimeout(t); }
+  const key = body.idempotency_key;
+  let r;
+  if (pressedBy[key]) body.staff_id = pressedBy[key];
+  try { r = await STAFF.send(path, body, 8000); }
+  catch { r = {ok:false, outcome:'NETWORK', message:'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ'}; }
+  if (UNSURE.includes(r.outcome)) { if (body.staff_id) pressedBy[key] = body.staff_id; } else delete pressedBy[key];
+  return r;
 }
 
 // คำขอเดิมส่งซ้ำด้วยรหัสเดิมเสมอ จึงไม่เกิดรายการซ้ำแม้เน็ตหลุดหลังบันทึก
 // เคสไม่มีบัตรไม่มีอะไรให้แตะเทียบ จึงจำคำขอไว้ในเครื่องจนกว่าจะได้คำตอบ เผื่อไฟดับหรือหน้าจอรีโหลดกลางทาง
 const PENDING = 'nyflow-pending-' + WS;
 function remember(v) { try { v ? localStorage.setItem(PENDING, JSON.stringify(v)) : localStorage.removeItem(PENDING); } catch {} }
-const resetAll = () => { remember(null); show({mode:'idle'}); };
+const resetAll = () => { remember(null); pressedBy = {}; show({mode:'idle'}); };
 async function save(path, body, ctx) {
   show({mode:'saving', keepFields:true});
-  if (path === '/api/triage/record-no-card') remember({path, body, ctx, at:Date.now()});
+  const noCard = path === '/api/triage/record-no-card';
+  if (noCard) {
+    // จำชื่อผู้กดไว้กับคำขอก่อนส่ง ไฟดับแล้วคนอื่นเปิดเครื่องต่อจะบันทึกแทนไม่ได้
+    if (!body.staff_id) {
+      const id = await STAFF.ensure();
+      if (id === null) return show({mode:'idle', note:'ยังไม่ได้ล็อกอิน จึงยังไม่บันทึก เริ่มใหม่ได้เลย'});
+      if (id) body.staff_id = id;
+    }
+    remember({path, body, ctx, at:Date.now()});
+  }
   const r = await post(path, body);
-  if (!['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome)) remember(null);
+  if (r.outcome === 'STAFF_CANCEL') { remember(null); return show({mode:'idle', note:r.message + ' เริ่มใหม่ได้เลย'}); }
+  if (!UNSURE.includes(r.outcome)) remember(null);
   if (r.ok) return success(r);
   if (r.outcome === 'CONFIRM_REQUIRED') return show({...ctx, mode:'confirm', kind: r.confirm.includes('merge') ? 'merge' : '', card:{...ctx.card, ...r.card}, keepFields:true}, 90);
   if (r.outcome === 'STALE' && r.card) return show({mode:'card', card:r.card, note:r.message}, 90);
   if (r.outcome === 'INVALID_TIME' && ctx.card) return show({mode:'card', card:ctx.card, note:r.message, keepFields:true, showTime:true}, 90);
   if (r.outcome === 'INVALID_TIME') return show({mode:'armed', esi:ctx.esi, key:newKey(), note:r.message, keepFields:true, showTime:true}, 60);
   if (ctx.item && ['CARD_IN_USE','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'link', item:ctx.item, note:r.message}, 60);
-  const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome) ? () => save(path, body, ctx) : null;
+  const retry = UNSURE.includes(r.outcome) ? () => save(path, body, ctx) : null;
   show({mode:'error', title:'ยังไม่ยืนยันการบันทึก', detail:r.message || 'เกิดข้อผิดพลาด', retry, keepFields:true});
 }
 
@@ -590,7 +610,7 @@ async function saveSwitch() {
   }
   if (['CARD_IN_USE','SAME_CARD','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'switch', card, reason, note:r.message}, 60);
   if (r.outcome === 'STALE') return show({mode:'card', card:r.card, note:r.message}, 90);
-  const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome) ? () => { S = {mode:'confirm', kind:'switch', card, newCard, reason, key}; saveSwitch(); } : null;
+  const retry = UNSURE.includes(r.outcome) ? () => { S = {mode:'confirm', kind:'switch', card, newCard, reason, key}; saveSwitch(); } : null;
   show({mode:'error', title:'ยังไม่ยืนยันการเปลี่ยนบัตร', detail:r.message || 'เกิดข้อผิดพลาด', retry});
 }
 
@@ -642,7 +662,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function listItem(x, link) {
-  const tags = [x.previous_acuity ? `เดิม ${x.previous_acuity.replace('-', ' ')}` : '', x.times > 1 ? `คัดกรอง ${x.times} ครั้ง` : '', QUALITY[x.time_quality] || '', x.reason || '']
+  const tags = [x.previous_acuity ? `เดิม ${x.previous_acuity.replace('-', ' ')}` : '', x.times > 1 ? `คัดกรอง ${x.times} ครั้ง` : '', QUALITY[x.time_quality] || '', x.reason || '', x.recorded_by ? 'โดย ' + x.recorded_by : '']
     .filter(Boolean).map(esc).join(' · ');
   const reg = x.status === 'closed' && x.disposition
     ? `ออก ER (${DISP_LABEL[x.disposition] || x.disposition})`
@@ -858,7 +878,7 @@ async function submitDepart(card, disp, delayReason, delayNote, key, cardResult)
     show({mode:'card', card, showDepart:true, requireDelay:true, delayMins:r.er_los_minutes, keepFields:true}, 90);
     $('delayErr').textContent = r.message || 'กรุณาเลือกสาเหตุที่อยู่ใน ER เกิน 2 ชม.';
   } else {
-    const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome)
+    const retry = UNSURE.includes(r.outcome)
       ? () => submitDepart(card, disp, delayReason, delayNote, idem, cardResult)
       : null;
     show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ', retry, keepFields:true});

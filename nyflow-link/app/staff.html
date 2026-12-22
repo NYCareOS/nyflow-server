@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>บัญชีเจ้าหน้าที่ ER · NYFlow</title>
+<style>
+  * { box-sizing:border-box; }
+  body { font-family:system-ui,-apple-system,"Noto Sans Thai","Leelawadee UI",sans-serif; margin:0; background:#f1f5f9; color:#0f172a; font-size:15px; line-height:1.45; }
+  header { background:#fff; border-bottom:1px solid #cbd5e1; padding:10px 20px; display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:space-between; }
+  a { color:#1d4ed8; font-weight:600; }
+  main { max-width:960px; margin:0 auto; padding:16px 16px 40px; display:grid; gap:14px; }
+  section { background:#fff; border:1px solid #cbd5e1; border-radius:12px; padding:16px 18px; }
+  h1 { font-size:20px; margin:0; } h2 { font-size:17px; margin:0 0 8px; }
+  .muted { color:#475569; font-size:14px; }
+  form { display:flex; gap:10px; flex-wrap:wrap; align-items:end; }
+  form label { font-size:14px; font-weight:600; } form input:not([type=checkbox]) { display:block; margin-top:4px; min-height:44px; padding:8px 10px; border:1px solid #64748b; border-radius:8px; font:inherit; }
+  .check { display:flex; align-items:center; gap:8px; min-height:44px; } .check input { width:18px; height:18px; }
+  button { border:1px solid #94a3b8; background:#fff; color:#0f172a; border-radius:8px; padding:8px 14px; min-height:44px; font:inherit; font-weight:600; cursor:pointer; }
+  button.main { background:#0f172a; color:#fff; border-color:#0f172a; }
+  .scroll { overflow-x:auto; } table { border-collapse:collapse; width:100%; } th, td { text-align:left; padding:8px 10px; border-bottom:1px solid #e2e8f0; vertical-align:middle; } th { font-size:13px; color:#475569; }
+  td.act { white-space:nowrap; } td.act button { margin-right:6px; }
+  .off { color:#64748b; }
+  #pin { border:2px solid #15803d; background:#f0fdf4; } #pin b { font-size:28px; letter-spacing:.12em; }
+  #msg { color:#b91c1c; font-weight:700; } #msg:empty { display:none; }
+</style>
+</head>
+<body>
+<header><h1>บัญชีเจ้าหน้าที่ ER</h1><a href="/triage" id="back">กลับหน้าคัดกรอง</a></header>
+<main>
+  <div id="msg" role="alert"></div>
+  <section id="pin" hidden aria-live="polite"><div id="pinWho"></div><b id="pinValue"></b>
+    <div class="muted">แสดงครั้งเดียว บอกเจ้าตัวเท่านั้น เจ้าตัวต้องตั้ง PIN ใหม่ตอนเข้าครั้งแรก</div><button id="pinDone" type="button" style="margin-top:8px">บอกแล้ว ซ่อน</button></section>
+  <section><h2>เพิ่มเจ้าหน้าที่</h2>
+    <form id="add"><label>รหัสเจ้าหน้าที่ (ตัวเลข)<input id="code" inputmode="numeric" maxlength="10" autocomplete="off" required></label>
+      <label>ชื่อที่แสดงบนหน้าจอ<input id="name" maxlength="80" autocomplete="off" required></label>
+      <label class="check"><input id="sup" type="checkbox">หัวหน้าเวร (จัดการบัญชีได้)</label><button class="main">เพิ่ม</button></form></section>
+  <section><h2>บัญชีทั้งหมด</h2><div class="scroll"><table><thead><tr><th>รหัส</th><th>ชื่อ</th><th>สถานะ</th><th>เข้าล่าสุด</th><th></th></tr></thead><tbody id="rows"></tbody></table></div></section>
+  <section><h2>การเข้าใช้ล่าสุด</h2><div class="scroll"><table><tbody id="log"></tbody></table></div></section>
+</main>
+<script src="/auth.js"></script>
+<script src="/staff.js"></script>
+<script>
+const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
+const $ = id => document.getElementById(id);
+const when = t => t ? new Date(t).toLocaleString('th-TH', {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}) : '-';
+const EVENTS = {login:'เข้าใช้งาน', logout:'ออก', login_failed:'ใส่ PIN ผิด', login_locked:'ลองเข้าตอนบัญชีพัก', login_unknown:'รหัสเจ้าหน้าที่ไม่มีในระบบ', login_disabled:'ลองเข้าบัญชีที่ปิดแล้ว',
+  pin_changed:'ตั้ง PIN ใหม่', pin_reset:'รีเซ็ต PIN', account_added:'เพิ่มบัญชี', disabled:'ปิดบัญชี', enabled:'เปิดบัญชี',
+  write_denied:'พยายามบันทึกโดยไม่ล็อกอิน', write_other_person:'กันบันทึกในชื่อคนอื่น', admin_denied:'ไม่มีสิทธิ์จัดการบัญชี'};
+const row = (...cells) => { const tr = document.createElement('tr'); for (const c of cells) { const td = document.createElement('td'); td.append(...[].concat(c)); tr.append(td); } return tr; };
+const btn = (text, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = text; b.onclick = fn; return b; };
+const hidePin = () => { $('pin').hidden = true; $('pinValue').textContent = ''; };
+const STAFF = nyStaff(WS, (now, before) => { hidePin(); $('rows').replaceChildren(); $('log').replaceChildren(); if (now) load(); });
+$('back').href = '/triage?ws=' + encodeURIComponent(WS);
+$('pinDone').onclick = hidePin;
+
+async function act(path, body) {
+  $('msg').textContent = ''; hidePin();
+  let r;
+  try { r = await STAFF.send('/api/staff/admin/' + path, {workstation_id: WS, ...body}); } catch { r = {ok:false, message:'ติดต่อระบบไม่ได้'}; }
+  if (!r.ok) $('msg').textContent = r.message || 'ทำรายการไม่สำเร็จ';
+  if (r.temp_pin) { $('pinWho').textContent = `PIN ชั่วคราวของรหัส ${r.staff_code}`; $('pinValue').textContent = r.temp_pin; $('pin').hidden = false; }
+  return r;
+}
+let loading = false;
+async function load() {
+  if (loading) return;
+  loading = true;
+  let r;
+  try { r = await STAFF.send('/api/staff/admin/list', {workstation_id: WS}); } catch { r = {ok:false, message:'ติดต่อระบบไม่ได้'}; }
+  loading = false;
+  if (!r.ok) { $('msg').textContent = r.message || 'โหลดไม่ได้'; return; }
+  $('msg').textContent = '';
+  $('rows').replaceChildren(...r.accounts.map(a => {
+    const state = !a.active ? 'ปิดใช้งาน' : a.locked ? 'พักชั่วคราวเพราะใส่ PIN ผิด' : a.must_change ? 'รอเจ้าตัวตั้ง PIN' : 'ใช้งานได้';
+    const tr = row(a.staff_code, a.name + (a.supervisor ? ' (หัวหน้าเวร)' : ''), state, when(a.last_login), [
+      ...(a.active ? [btn('รีเซ็ต PIN', async () => { if (confirm(`รีเซ็ต PIN ของ ${a.name}? PIN เดิมจะใช้ไม่ได้ทันที`)) { const x = await act('reset', {code: a.staff_code}); if (x.ok) load(); } })] : []),
+      btn(a.active ? 'ปิดบัญชี' : 'เปิดบัญชี', async () => { if (!a.active || confirm(`ปิดบัญชี ${a.name}? จะถูกให้ออกทันที ประวัติเดิมยังอยู่`)) { const x = await act('active', {code: a.staff_code, active: !a.active}); if (x.ok) load(); } })]);
+    tr.lastChild.className = 'act'; if (!a.active) tr.className = 'off';
+    return tr;
+  }));
+  $('log').replaceChildren(...r.audit.map(x => row(when(x.at), EVENTS[x.event] || x.event, x.name || x.by || '-', x.by && x.name && x.by !== x.name ? 'โดย ' + x.by : '', x.workstation_id || '')));
+}
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  const r = await act('add', {code: $('code').value, name: $('name').value, supervisor: $('sup').checked});
+  if (r.ok) { $('add').reset(); load(); }
+};
+load();
+</script>
+</body>
+</html>

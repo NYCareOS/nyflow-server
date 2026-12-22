@@ -92,6 +92,8 @@ services:
       LINK_CODE_ER: ${LINK_CODE_ER:-}
       LINK_CODE_REG: ${LINK_CODE_REG:-}
       LINK_ALLOWED_IPS: ${LINK_ALLOWED_IPS:-}
+      LINK_STAFF_LOGIN: ${LINK_STAFF_LOGIN:-}
+      LINK_STAFF_IDLE_MIN: ${LINK_STAFF_IDLE_MIN:-}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
       # ER uses the pharmacy scan account (nyflow_scan_ro) unless LINK_HIWIN_* override it
       LINK_HIWIN_PORT: ${LINK_HIWIN_PORT:-${DB_PORT:-3306}}

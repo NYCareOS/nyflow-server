@@ -20,9 +20,10 @@ MAX_FAILS, FAIL_WINDOW_S = 5, 300
 POINT_NAMES = {"er": "ห้องฉุกเฉิน (ER)", "reg": "ห้องบัตร"}
 HOME = {"er": "/triage", "reg": "/"}
 # Paths that need no cookie: login itself, health for Docker, and bridge calls that carry their own token.
-PUBLIC = {"/login", "/logout", "/auth.js", "/presence.js", "/api/health", "/api/bridge/heartbeat", "/api/tap"}
-ER_PATHS = {"/triage", "/er-summary"}
-ER_PREFIXES = ("/api/triage/", "/api/er/")
+PUBLIC = {"/login", "/logout", "/auth.js", "/presence.js", "/staff.js", "/api/health", "/api/bridge/heartbeat", "/api/tap"}
+ER_PATHS = {"/triage", "/er-summary", "/staff"}
+ER_PREFIXES = ("/api/triage/", "/api/er/", "/api/staff/")
+ANY_POINT = {"/api/staff/me"}
 REG_PATHS = {"/", "/api/lookup", "/api/bind", "/api/correct"}
 
 
@@ -36,6 +37,8 @@ def required_point(path: str) -> str | None:
     """None = public, "er"/"reg" = that point only, "any" = any logged-in point."""
     if path in PUBLIC:
         return None
+    if path in ANY_POINT:
+        return "any"
     if path in ER_PATHS or path.startswith(ER_PREFIXES):
         return "er"
     if path in REG_PATHS:

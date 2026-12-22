@@ -5,6 +5,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
+import contextvars
 import json
 import os
 import queue
@@ -16,10 +17,14 @@ import uuid
 import psycopg
 import hiwin
 import linkauth
+import staff
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 BRIDGE_TOKEN = os.environ.get("BRIDGE_TOKEN", "")
 AUTH = linkauth.LinkAuth(os.environ)
+STAFF = staff.StaffAuth(os.environ, DATABASE_URL)
+# The logged-in person for this request. Set only after the session is checked; every write below uses it as the actor.
+request_staff_id = contextvars.ContextVar("request_staff_id", default=None)
 DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() == "true"
 DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-000000000001")
 TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
@@ -128,7 +133,7 @@ def broadcast_cards_update() -> None:
 def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID):
     with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
         with conn.cursor() as cur:
-            cur.execute("select set_config('app.actor_id', %s, true)", (actor_id,))
+            cur.execute("select set_config('app.actor_id', %s, true)", (request_staff_id.get() or actor_id,))
             cur.execute(sql, params)
             row = cur.fetchone()
         conn.commit()
@@ -593,6 +598,8 @@ TRIAGE_HTML = (Path(__file__).parent / "triage.html").read_bytes()
 PRESENCE_JS = (Path(__file__).parent / "presence.js").read_bytes()
 CARDS_HTML = (Path(__file__).parent / "cards.html").read_bytes()
 SUMMARY_HTML = (Path(__file__).parent / "summary.html").read_bytes()
+STAFF_HTML = (Path(__file__).parent / "staff.html").read_bytes()
+STAFF_JS = (Path(__file__).parent / "staff.js").read_bytes()
 
 DELAY_LABELS = {
     "wait_doctor": "รอแพทย์ตรวจ / ปรึกษาแพทย์",
@@ -639,6 +646,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _gate(self, path: str, query: str) -> bool:
         """Allowlist + point login. Returns False after it has already answered."""
+        request_staff_id.set(None)
+        self.point = None
         ip = self.client_address[0]
         if path != "/api/health" and not AUTH.ip_allowed(ip):
             self._json(403, {"ok": False, "error": "workstation_not_allowed", "message": "เครื่องนี้ไม่ได้รับอนุญาตให้ใช้ NYFlow Link"})
@@ -647,6 +656,7 @@ class Handler(BaseHTTPRequestHandler):
         if need is None or not AUTH.enabled:
             return True
         point = AUTH.point_from_cookie(self.headers.get("Cookie"))
+        self.point = point
         if point and need in ("any", point):
             return True
         if self.command == "GET" and not path.startswith("/api/"):
@@ -667,6 +677,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/javascript; charset=utf-8", linkauth.AUTH_JS)
             return True
         if path == "/logout":
+            if STAFF.enabled:
+                try:
+                    STAFF.logout(self._staff_token(), ip=self.client_address[0])
+                except psycopg.Error as e:
+                    print(f"[staff] database error: {db_error_code(e)}", flush=True)
             self._send(303, "text/plain; charset=utf-8", b"", {"Location": "/login", "Set-Cookie": AUTH.clear_cookie_header()})
             return True
         if path != "/login":
@@ -690,6 +705,56 @@ class Handler(BaseHTTPRequestHandler):
             dest = nxt if need in ("any", result) else linkauth.HOME[result]
             self._send(303, "text/plain; charset=utf-8", b"", {"Location": dest, "Set-Cookie": AUTH.cookie_header(result)})
         return True
+
+    def _staff_token(self) -> str:
+        return staff.token_from_cookie(self.headers.get("Cookie"))
+
+    def _staff_gate(self, path: str, body: dict) -> bool:
+        """Who is saving. Returns False after it has already answered. The body can only disagree, never choose."""
+        ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_address[0]
+        who = STAFF.current(self._staff_token(), touch=True)
+        if not who:
+            STAFF.denied("write_denied", None, ws, ip, path)
+            self._send(401, "application/json; charset=utf-8",
+                       json.dumps(staff.fail("STAFF_LOGIN_REQUIRED", "ล็อกอินด้วยบัญชีของตัวเองก่อนบันทึก"), ensure_ascii=False).encode("utf-8"),
+                       {"X-Staff-Required": "1"})
+            return False
+        if body.get("staff_id") != who["id"]:
+            STAFF.denied("write_other_person", who, ws, ip, path)
+            self._json(409, staff.fail("STAFF_CHANGED", f"รายการนี้กดไว้ก่อน {who['name']} ล็อกอิน จึงไม่บันทึกในชื่อนี้ ให้ผู้ที่กดล็อกอินแล้วลองอีกครั้ง หรือกดเริ่มใหม่"))
+            return False
+        if path.startswith("/api/staff/admin/") and not who["supervisor"]:
+            STAFF.denied("admin_denied", who, ws, ip, path)
+            self._json(403, staff.fail("NOT_SUPERVISOR", "หน้านี้ใช้ได้เฉพาะหัวหน้าเวร"))
+            return False
+        request_staff_id.set(who["id"])
+        return True
+
+    def _staff_routes(self, path: str, body: dict) -> None:
+        ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_address[0]
+        if not STAFF.enabled:
+            self._json(404, staff.fail("STAFF_LOGIN_OFF", "ยังไม่ได้เปิดล็อกอินรายคน"))
+        elif path == "/api/staff/login":
+            res, token = STAFF.login(body.get("code"), body.get("pin"), body.get("new_pin"), ws, ip, self._staff_token())
+            raw = json.dumps(res, ensure_ascii=False).encode("utf-8")
+            self._send(200, "application/json; charset=utf-8", raw, {"Set-Cookie": staff.cookie_header(token)} if token else None)
+        elif path == "/api/staff/logout":
+            STAFF.logout(self._staff_token(), ws, ip)
+            self._send(200, "application/json; charset=utf-8", b'{"ok": true}', {"Set-Cookie": staff.cookie_header("")})
+        elif path == "/api/staff/touch":
+            self._json(200, {"ok": STAFF.current(self._staff_token(), touch=True) is not None})
+        elif path == "/api/staff/admin/list":
+            self._json(200, STAFF.listing())
+        else:
+            by = request_staff_id.get()
+            if path == "/api/staff/admin/add":
+                self._json(200, STAFF.add(body.get("code"), body.get("name"), body.get("supervisor") is True, by, ws, ip))
+            elif path == "/api/staff/admin/reset":
+                self._json(200, STAFF.reset(body.get("code"), by, ws, ip))
+            elif path == "/api/staff/admin/active" and type(body.get("active")) is bool:
+                self._json(200, STAFF.set_active(body.get("code"), body["active"], by, ws, ip))
+            else:
+                self._json(404, {"ok": False, "error": "not_found"})
 
     def _triage_post(self, path: str, body: dict) -> None:
         ws = (body.get("workstation_id") or "").strip()
@@ -791,6 +856,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(PRESENCE_JS)))
             self.end_headers()
             self.wfile.write(PRESENCE_JS)
+        elif parsed.path == "/staff.js":
+            self._send(200, "application/javascript; charset=utf-8", STAFF_JS)
+        elif parsed.path == "/staff":
+            self._send(200, "text/html; charset=utf-8", STAFF_HTML)
+        elif parsed.path == "/api/staff/me":
+            required = STAFF.enabled and self.point != "reg"
+            try:
+                who = STAFF.current(self._staff_token(), touch=False) if required else None
+            except psycopg.Error as e:
+                print(f"[staff] database error: {db_error_code(e)}", flush=True)
+                self._json(503, staff.fail("ERROR", "ตรวจผู้ใช้งานไม่ได้"))
+                return
+            self._json(200, {"ok": True, "required": required, "staff": who})
         elif parsed.path == "/er-summary":
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -942,6 +1020,20 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json()
         except Exception:
             self._json(400, {"ok": False, "error": "invalid_json"})
+            return
+        if not isinstance(body, dict):
+            self._json(400, {"ok": False, "error": "invalid_json"})
+            return
+
+        try:
+            if STAFF.required(self.command, parsed.path, self.point) and not self._staff_gate(parsed.path, body):
+                return
+            if parsed.path.startswith("/api/staff/"):
+                self._staff_routes(parsed.path, body)
+                return
+        except psycopg.Error as e:
+            print(f"[staff] database error: {db_error_code(e)}", flush=True)
+            self._json(503, staff.fail("ERROR", "ยังไม่ได้บันทึก ตรวจผู้ใช้งานไม่ได้ ถ้ารอไม่ได้ให้ใช้กระดาษก่อน"))
             return
 
         if parsed.path == "/api/bridge/heartbeat":
@@ -1246,16 +1338,23 @@ if __name__ == "__main__":
         print("ERROR: DATABASE_URL is required", file=sys.stderr, flush=True)
         sys.exit(1)
     hiwin_mode = "ovst_readonly" if hiwin.is_enabled() else "local_demo"
-    problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE)
+    problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE) + STAFF.problems()
     if problems:
         print("NYFlow Link ไม่เริ่มทำงาน ต้องแก้ค่าใน .env ก่อน:\n- " + "\n- ".join(problems), file=sys.stderr, flush=True)
         sys.exit(2)
     if not AUTH.enabled:
         print("WARNING: ยังไม่ได้ตั้งรหัสประจำจุด (LINK_CODE_ER/LINK_CODE_REG) ทุกเครื่องเปิดหน้า Link ได้ ใช้ได้เฉพาะโหมดสาธิต", flush=True)
     print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE}, HIWIN={hiwin_mode})", flush=True)
+    if STAFF.enabled:
+        try:
+            if not STAFF.supervisors():
+                print('WARNING: เปิดล็อกอินรายคนแล้วแต่ยังไม่มีหัวหน้าเวร ER จะบันทึกไม่ได้ เพิ่มด้วย: docker compose exec link-app python staff.py add <รหัส> "<ชื่อ>" --supervisor', flush=True)
+        except psycopg.Error as e:
+            print(f"WARNING: ตรวจบัญชีเจ้าหน้าที่ไม่ได้ ({db_error_code(e)}) รัน ./update.sh เพื่อติดตั้ง 11_staff_login.sql", flush=True)
     if RETENTION_DAYS > 0:
         if RETENTION_DAYS < 30:
             print("NYFlow Link ไม่เริ่มทำงาน: LINK_RETENTION_DAYS ต้องเป็น 0 (ไม่ลบ) หรืออย่างน้อย 30", file=sys.stderr, flush=True)
             sys.exit(2)
         threading.Thread(target=retention_loop, name="retention", daemon=True).start()
+    ThreadingHTTPServer.request_queue_size = 128  # the default 5 drops connections when many screens call at once
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
