@@ -8,19 +8,21 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-[[ -f .env ]] || python3 setup.py >/dev/null
+# เครื่อง build ไม่ต้องมี .env จริง ใช้แม่แบบแค่ให้ compose อ่านรายชื่อ image ได้
+ENV_FILE=.env; [[ -f .env ]] || ENV_FILE=.env.example
 ARCH="$(docker version --format '{{.Server.Arch}}')"
 VERSION="$(git describe --tags --always --dirty 2>/dev/null || date +%Y%m%d)"
 OUT="nyflow-images-$VERSION-$ARCH.tar.gz"
-PROFILES=(--profile server --profile sample --profile link --profile notify)
+PROFILES=(--profile server --profile sample --profile link --profile notify --profile https)
 
 echo "==> [1/3] build image ของระบบ (ดึง base image ล่าสุด)"
-docker compose "${PROFILES[@]}" build --pull </dev/null
+docker compose --env-file "$ENV_FILE" "${PROFILES[@]}" build --pull </dev/null
 docker pull -q postgres:16-alpine </dev/null
+docker pull -q caddy:2-alpine </dev/null
 
 echo "==> [2/3] รวม image"
 IMAGES=()
-while read -r img; do IMAGES+=("$img"); done < <(docker compose "${PROFILES[@]}" config --images </dev/null | sort -u)
+while read -r img; do IMAGES+=("$img"); done < <(docker compose --env-file "$ENV_FILE" "${PROFILES[@]}" config --images </dev/null | sort -u)
 printf '    %s\n' "${IMAGES[@]}"
 docker save "${IMAGES[@]}" | gzip -1 > "$OUT.part"
 mv "$OUT.part" "$OUT"

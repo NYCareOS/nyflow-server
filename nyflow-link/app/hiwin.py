@@ -34,6 +34,11 @@ def is_enabled() -> bool:
     return bool(get_config()["host"])
 
 
+def is_real() -> bool:
+    """False for the synthetic database container of this suite, which compose names "sample"."""
+    return is_enabled() and get_config()["host"].lower() != "sample"
+
+
 def _connect():
     import pymysql
 

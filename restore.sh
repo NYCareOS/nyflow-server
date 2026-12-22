@@ -26,6 +26,21 @@ if [[ -f "$SRC/SHA256SUMS" ]]; then
 else
   echo "    ไม่มี SHA256SUMS (ชุดก่อนมี backup.sh) ตรวจแค่ว่าไฟล์อ่านได้"
 fi
+PARTS="$(sed -n 's/^parts=//p' "$SRC/INFO" 2>/dev/null || true)"
+for p in $PARTS; do [[ -f "$SRC/$p" ]] || { echo "ERROR: ชุดนี้ขาดไฟล์ $p" >&2; exit 1; }; done
+# ชุดจาก backup.sh รุ่นเก่าอาจข้ามบริการที่ล้มอยู่โดยไม่บอก จึงต้องเทียบกับบริการที่เปิดใช้ตอนนี้
+missing=""
+SERVICES="$(docker compose config --services </dev/null)"
+for spec in link-db:link-db.sql.gz notify-db:notify-db.sql.gz server:reports.tgz; do
+  grep -qx "${spec%%:*}" <<<"$SERVICES" && [[ ! -f "$SRC/${spec##*:}" ]] && missing+=" ${spec%%:*}"
+done
+if [[ -n "$missing" ]]; then
+  echo "    ชุดนี้ไม่มีข้อมูลของ:$missing"
+  if [[ "${NYFLOW_RESTORE_PARTIAL:-}" != "yes" ]]; then
+    echo "ERROR: ชุดไม่ครบตามบริการที่เปิดใช้ ใช้ชุดอื่น หรือถ้าตั้งใจกู้เฉพาะส่วนที่มี ให้เติม NYFLOW_RESTORE_PARTIAL=yes หน้าคำสั่ง" >&2
+    exit 1
+  fi
+fi
 for f in "$SRC"/*.gz "$SRC"/*.tgz; do [[ -e "$f" ]] && gzip -t "$f"; done
 
 # จำนวนแถวต่อตารางตามที่อยู่ในไฟล์สำรอง (นับบรรทัดระหว่าง COPY ... FROM stdin; กับ \.)
@@ -83,7 +98,7 @@ if [[ "$MODE" == "--check" ]]; then
 fi
 
 echo
-echo "คำเตือน: จะแทนที่ข้อมูลปัจจุบันทั้งหมดของ Link, Notify และรายงาน Server ด้วยชุด $SRC"
+echo "คำเตือน: จะแทนที่ข้อมูลปัจจุบันของ Link, Notify และรายงาน Server ด้วยชุด $SRC"
 echo "ระบบจะสำรองสภาพปัจจุบันไว้ก่อนในชุด pre-restore"
 if [[ "${NYFLOW_RESTORE_CONFIRM:-}" != "RESTORE" ]]; then
   read -r -p "พิมพ์ RESTORE เพื่อยืนยัน: " answer
@@ -94,7 +109,9 @@ echo "==> [1/4] สำรองสภาพปัจจุบันก่อน�
 ./backup.sh pre-restore
 
 echo "==> [2/4] หยุดบริการที่เขียนข้อมูล"
-docker compose stop link-app notify server </dev/null >/dev/null 2>&1 || true
+for svc in link-app notify server https; do
+  if grep -qx "$svc" <<<"$SERVICES"; then docker compose stop "$svc" </dev/null >/dev/null 2>&1; fi
+done
 
 echo "==> [3/4] กู้ข้อมูล"
 for spec in link-db:nyflow notify-db:notify; do
@@ -105,14 +122,15 @@ for spec in link-db:nyflow notify-db:notify; do
   load_dump "$svc" "$db" "$db" "$SRC/$svc.sql.gz"
   echo "    $svc: กู้แล้ว"
 done
-if [[ -f "$SRC/reports.tgz" ]]; then
-  docker compose run --rm --no-deps -T --entrypoint sh server -c 'find /data -mindepth 1 -delete && tar -C /data -xzf -' < "$SRC/reports.tgz"
-  echo "    server /data: กู้แล้ว"
-fi
+for spec in server:reports https:https; do
+  svc="${spec%%:*}" file="$SRC/${spec##*:}.tgz"
+  [[ -f "$file" ]] && grep -qx "$svc" <<<"$SERVICES" || continue
+  docker compose run --rm --no-deps -T --entrypoint sh "$svc" -c 'find /data -mindepth 1 -delete && tar -C /data -xzf -' < "$file"
+  echo "    $svc /data: กู้แล้ว"
+done
 
 echo "==> [4/4] เปิดบริการและตรวจสุขภาพ"
 docker compose up -d </dev/null
-SERVICES="$(docker compose config --services </dev/null)"
 # แสดงบริการที่ยังไม่พร้อม: ต้อง running และ healthy เท่านั้น บริการที่ล้มแล้ววนเปิดใหม่จะเป็น running แบบไม่มีผล health ชั่วขณะ
 not_ready() {
   local ps
@@ -132,4 +150,6 @@ if [[ -n "$bad" ]]; then
   exit 1
 fi
 echo "กู้คืนเสร็จ สภาพก่อนกู้เก็บไว้ที่ $(ls -1dt backups/pre-restore-* | head -1)"
+[[ -f "$SRC/suite.env" ]] && echo "ไม่ได้เปลี่ยน .env ค่าตั้งตอนสำรองอยู่ที่ $SRC/suite.env"
+echo "ถ้าชุดนี้มาจากรุ่นเก่ากว่า ($(sed -n 's/^version=//p' "$SRC/INFO" 2>/dev/null)) ให้รัน ./update.sh --skip-pull เพื่อปรับโครงสร้างฐาน"
 ./status.sh || true

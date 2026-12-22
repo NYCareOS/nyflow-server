@@ -95,6 +95,9 @@ if [[ -n "$OFFLINE_FILE" ]]; then
   gzip -dc "$OFFLINE_FILE" | docker load | sed 's/^/    /'
 fi
 
+# รุ่นที่ทำงานอยู่ก่อนดึงโค้ดใหม่ ให้ชุดสำรองบันทึกรุ่นที่ตรงกับข้อมูล
+export NYFLOW_BACKUP_VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo zip)"
+
 echo "==> [2/5] อัปเดตโค้ดจาก Git"
 if [[ "$SKIP_PULL" -eq 1 ]]; then
   echo "    ข้ามขั้นตอนนี้ (--skip-pull)"
@@ -130,7 +133,18 @@ else
   echo "    รุ่นปัจจุบัน: $(git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
 fi
 
+# ค่าใหม่ของรุ่นที่เพิ่งดึงมา
+if command -v python3 >/dev/null 2>&1; then python3 setup.py; fi
 SERVICES="$(docker compose config --services)"
+
+# build และตรวจค่าตั้งก่อนแตะฐานหรือหยุดของเดิม ถ้าไม่ผ่าน บริการรุ่นเดิมยังทำงานต่อ
+if [[ -z "$OFFLINE_FILE" ]]; then docker compose build; fi
+if printf '%s\n' "$SERVICES" | grep -qx 'link-app'; then
+  if ! docker compose run --rm --no-deps -T link-app --check-config </dev/null; then
+    echo "ERROR: ค่าใน .env ใช้กับ Link รุ่นนี้ไม่ได้ (เหตุผลอยู่ด้านบน) ยังไม่ได้เปลี่ยนบริการและฐานข้อมูล แก้แล้วรัน ./update.sh --skip-pull" >&2
+    exit 1
+  fi
+fi
 
 echo "==> [3/5] สำรองฐานข้อมูลก่อนอัปเดต"
 # ไฟล์สำรองมี HN/VN: เก็บในเครื่องนี้เท่านั้น สิทธิ์ 700 และเก็บไว้ 5 ชุดล่าสุด (ดู backup.sh)

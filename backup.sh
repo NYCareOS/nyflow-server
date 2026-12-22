@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# NYFlow Suite — สำรองฐาน Link, ฐาน Notify และไฟล์รายงานของ Server
+# NYFlow Suite — สำรองฐาน Link, ฐาน Notify, ไฟล์รายงานของ Server, CA ของ HTTPS และ .env
+# ชุดที่ขาดส่วนใดส่วนหนึ่งนับว่าไม่สำเร็จ: จบด้วยรหัส 1 และไม่เก็บชุดนั้นไว้
 # วิธีใช้:
 #   ./backup.sh                 สำรองทันที (ชุด manual เก็บ 10 ชุดล่าสุด)
 #   ./backup.sh daily           ใช้กับงานตั้งเวลา (เก็บ 14 ชุดล่าสุด)
 #   ./backup.sh --install-cron  ตั้งสำรองรายวัน 02:15 เวลาไทย ใน crontab ของผู้ใช้นี้ (รันซ้ำได้ ไม่เพิ่มซ้ำ)
-# ไฟล์สำรองมี HN/VN: เก็บในเครื่องนี้เท่านั้น โฟลเดอร์สิทธิ์ 700
+# ชุด daily ถูกคัดลอกแบบเข้ารหัสไปนอกเครื่องต่อ เมื่อตั้ง BACKUP_OFFSITE_DIR (ดู offsite.sh)
+# ไฟล์สำรองมี HN/VN และรหัสใน .env: โฟลเดอร์สิทธิ์ 700
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,46 +41,92 @@ case "$LABEL" in
   *) echo "ERROR: ไม่รู้จักชุด '$LABEL' (ใช้ daily, manual, pre-update หรือ pre-restore)" >&2; exit 2 ;;
 esac
 
+mkdir -p backups
+chmod 700 backups
+umask 077
+if command -v flock >/dev/null; then
+  exec 9> backups/.lock
+  flock -n 9 || { echo "ERROR: มีงานสำรองอื่นทำงานอยู่ รอให้เสร็จแล้วสั่งใหม่" >&2; exit 1; }
+fi
+# ชุดค้างจากไฟดับหรือถูกหยุดกลางทาง ใช้กู้ไม่ได้ (ลบเฉพาะที่เก่ากว่า 1 วัน เผื่อเครื่องไม่มี flock)
+find backups -maxdepth 1 -name '.partial-*' -mtime +0 -exec rm -rf -- {} +
+
 SERVICES="$(docker compose config --services </dev/null)"
-running() { printf '%s\n' "$SERVICES" | grep -qx "$1" && [[ -n "$(docker compose ps --status running -q "$1" </dev/null 2>/dev/null)" ]]; }
+PROJECT="$(docker compose config </dev/null | sed -n 's/^name: //p')"
+enabled() { grep -qx "$1" <<<"$SERVICES"; }
+running() { [[ -n "$(docker compose ps --status running -q "$1" </dev/null 2>/dev/null)" ]]; }
+has_volume() {
+  local v
+  v="$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.volume=$1" </dev/null)" \
+    || { echo "ERROR: อ่านรายชื่อ volume จาก Docker ไม่ได้" >&2; exit 1; }
+  [[ -n "$v" ]]
+}
 
-DIR="backups/$LABEL-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$DIR"
-chmod 700 backups "$DIR"
-fail() { echo "ERROR: $1 — ลบชุดที่ไม่สมบูรณ์ $DIR" >&2; rm -rf -- "$DIR"; exit 1; }
+# ต้องมีที่ว่างอย่างน้อย 1 GB และ 2 เท่าของชุดล่าสุด
+last="$(ls -1dt backups/*-*/ 2>/dev/null | head -1 || true)"
+need=1048576
+if [[ -n "$last" ]]; then size=$(( $(du -sk "$last" | cut -f1) * 2 )); (( size > need )) && need=$size; fi
+free="$(df -Pk backups | awk 'NR==2 {print $4}')"
+(( free >= need )) || { echo "ERROR: ดิสก์เหลือ $((free / 1024)) MB ต้องมีอย่างน้อย $((need / 1024)) MB จึงยังไม่สำรอง" >&2; exit 1; }
 
-done_any=0
-for spec in link-db:nyflow notify-db:notify; do
-  svc="${spec%%:*}" db="${spec##*:}"
+NAME="$LABEL-$(date +%Y%m%d-%H%M%S)"
+FINAL="backups/$NAME"
+DIR="backups/.partial-$NAME"
+mkdir "$DIR"
+trap 'rm -rf -- "$DIR"' EXIT
+fail() { echo "ERROR: $1 จึงไม่เก็บชุด $NAME" >&2; exit 1; }
+
+parts=""
+for spec in link-db:nyflow:cards-data notify-db:notify:alerts-data; do
+  IFS=: read -r svc db vol <<<"$spec"
+  enabled "$svc" || continue
   if ! running "$svc"; then
-    echo "    $svc ไม่ได้ทำงาน ข้าม"
+    has_volume "$vol" && fail "$svc มีข้อมูลแต่ไม่ได้ทำงาน เปิดด้วย docker compose up -d $svc แล้วสั่งใหม่"
+    echo "    $svc: ยังไม่เคยสร้างฐาน ข้าม"
     continue
   fi
   docker compose exec -T "$svc" pg_dump -U "$db" -d "$db" --no-owner </dev/null | gzip > "$DIR/$svc.sql.gz" \
     || fail "สำรอง $svc ไม่สำเร็จ"
-  gzip -t "$DIR/$svc.sql.gz" || fail "ไฟล์สำรอง $svc เสีย"
-  echo "    $svc -> $DIR/$svc.sql.gz ($(du -h "$DIR/$svc.sql.gz" | cut -f1))"
-  done_any=1
+  gzip -dc "$DIR/$svc.sql.gz" | tail -n 20 | grep -c '^-- PostgreSQL database dump complete' >/dev/null || fail "ไฟล์สำรอง $svc ไม่จบสมบูรณ์"
+  echo "    $svc -> $FINAL/$svc.sql.gz ($(du -h "$DIR/$svc.sql.gz" | cut -f1))"
+  parts+=" $svc.sql.gz"
 done
 
-if running server; then
-  docker compose exec -T server tar -C /data -czf - . </dev/null > "$DIR/reports.tgz" || fail "สำรองไฟล์รายงานของ Server ไม่สำเร็จ"
-  echo "    server /data -> $DIR/reports.tgz ($(du -h "$DIR/reports.tgz" | cut -f1))"
-  done_any=1
-fi
+# ไฟล์ใน volume อ่านผ่าน container ชั่วคราวได้ แม้ตัวบริการล้มอยู่
+for spec in server:reports:reports https:https-data:https; do
+  IFS=: read -r svc vol out <<<"$spec"
+  enabled "$svc" && has_volume "$vol" || continue
+  if running "$svc"; then
+    docker compose exec -T "$svc" tar -C /data -czf - . </dev/null > "$DIR/$out.tgz" || fail "สำรองไฟล์ของ $svc ไม่สำเร็จ"
+  else
+    docker compose run --rm --no-deps -T --entrypoint tar "$svc" -C /data -czf - . </dev/null > "$DIR/$out.tgz" || fail "สำรองไฟล์ของ $svc ไม่สำเร็จ"
+  fi
+  tar -tzf "$DIR/$out.tgz" >/dev/null || fail "ไฟล์สำรองของ $svc เสีย"
+  echo "    $svc /data -> $FINAL/$out.tgz ($(du -h "$DIR/$out.tgz" | cut -f1))"
+  parts+=" $out.tgz"
+done
 
-if [[ "$done_any" == 0 ]]; then
-  rm -rf -- "$DIR"
-  echo "    ยังไม่มีบริการที่ต้องสำรอง (ติดตั้งครั้งแรก)"
+if [[ -z "$parts" ]]; then
+  echo "    ยังไม่มีข้อมูลที่ต้องสำรอง (ติดตั้งครั้งแรก)"
   exit 0
 fi
+cp .env "$DIR/suite.env" || fail "สำรอง .env ไม่สำเร็จ"
+parts+=" suite.env"
 
 {
   echo "created=$(date -Iseconds)"
-  echo "version=$(git describe --tags --always --dirty 2>/dev/null || echo zip)"
+  echo "version=${NYFLOW_BACKUP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo zip)}"
+  echo "parts=${parts# }"
 } > "$DIR/INFO"
-(cd "$DIR" && shopt -s nullglob && sha256sum -- *.gz *.tgz > SHA256SUMS)
+# shellcheck disable=SC2086
+(cd "$DIR" && sha256sum -- INFO $parts > SHA256SUMS) || fail "ทำ checksum ไม่สำเร็จ"
 chmod 600 "$DIR"/*
+sync
+mv "$DIR" "$FINAL"
 
 ls -1dt backups/"$LABEL"-* 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do rm -rf -- "$old"; done
-echo "    สำรองเสร็จ: $DIR (เก็บชุด $LABEL ไว้ $KEEP ชุดล่าสุด)"
+echo "    สำรองเสร็จ: $FINAL (เก็บชุด $LABEL ไว้ $KEEP ชุดล่าสุด)"
+
+if [[ "$LABEL" == daily ]] && grep -Eq '^BACKUP_OFFSITE_DIR=.+' .env; then
+  ./offsite.sh --copy "$FINAL" || { echo "ERROR: ชุดในเครื่องครบแล้ว แต่คัดลอกออกนอกเครื่องไม่สำเร็จ" >&2; exit 1; }
+fi

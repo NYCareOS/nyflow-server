@@ -19,10 +19,10 @@ services:
     restart: unless-stopped
     networks: [source]
     environment:
-      MARIADB_ROOT_PASSWORD: ${SAMPLE_ROOT}
+      MARIADB_ROOT_PASSWORD: ${SAMPLE_ROOT:-}
       MARIADB_DATABASE: synthetic
-      READ_PASS: ${SAMPLE_READ}
-      SCAN_PASS: ${SAMPLE_SCAN}
+      READ_PASS: ${SAMPLE_READ:-}
+      SCAN_PASS: ${SAMPLE_SCAN:-}
       TZ: Asia/Bangkok
     volumes:
       - sample-data:/var/lib/mysql
@@ -40,30 +40,30 @@ services:
     depends_on:
       sample: {condition: service_healthy, required: false}
     ports:
-      - "${SERVER_BIND}:${WEB_PORT}:8080"
-      - "${SCAN_BIND}:${SCAN_PORT}:8090"
+      - "${SERVER_BIND:-127.0.0.1}:${WEB_PORT:-8081}:8080"
+      - "${SCAN_BIND:-127.0.0.1}:${SCAN_PORT:-8080}:8090"
     volumes: ["reports:/data"]
     environment:
-      DB_HOST: ${DB_HOST}
-      DB_NAME: ${DB_NAME}
-      DB_PORT: ${DB_PORT}
-      DB_USER: ${DB_USER}
-      DB_PASSWORD: ${DB_PASSWORD}
-      DB_PUBLIC_KEY: ${DB_PUBLIC_KEY}
+      DB_HOST: ${DB_HOST:-}
+      DB_NAME: ${DB_NAME:-}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_USER: ${DB_USER:-}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      DB_PUBLIC_KEY: ${DB_PUBLIC_KEY:-}
       VIEW_PASSWORD: ${VIEW_PASSWORD}
-      WARDS: ${WARDS}
-      FETCH_MINUTES: ${FETCH_MINUTES}
-      STALE_DAY_MINUTES: ${STALE_DAY_MINUTES}
-      STALE_NIGHT_MINUTES: ${STALE_NIGHT_MINUTES}
-      SCAN_DB_USER: ${SCAN_DB_USER}
-      SCAN_DB_PASSWORD: ${SCAN_DB_PASSWORD}
-      SCAN_PENDING_HOURS: ${SCAN_PENDING_HOURS}
-      RX_ALLOWED_IP: ${RX_ALLOWED_IP}
-      RX_SCREEN_IP: ${RX_SCREEN_IP}
-      RX_SCANNER_KEY: ${RX_SCANNER_KEY}
-      ER_ALLOWED_IP: ${ER_ALLOWED_IP}
-      ER_SCREEN_IP: ${ER_SCREEN_IP}
-      ER_SCANNER_KEY: ${ER_SCANNER_KEY}
+      WARDS: ${WARDS:-}
+      FETCH_MINUTES: ${FETCH_MINUTES:-5}
+      STALE_DAY_MINUTES: ${STALE_DAY_MINUTES:-30}
+      STALE_NIGHT_MINUTES: ${STALE_NIGHT_MINUTES:-120}
+      SCAN_DB_USER: ${SCAN_DB_USER:-}
+      SCAN_DB_PASSWORD: ${SCAN_DB_PASSWORD:-}
+      SCAN_PENDING_HOURS: ${SCAN_PENDING_HOURS:-24}
+      RX_ALLOWED_IP: ${RX_ALLOWED_IP:-}
+      RX_SCREEN_IP: ${RX_SCREEN_IP:-}
+      RX_SCANNER_KEY: ${RX_SCANNER_KEY:-}
+      ER_ALLOWED_IP: ${ER_ALLOWED_IP:-}
+      ER_SCREEN_IP: ${ER_SCREEN_IP:-}
+      ER_SCANNER_KEY: ${ER_SCANNER_KEY:-}
   link-db:
     <<: *pg
     profiles: [link]
@@ -72,6 +72,7 @@ services:
       POSTGRES_USER: nyflow
       POSTGRES_DB: nyflow
       POSTGRES_PASSWORD: ${LINK_PASSWORD}
+      LINK_DEMO_MODE: ${LINK_DEMO_MODE:-false}
       TZ: Asia/Bangkok
     volumes:
       - cards-data:/var/lib/postgresql/data
@@ -92,6 +93,8 @@ services:
       LINK_CODE_ER: ${LINK_CODE_ER:-}
       LINK_CODE_REG: ${LINK_CODE_REG:-}
       LINK_ALLOWED_IPS: ${LINK_ALLOWED_IPS:-}
+      LINK_GATEWAY_KEY: ${LINK_GATEWAY_KEY:-}
+      LINK_REQUIRE_HTTPS: ${LINK_REQUIRE_HTTPS:-}
       LINK_STAFF_LOGIN: ${LINK_STAFF_LOGIN:-}
       LINK_STAFF_IDLE_MIN: ${LINK_STAFF_IDLE_MIN:-}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
@@ -101,7 +104,7 @@ services:
       LINK_HIWIN_USER: ${LINK_HIWIN_USER:-${SCAN_DB_USER:-}}
       LINK_HIWIN_PASSWORD: ${LINK_HIWIN_PASSWORD:-${SCAN_DB_PASSWORD:-}}
       TZ: Asia/Bangkok
-    ports: ["${LINK_BIND:-127.0.0.1}:${LINK_PORT}:8787"]
+    ports: ["${LINK_BIND:-127.0.0.1}:${LINK_PORT:-8787}:8787"]
     healthcheck:
       test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health',timeout=3)"]
       interval: 5s
@@ -138,9 +141,29 @@ services:
       SANDBOX_WEBHOOK_URL: ${NOTIFY_RELAY_URL:-}
       SANDBOX_WEBHOOK_TOKEN: ${NOTIFY_RELAY_TOKEN:-}
       SANDBOX_ALLOW_LAN_HTTP: ${NOTIFY_RELAY_ALLOW_LAN_HTTP:-false}
-    ports: ["127.0.0.1:${NOTIFY_PORT}:8095"]
+    ports: ["127.0.0.1:${NOTIFY_PORT:-8095}:8095"]
     healthcheck:
       test: ["CMD","node","-e","fetch('http://127.0.0.1:8095/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 5s
+      retries: 12
+  https:
+    <<: *app
+    image: caddy:2-alpine
+    profiles: [https]
+    networks: [link-web,insight]
+    command: ["sh","-c","[ -n \"$$HTTPS_HOST\" ] || { echo 'ยังไม่ได้ใส่ HTTPS_HOST ใน .env (ชื่อหรือ IP ที่เครื่องหน้างานใช้เปิด)'; exit 1; }; exec caddy run --config /etc/caddy/Caddyfile"]
+    environment:
+      HTTPS_HOST: ${HTTPS_HOST:-}
+      HTTPS_TLS: ${HTTPS_TLS:-internal}
+      LINK_GATEWAY_KEY: ${LINK_GATEWAY_KEY:-}
+    ports:
+      - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_LINK_PORT:-443}:8443"
+      - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_SERVER_PORT:-8444}:8444"
+    volumes:
+      - https-data:/data
+      - ./https:/etc/caddy:ro
+    healthcheck:
+      test: ["CMD","wget","-qO","/dev/null","http://127.0.0.1:2019/config/"]
       interval: 5s
       retries: 12
 networks:
@@ -150,6 +173,7 @@ networks:
   insight: {}
   link-web: {}
 volumes:
+  https-data:
   sample-data:
   reports:
   cards-data:

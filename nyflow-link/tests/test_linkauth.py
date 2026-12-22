@@ -65,10 +65,32 @@ class LinkAuthTest(unittest.TestCase):
         self.assertFalse(linkauth.bridge_token_ok("abc123secret", "abc123secreX"))
 
     def test_real_hiwin_refuses_unsafe_settings(self):
-        self.assertEqual(self.auth.problems(real_hiwin=True, demo=False), [])
-        bad = linkauth.LinkAuth({"BRIDGE_TOKEN": "", "LINK_ALLOWED_IPS": "nonsense"}).problems(real_hiwin=True, demo=True)
-        self.assertEqual(len(bad), 5, bad)
+        env = {"BRIDGE_TOKEN": "a-real-bridge-token", "LINK_CODE_ER": "11112222", "LINK_CODE_REG": "33334444",
+               "LINK_ALLOWED_IPS": "192.168.10.21", "LINK_GATEWAY_KEY": "k" * 48, "LINK_REQUIRE_HTTPS": "true"}
+
+        def bad(real=True, demo=False, sample=False, **change):
+            return linkauth.LinkAuth({**env, **change}).problems(real_hiwin=real, demo=demo, sample=sample)
+
+        self.assertEqual(bad(), [])
+        for change in ({"BRIDGE_TOKEN": ""}, {"LINK_CODE_ER": ""}, {"LINK_ALLOWED_IPS": ""}, {"LINK_REQUIRE_HTTPS": ""},
+                       {"LINK_GATEWAY_KEY": ""}, {"LINK_REQUIRE_HTTPS": "yes"}):
+            self.assertTrue(bad(**change), change)
+        self.assertTrue(bad(demo=True))
+        # an install on the bundled synthetic HiWin keeps working over HTTP after an update
+        self.assertEqual(bad(sample=True, LINK_REQUIRE_HTTPS="", LINK_GATEWAY_KEY=""), [])
+        # no codes: demo mode only
         self.assertEqual(linkauth.LinkAuth({}).problems(real_hiwin=False, demo=True), [])
+        self.assertTrue(linkauth.LinkAuth({}).problems(real_hiwin=False, demo=False))
+
+    def test_gateway_address_needs_the_key(self):
+        a = linkauth.LinkAuth({"LINK_GATEWAY_KEY": "k" * 48})
+        forged = {"X-Real-IP": "192.168.10.21"}
+        self.assertEqual(a.client("172.20.0.9", forged), ("172.20.0.9", False))
+        self.assertEqual(a.client("172.20.0.9", {**forged, "X-NYFlow-Gateway": "wrong"}), ("172.20.0.9", False))
+        self.assertEqual(a.client("172.20.0.9", {**forged, "X-NYFlow-Gateway": "k" * 48}), ("192.168.10.21", True))
+        self.assertEqual(linkauth.LinkAuth({}).client("172.20.0.9", {**forged, "X-NYFlow-Gateway": ""}), ("172.20.0.9", False))
+        self.assertIn("; Secure", a.cookie_header("er", True))
+        self.assertNotIn("Secure", a.cookie_header("er"))
 
     def test_next_redirect_stays_on_site(self):
         self.assertEqual(linkauth.safe_next("/triage?ws=1"), "/triage?ws=1")
