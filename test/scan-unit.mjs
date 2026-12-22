@@ -181,7 +181,14 @@ await ok("HTTP: ตรงสัญญากล่อง คีย์ IP ห้�
   assert.equal((await call("GET", "/api/notify", { host: "::1" })).code, 403, "กล่องที่ไม่ใช่จอดึงป้ายไม่ได้");
   assert.ok(!/55123|55888|55999/.test(JSON.stringify([f, e, logs])));
   rooms.pharmacy.key = ""; assert.deepEqual(await chk({ k: key }), [503, '{"check":"rx1","result":"key_missing"}']); assert.equal((await scan("5", "m")).code, 503); rooms.pharmacy.key = key;
-  rooms.pharmacy.ips = []; assert.equal((await scan("5", "m")).code, 403); assert.equal((await call("POST", "/api/scanner/check", { k: key })).code, 403); rooms.pharmacy.ips = ["127.0.0.1"];
+  // IP ของกล่องเปลี่ยน: ต้องได้ 401 (กล่องเก็บไว้) ไม่ใช่ 403 (กล่องทิ้ง) ไม่บันทึก เตือนจอของห้อง และ log ไม่มีเลขหรือรหัส
+  rooms.pharmacy.ips = []; t += 2 * MIN; logs.length = 0; const n0 = store.pending().length, last = (await call("GET", "/api/notify?room=pharmacy")).j.last_id;
+  const right = await scan("5", "m"), wrong = await scan("5", "m", { k: "x".repeat(20) }), none = await scan("5", "m", { k: undefined }); await scan("5", "m");
+  assert.deepEqual([right.code, wrong.code, none.code], [401, 401, 401]); assert.equal(right.b, wrong.b, "คำตอบต้องไม่บอกว่ารหัสถูก"); assert.equal(store.pending().length, n0);
+  assert.deepEqual((await call("GET", "/api/notify?room=pharmacy&since=" + last)).j.events.map(e => e.sound), ["key_rejected"]);
+  assert.deepEqual(logs, [["scan_ip_rejected", { ip: "127.0.0.1", room: "pharmacy" }], ["scan_ip_rejected", { ip: "127.0.0.1", room: null }]]);
+  assert.equal((await call("POST", "/api/scanner/check", { k: key })).code, 403); rooms.pharmacy.ips = ["127.0.0.1"];
+  assert.equal((await scan("5", "m")).code, 201, "แก้ IP แล้วรายการเดิมที่กล่องเก็บไว้ต้องเข้า");
   fs.rmSync(d, { recursive: true }); assert.deepEqual(await chk({ k: key }), [503, '{"check":"rx1","result":"not_ready"}']); srv.closeAllConnections(); srv.close();
 });
 console.log(`PASS ${n}`);

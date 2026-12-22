@@ -62,7 +62,7 @@ try:
     b=lambda hn,i,st='OPD-RX-1':{'code_type':'hn','code_value':hn,'station':st,'client_scan_id':i,'dispensed_at':f(A)}
     ck=lambda k:('POST','/api/scanner/check',k,None);d=lambda k,x:('POST','/api/dispense',k,x)
     r=call(21,('GET','/health',None,None),ck(rxk),ck(erk));ok(r==[[200,'{"mode":"scan_only","status":"ok"}'],[200,'{"check":"rx1","result":"ready"}'],[401,'{"check":"rx1","result":"key_rejected"}']],'box check',r)
-    ok([x[0] for x in call(40,('GET','/health',None,None),ck(rxk),d(rxk,b('1','x')),('GET','/api/notify',None,None))]==[403]*4,'other ip blocked')
+    ok([x[0] for x in call(40,('GET','/health',None,None),ck(rxk),d('wrong-key-wrong-key',b('1','x')),('GET','/api/notify',None,None))]==[403,403,401,403],'other ip blocked, box told to keep its scan')
     try: urllib.request.urlopen(f'http://127.0.0.1:{scan}/health',timeout=5);c=200
     except urllib.error.HTTPError as x: c=x.code
     ok(c==403,'published port reaches receiver and blocks unknown ip',c)
