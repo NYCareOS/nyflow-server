@@ -112,8 +112,17 @@ fi
 
 echo "==> [4/4] เปิดบริการและตรวจสุขภาพ"
 docker compose up -d </dev/null
+SERVICES="$(docker compose config --services </dev/null)"
+# แสดงบริการที่ยังไม่พร้อม: ต้อง running และ healthy เท่านั้น บริการที่ล้มแล้ววนเปิดใหม่จะเป็น running แบบไม่มีผล health ชั่วขณะ
+not_ready() {
+  local ps
+  ps="$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' </dev/null 2>/dev/null || true)"
+  while read -r svc; do
+    awk -v s="$svc" '$1 == s { f=1; if ($0 != s " running healthy") print } END { if (!f) print s, "missing" }' <<<"$ps"
+  done <<<"$SERVICES"
+}
 for _ in $(seq 1 40); do
-  bad="$(docker compose ps --format '{{.Service}} {{.Health}}' </dev/null | awk '$2 != "" && $2 != "healthy"')"
+  bad="$(not_ready)"
   [[ -z "$bad" ]] && break
   sleep 3
 done
