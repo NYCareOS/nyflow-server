@@ -63,6 +63,11 @@
   .badge.in_use { background:#dbeafe; color:#1e40af; }
   .badge.disabled { background:#fee2e2; color:#991b1b; }
 
+  .colour { display:inline-block; width:14px; height:14px; border-radius:4px; border:1px solid #94a3b8; vertical-align:-2px; margin-right:6px; }
+  .c1 { background:#b91c1c; } .c2 { background:#fb923c; } .c3 { background:#fde047; } .c4 { background:#15803d; } .c5 { background:#fff; }
+  td select, .field select { padding:6px 8px; border:1px solid #94a3b8; border-radius:8px; background:#fff; color:var(--ink); }
+  .field select { display:block; width:100%; margin-top:4px; padding:9px 10px; font-size:15px; }
+
   .filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
   .chip-btn { border:1px solid var(--line); background:#fff; color:var(--ink); padding:6px 11px; border-radius:999px; font-size:13px; font-weight:600; }
   .chip-btn.active { background:#0f172a; color:#fff; border-color:#0f172a; }
@@ -115,6 +120,10 @@
           <b>โหมดแตะต่อเนื่อง (ลงทะเบียนอัตโนมัติ)</b>
           <div class="muted">เหมาะสำหรับลงทะเบียนบัตรใหม่จำนวนมาก แตะบัตรปุ๊บจะตรวจซ้ำ ออกเลขถัดไป และบันทึกทันที</div>
         </div>
+      </label>
+
+      <label class="field">สีของบัตร (ตั้งให้ตรงกับกระดาษสีที่ติดสติกเกอร์)
+        <select id="level"></select>
       </label>
 
       <div class="row" style="margin-top:8px">
@@ -197,6 +206,7 @@
           <thead>
             <tr>
               <th>หมายเลขบัตร</th>
+              <th>สี</th>
               <th>UID</th>
               <th>สถานะ</th>
               <th>การใช้งาน</th>
@@ -204,7 +214,7 @@
             </tr>
           </thead>
           <tbody id="tbody">
-            <tr><td colspan="5" class="muted">กำลังโหลด...</td></tr>
+            <tr><td colspan="6" class="muted">กำลังโหลด...</td></tr>
           </tbody>
         </table>
       </div>
@@ -220,6 +230,9 @@ const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const LOC = {er:'ER', opd:'OPD', triage:'คัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
+const COLOURS = ['', 'แดง', 'ส้ม', 'เหลือง', 'เขียว', 'ขาว'];
+const colourName = n => n ? `บัตร${COLOURS[n]} ESI ${n}` : 'ไม่ระบุสี';
+const levelOptions = at => [0, 1, 2, 3, 4, 5].map(n => `<option value="${n || ''}"${n === (at || 0) ? ' selected' : ''}>${colourName(n)}</option>`).join('');
 const STATUS_LABEL = {available:'ว่างพร้อมใช้', in_use:'กำลังใช้งาน', disabled:'ปิดใช้งาน'};
 
 $('ws').textContent = WS;
@@ -228,6 +241,7 @@ $('navTri').href = '/triage?ws=' + encodeURIComponent(WS);
 $('navCards').href = '/cards?ws=' + encodeURIComponent(WS);
 $('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
 
+$('level').innerHTML = levelOptions();
 let currentFilter = 'all';
 let sessionAdded = [];
 let busy = false;
@@ -279,7 +293,7 @@ async function loadCards() {
   });
   const r = await api('/api/cards?' + q.toString());
   if (!r.ok) {
-    $('tbody').innerHTML = `<tr><td colspan="5" class="muted">${esc(r.message || 'โหลดรายการบัตรไม่สำเร็จ')}</td></tr>`;
+    $('tbody').innerHTML = `<tr><td colspan="6" class="muted">${esc(r.message || 'โหลดรายการบัตรไม่สำเร็จ')}</td></tr>`;
     return;
   }
   const s = r.summary || {};
@@ -290,7 +304,7 @@ async function loadCards() {
   $('nextHint').value = r.next_suggested_label || '';
 
   if (!r.cards || !r.cards.length) {
-    $('tbody').innerHTML = '<tr><td colspan="5" class="muted">ไม่พบบัตรตามเงื่อนไขที่เลือก</td></tr>';
+    $('tbody').innerHTML = '<tr><td colspan="6" class="muted">ไม่พบบัตรตามเงื่อนไขที่เลือก</td></tr>';
     return;
   }
   firstCardUid = r.cards[0].uid || firstCardUid;
@@ -305,6 +319,7 @@ async function loadCards() {
       : `<button class="btn sm" data-act="enable" data-id="${esc(c.id)}" data-label="${esc(c.label)}">เปิดใช้งาน</button>`;
     return `<tr>
       <td><b>${esc(c.label)}</b></td>
+      <td style="white-space:nowrap"><span class="colour ${c.card_level ? 'c' + c.card_level : ''}"></span><select data-level="${esc(c.id)}" aria-label="สีของบัตร ${esc(c.label)}">${levelOptions(c.card_level)}</select></td>
       <td class="mono">${esc(c.uid)}</td>
       <td><span class="badge ${esc(c.status)}">${esc(STATUS_LABEL[c.status] || c.status)}</span></td>
       <td class="muted">${esc(usage)}</td>
@@ -327,10 +342,11 @@ async function registerCard(uid, customLabel) {
     const r = await api('/api/cards/register', {
       uid: cleanUid,
       label: (customLabel || '').trim() || null,
+      level: Number($('level').value) || null,
       prefix
     });
     if (r.ok) {
-      setBanner('ok', `ลงทะเบียนแล้ว: ${r.card.label}`, `UID ${r.card.uid} · ติดสติกเกอร์ "${r.card.label}" แล้วแตะใบถัดไปได้เลย`);
+      setBanner('ok', `ลงทะเบียนแล้ว: ${r.card.label}`, `${colourName(r.card.card_level)} · UID ${r.card.uid} · ติดสติกเกอร์ "${r.card.label}" แล้วแตะใบถัดไปได้เลย`);
       addSessionLog(r.card);
       $('uid').value = '';
       $('label').value = '';
@@ -357,7 +373,7 @@ async function handleTap(data) {
     const st = STATUS_LABEL[data.card.status] || data.card.status;
     $('uid').value = data.uid || data.card.uid || '';
     $('label').value = data.card.label || '';
-    setBanner('warn', `บัตรนี้ลงทะเบียนแล้ว: ${data.card.label}`, `UID ${data.card.uid} · สถานะ ${st} (ไม่ได้ลงทะเบียนซ้ำ)`);
+    setBanner('warn', `บัตรนี้ลงทะเบียนแล้ว: ${data.card.label}`, `${colourName(data.card.card_level)} · UID ${data.card.uid} · สถานะ ${st} (ไม่ได้ลงทะเบียนซ้ำ)`);
     return;
   }
   $('uid').value = data.uid || '';
@@ -389,6 +405,20 @@ $('btnClear').onclick = () => {
 $('btnClearLog').onclick = () => { sessionAdded = []; $('sessionWrap').hidden = true; $('sessionList').innerHTML = ''; };
 $('btnRefresh').onclick = loadCards;
 $('prefix').onchange = loadCards;
+// เลือกสีแล้วเปลี่ยนคำนำหน้าให้ด้วย เว้นแต่ตั้งคำนำหน้าเอง
+$('level').onchange = () => {
+  const n = $('level').value;
+  if (/^(N-|ESI[1-5]-)?$/.test($('prefix').value.trim())) $('prefix').value = n ? `ESI${n}-` : 'N-';
+  $('label').value = '';
+  loadCards();
+};
+$('tbody').onchange = async e => {
+  const id = e.target.dataset.level;
+  if (!id) return;
+  const r = await api('/api/cards/level', {card_id:id, level: Number(e.target.value) || null});
+  setBanner(r.ok ? 'ok' : 'err', r.ok ? 'ตั้งสีบัตรแล้ว' : 'ตั้งสีบัตรไม่สำเร็จ', r.message || r.error || '');
+  loadCards();
+};
 $('search').oninput = loadCards;
 
 document.querySelectorAll('.chip-btn').forEach(btn => {

@@ -380,8 +380,32 @@ def log_no_pii():
     ok("guard_fault" in p.stdout, "log lost the reason")
 
 
+def colour_card(level):
+    uid = new_card()
+    psql(f"update app.nfc_card set esi_level={level} where uid='{uid}'")
+    return uid
+
+
+def colour_mismatch():
+    """บัตรแดงกับ ESI 3: ต้องไม่บันทึกอะไรเลยจนกว่าจะยืนยันสีที่ถูกต้อง"""
+    uid = colour_card(1)
+    for ack in (None, 3):
+        r = record(uid, 3, tap(uid), card_level_ack=ack)
+        ok(r["outcome"] == "CONFIRM_REQUIRED" and r["card_level"] == 1 and tap(uid)["encounter"] is None, r)
+    r = record(uid, 3, tap(uid), card_level_ack=1)
+    ok(r["ok"] and esis(r["encounter_id"]) == "3", r)
+
+
+def colour_logged():
+    """ยืนยันใช้บัตรผิดสี: ต้องมีประวัติให้ตรวจย้อนหลังได้"""
+    uid = colour_card(1)
+    r = record(uid, 3, tap(uid), card_level_ack=1)
+    n = psql(f"select count(*) from app.encounter_event where encounter_id='{r['encounter_id']}' and event_type='card_colour_mismatch'")
+    ok(n == "1", n)
+
+
 # ---------------------------------------------------------------- guard removal: scenario -> (file, [(old, new)...]) or raw SQL
-T, C, S = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py"
+T, C, S, L = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql"
 F = "if false then"
 MUTANTS = [
     ("ตรวจค่าที่จอเห็นตรงกับฐาน (แตะบัตร)", stale_card, T, [("if v_enc_id is distinct from p_expected_encounter_id or v_enc->>'current_acuity' is distinct from p_expected_acuity then", F)]),
@@ -414,6 +438,9 @@ MUTANTS = [
     ("รหัส T ไม่ซ้ำต่อผู้ป่วย", no_card_distinct, "sql", "alter table app.encounter drop constraint encounter_temp_code_key; create or replace function app_private.guard_probe() returns trigger language plpgsql as $$ begin if new.temp_code is not null then new.temp_code := 'T-SAME'; end if; return new; end $$; create trigger guard_probe before insert on app.encounter for each row execute function app_private.guard_probe()"),
     ("แสดงเคสไม่มีบัตรในรายการเสมอ", no_silent_wait, C, [("where e.status = 'open' and e.merged_into is null and e.current_location in ('er', 'triage');", "where e.status = 'open' and e.merged_into is null and c.label is not null;")]),
     ("ไม่ส่ง HN ไปหน้ารายการ", list_no_pii, C, [("'encounter_id', e.id, 'arrived_at', e.arrived_at, 'esi', t.esi,", "'encounter_id', e.id, 'hn', e.pending_hn, 'arrived_at', e.arrived_at, 'esi', t.esi,")]),
+    ("เตือนเมื่อสีบัตรไม่ตรงกับ ESI", colour_mismatch, L, [("if p_ack is distinct from v_card.esi_level then", F)]),
+    ("ย้อนการบันทึกเมื่อยังไม่ยืนยันสี", colour_mismatch, S, [("                    conn.rollback()\n                    return row[0]", "                    conn.commit()\n                    return row[0]")]),
+    ("เก็บประวัติเมื่อใช้บัตรผิดสี", colour_logged, L, [("'card_colour_mismatch', app_private", "'other', app_private")]),
     ("ไม่เขียน HN ลง log", log_no_pii, S, [('print(f"[triage] database error: {db_error_code(e)}", flush=True)', 'print(f"[triage] database error: {e}", flush=True)')]),
 ]
 RESTORE = {
