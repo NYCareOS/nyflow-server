@@ -6,6 +6,7 @@ import { withReadOnly } from "./db.mjs";
 import { buildReport, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
 import { ROOMS, goodKey, createStore, createScanServer, scanView } from "./scan.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
+import { thai, minsSince, replicaLag, statusOf, healthWord } from "./health.mjs";
 
 const env = process.env, FILE = "/data/latest.json", PUB = new URL("./public/", import.meta.url);
 const log = (event, extra = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), event, ...extra }));
@@ -19,7 +20,7 @@ const db = { host: env.DB_HOST, port: num("DB_PORT", 3306, 1), user: env.DB_USER
 // MySQL 8: ใช้กุญแจสาธารณะที่ IT ใส่เอง ไม่รับกุญแจจากเครือข่ายโดยไม่ตรวจ
 const key = (env.DB_PUBLIC_KEY || "").replace(/-----[^-]+-----|\s/g, "");
 if (key) db.serverPublicKey = `-----BEGIN PUBLIC KEY-----\n${key.match(/.{1,64}/g).join("\n")}\n-----END PUBLIC KEY-----\n`;
-const every = num("FETCH_MINUTES", 5, 5), staleDay = num("STALE_DAY_MINUTES", 30, 10), staleNight = num("STALE_NIGHT_MINUTES", 120, 10);
+const every = num("FETCH_MINUTES", 5, 5), staleDay = num("STALE_DAY_MINUTES", 30, 10), staleNight = num("STALE_NIGHT_MINUTES", 120, 10), lagMax = num("REPLICA_LAG_MINUTES", 15, 1);
 // รหัสหอ:ชื่อ:เตียง เว้นเตียงว่างได้ถ้ายังไม่ยืนยัน
 const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:").split(",").map(s => {
   const [code, label, beds] = s.split(":").map(x => x.trim());
@@ -47,8 +48,6 @@ if (scanOn) {
 }
 const scanDb = { ...db, user: env.SCAN_DB_USER, password: env.SCAN_DB_PASSWORD };
 
-const thai = (ms = Date.now()) => new Date(ms + 7 * 36e5).toISOString().slice(0, 16).replace("T", " ");
-const minsSince = t => Math.floor((Date.now() - Date.parse(t.replace(" ", "T") + ":00+07:00")) / 6e4);
 const problem = e => e.code === "WRITABLE" ? "writable" : e.code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED" ? "key" : /ACCESS_DENIED|DBACCESS/.test(e.code) ? "login"
   : /^E(TIMEDOUT|CONN|HOST|NET|NOTFOUND|AI_)|PROTOCOL_/.test(e.code || "") ? "network" : "other";
 const skipped = (part, e) => log("part_skipped", { part, code: e.code || "UNKNOWN" }); // ไม่บันทึก message เพราะอาจมีค่าจากฐานปน
@@ -58,7 +57,7 @@ if (process.argv[2] === "--check-scan") { // ตรวจบัญชีจั�
   try {
     await withReadOnly(scanDb, async q => {
       const none = ["0", "1900-01-01 00:00:00", "1900-01-01 00:00:00"];
-      await q(SCAN_SQL.latest, none.slice(1)); await q(SCAN_SQL.er, none); await q(SCAN_SQL.pharmacy, none);
+      const w = [...none.slice(1), ...none.slice(1)]; await q(SCAN_SQL.latest.pharmacy, w); await q(SCAN_SQL.latest.er, w); await q(SCAN_SQL.er, none); await q(SCAN_SQL.pharmacy, none);
       const idx = (await q("SHOW INDEX FROM ovst")).some(x => x.Column_name === "hn" && Number(x.Seq_in_index) === 1);
       console.log(`บัญชีจับคู่สแกน: ผ่าน\nดัชนี HN ใน ovst: ${idx ? "มี" : "ไม่มี (จะช้า แจ้งทีม OPD ก่อนเปิดใช้)"}\n` + Object.entries(scanRooms).map(([r, x]) => `${r}: รหัสกล่อง ${goodKey(x.key) ? "พร้อม" : "ยังใช้ไม่ได้"}`).join("\n"));
     });
@@ -72,12 +71,12 @@ if (checkMode) {
   if (!ok(from) || !ok(until) || until < from || addDays(from, 31) <= until) stop("ใช้ --check วันแรก วันสุดท้าย เช่น --check 2026-12-07 2026-12-13 (ไม่เกิน 31 วัน)");
   try {
     await withReadOnly(db, async (q, info) => {
-      const r = await buildReport(q, from, addDays(until, 1), wards, skipped);
+      const r = await buildReport(q, from, addDays(until, 1), wards, skipped), lag = await replicaLag(q);
       assertAggregate(r, words);
       const n = id => r.clin.find(c => c.id === id).n, s = v => v ?? "ดึงไม่ได้";
-      console.log(["บัญชีอ่านอย่างเดียว: ผ่าน", `ฐานตั้งเป็น read_only: ${info.readOnlyServer ? "ใช่" : "ไม่ใช่ (โปรดยืนยันว่าเป็นฐานสำรอง)"}`, `ช่วง: ${from} ถึง ${until}`,
+      console.log(["บัญชีอ่านอย่างเดียว: ผ่าน", `ฐานสำรองตามหลัง: ${lag === null ? "ไม่ทราบ (บัญชีนี้ดูสถานะการคัดลอกไม่ได้ หรือไม่ใช่ฐานสำรอง)" : lag < 0 ? "การคัดลอกหยุดอยู่" : lag + " วินาที"}`, `ฐานตั้งเป็น read_only: ${info.readOnlyServer ? "ใช่" : "ไม่ใช่ (โปรดยืนยันว่าเป็นฐานสำรอง)"}`, `ช่วง: ${from} ถึง ${until}`,
         `รับบริการทั้งหมด: ${n("all")}`, `OPD: ${n("10100")}`, `ER: ${n("20100")}`, `มาตรงวันนัด: ${s(r.total.appt)}`, `คิว OPD: ${s(r.total.wait)}`,
-        `ยอดกระทบกัน: ${r.balanced ? "ตรง" : "ไม่ตรง"}`, `ส่วนที่ดึงไม่ได้: ${r.missing.join(", ") || "ไม่มี"}`, JSON.stringify(r)].join("\n"));
+        `ยอดกระทบกัน: ${r.balanced === null ? "ตรวจไม่ครบ" : r.balanced ? "ตรง" : "ไม่ตรง"}`, `ส่วนที่ดึงไม่ได้: ${r.missing.join(", ") || "ไม่มี"}`, JSON.stringify(r)].join("\n"));
     });
     process.exit(0);
   } catch (e) {
@@ -93,11 +92,11 @@ async function fetchAll() {
   try {
     await withReadOnly(db, async q => {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
-      const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]);
+      const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]), lag = await replicaLag(q);
       const today = await buildReport(q, day, addDays(day, 1), wards, skipped);
       let { week, weekAt } = state;
       if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) { week = await buildReport(q, addDays(day, -7), day, wards, skipped); weekAt = now; }
-      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, today, week, weekAt };
+      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt };
       assertAggregate(next, words);
       fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
       fs.renameSync(FILE + ".tmp", FILE);
@@ -113,12 +112,7 @@ async function fetchAll() {
   setTimeout(fetchAll, every * 6e4);
 }
 
-function status() {
-  const now = thai(), h = Number(now.slice(11, 13)), age = state.latest && minsSince(state.latest);
-  return { now, error, fetchedAt: state.fetchedAt, latest: state.latest, latestAge: age,
-    stopped: Boolean(state.fetchedAt) && minsSince(state.fetchedAt) > every * 2 + 5,
-    stale: Boolean(state.fetchedAt) && (age === null || age > (h >= 8 && h < 16 ? staleDay : staleNight)) };
-}
+const status = () => statusOf({ state, error, every, staleDay, staleNight, lagMax });
 
 let scan = null, scanFailed = false;
 if (scanOn) try { // ตัวรับสแกนมีปัญหาต้องไม่พาหน้าเว็บยอดรวมล้ม
@@ -141,7 +135,7 @@ http.createServer((req, res) => {
   const send = (code, type, body, extra) => { res.writeHead(code, { ...head, "Content-Type": type + "; charset=utf-8", ...extra }); res.end(body); };
   const path = req.url.split("?")[0];
   if (req.method !== "GET") return send(405, "text/plain", "GET only");
-  if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: s.error || (!s.fetchedAt ? "starting" : s.stopped ? "stopped" : s.stale ? "stale" : "ok"), fetchedAt: s.fetchedAt, scan: scanHealth() })); }
+  if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: healthWord(s, state.today), fetchedAt: s.fetchedAt, scan: scanHealth() })); }
   if (path === "/" || path === "/overview.js" || path === "/api/overview") {
     if (permitted(req.headers)) {
       if (path === "/api/overview") return send(200, "application/json", JSON.stringify(overview(state.today, status(), db.host === "sample")));
@@ -151,7 +145,7 @@ http.createServer((req, res) => {
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
-  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), Object.keys(scanRooms), scan && scan.store.report(), thai().slice(0, 10)) }));
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), Object.keys(scanRooms), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}) }));
   if (Object.hasOwn(files, path)) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
   send(404, "text/plain", "ไม่พบหน้า");
 }).listen(8080, () => { log("started"); fetchAll(); });

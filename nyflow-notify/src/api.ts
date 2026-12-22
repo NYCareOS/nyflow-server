@@ -10,11 +10,12 @@ import type {
   OutboxRecord,
   OutboundPayload,
   ProviderSendResult,
+  SendingControl,
 } from "./types.js";
 import { authorize } from "./rbac.js";
 import { redactSecrets, validateOutboundPayload } from "./privacy.js";
 import { evaluateDataQuality } from "./qualityGate.js";
-import { evaluateRule, type EvaluationOutcome } from "./ruleEngine.js";
+import { evaluateRule, incidentLockKey, validateRuleThresholds, type EvaluationOutcome } from "./ruleEngine.js";
 import type { ProviderAdapter } from "./outboxWorker.js";
 import type { NotifyStore } from "./store.js";
 import type { SchedulerHealthState } from "./scheduler.js";
@@ -41,6 +42,7 @@ export interface AlertStripItem {
   readonly opened_at: string | null;
   readonly acknowledged_at: string | null;
   readonly data_stale: boolean;
+  readonly delivery_problem: AlertIncident["delivery_problem"];
 }
 
 const ACTIVE_STRIP_STATES = new Set<AlertIncident["state"]>([
@@ -116,6 +118,7 @@ export class NotifyApiService {
         opened_at: inc.opened_at,
         acknowledged_at: inc.acknowledged_at,
         data_stale: inc.data_stale,
+        delivery_problem: inc.delivery_problem ?? null,
       });
     }
 
@@ -135,16 +138,19 @@ export class NotifyApiService {
       readonly rules_enabled: number;
       readonly rules_unavailable: number;
       readonly outbox_counts: Record<string, number>;
+      readonly outbox_held: number;
+      readonly sending: SendingControl;
       readonly scheduler: SchedulerHealthState | null;
     }>
   > {
     const auth = authorize(actor, "incidents:read");
     if (!auth.allowed) return { status: 403, error: auth.reason };
 
-    const [incidents, rules, outbox] = await Promise.all([
+    const [incidents, rules, outbox, sending] = await Promise.all([
       this.store.listIncidents(),
       this.store.listRules(),
       this.store.listOutbox(),
+      this.store.getSendingControl(),
     ]);
 
     const outboxCounts: Record<string, number> = {};
@@ -160,6 +166,8 @@ export class NotifyApiService {
         rules_enabled: rules.filter((r) => r.enabled).length,
         rules_unavailable: rules.filter((r) => !r.data_available).length,
         outbox_counts: outboxCounts,
+        outbox_held: outbox.filter((o) => o.hold_reason).length,
+        sending,
         scheduler: schedulerHealth ?? null,
       },
     };
@@ -241,6 +249,12 @@ export class NotifyApiService {
     if (!route.enabled) {
       return { status: 409, error: "route_disabled" };
     }
+    if (route.channel_enabled === false) {
+      return { status: 409, error: "channel_disabled" };
+    }
+    if ((await this.store.getSendingControl()).paused) {
+      return { status: 409, error: "sending_paused" };
+    }
     if (!this.adapter) {
       return { status: 409, error: "provider_adapter_not_configured" };
     }
@@ -282,41 +296,46 @@ export class NotifyApiService {
     readonly actionNote: string;
     readonly nowIso: string;
   }): Promise<ApiResponse<AlertIncident>> {
-    const inc = await this.store.getIncidentById(args.incidentId);
-    if (!inc) return { status: 404, error: "incident_not_found" };
+    const found = await this.store.getIncidentById(args.incidentId);
+    if (!found) return { status: 404, error: "incident_not_found" };
 
-    const auth = authorize(args.actor, "incidents:ack", inc.scope);
+    const auth = authorize(args.actor, "incidents:ack", found.scope);
     if (!auth.allowed) return { status: 403, error: auth.reason };
     if (!args.actionNote.trim()) return { status: 400, error: "action_note_required" };
-    if (inc.state !== "OPEN" && inc.state !== "ACKNOWLEDGED") {
-      return { status: 409, error: `cannot_ack_in_state_${inc.state}` };
-    }
+    // Same lock as incoming samples, then read again: the incident may have closed in the meantime.
+    return this.store.withScopeLock(incidentLockKey(found.rule_id, found.scope), async () => {
+      const inc = await this.store.getIncidentById(args.incidentId);
+      if (!inc) return { status: 404, error: "incident_not_found" };
+      if (inc.state !== "OPEN" && inc.state !== "ACKNOWLEDGED") {
+        return { status: 409, error: `cannot_ack_in_state_${inc.state}` };
+      }
 
-    // PRD FR-03: ACK confirms awareness; it does NOT resolve or close the incident.
-    const updated: AlertIncident = {
-      ...inc,
-      state: "ACKNOWLEDGED",
-      acknowledged_at: inc.acknowledged_at ?? args.nowIso,
-    };
-    await this.store.upsertIncident(updated);
-    await this.store.appendAcknowledgement({
-      incidentId: inc.id,
-      actorId: args.actor.id,
-      actionNote: args.actionNote.trim(),
-      createdAt: args.nowIso,
+      // PRD FR-03: ACK confirms awareness; it does NOT resolve or close the incident.
+      const updated: AlertIncident = {
+        ...inc,
+        state: "ACKNOWLEDGED",
+        acknowledged_at: inc.acknowledged_at ?? args.nowIso,
+      };
+      await this.store.upsertIncident(updated);
+      await this.store.appendAcknowledgement({
+        incidentId: inc.id,
+        actorId: args.actor.id,
+        actionNote: args.actionNote.trim(),
+        createdAt: args.nowIso,
+      });
+      await this.store.appendAuditLog({
+        actor_id: args.actor.id,
+        actor_role: args.actor.role,
+        action: "incident.ack",
+        entity: `incident:${inc.id}`,
+        redacted_before_after: {
+          before: { state: inc.state },
+          after: { state: updated.state },
+        },
+        created_at: args.nowIso,
+      });
+      return { status: 200, data: updated };
     });
-    await this.store.appendAuditLog({
-      actor_id: args.actor.id,
-      actor_role: args.actor.role,
-      action: "incident.ack",
-      entity: `incident:${inc.id}`,
-      redacted_before_after: {
-        before: { state: inc.state },
-        after: { state: updated.state },
-      },
-      created_at: args.nowIso,
-    });
-    return { status: 200, data: updated };
   }
 
   async resolveIncidentManually(args: {
@@ -329,29 +348,35 @@ export class NotifyApiService {
     if (!auth.allowed) return { status: 403, error: auth.reason };
     if (!args.reason.trim()) return { status: 400, error: "resolution_reason_required" };
 
-    const inc = await this.store.getIncidentById(args.incidentId);
-    if (!inc) return { status: 404, error: "incident_not_found" };
+    const found = await this.store.getIncidentById(args.incidentId);
+    if (!found) return { status: 404, error: "incident_not_found" };
+    // Same lock as incoming samples, then read again: the incident may have closed in the meantime.
+    return this.store.withScopeLock(incidentLockKey(found.rule_id, found.scope), async () => {
+      const inc = await this.store.getIncidentById(args.incidentId);
+      if (!inc) return { status: 404, error: "incident_not_found" };
+      if (inc.state === "RESOLVED") return { status: 409, error: "incident_already_resolved" };
 
-    // PRD FR-03: Manual closure requires explicit reason + audit; never disguised as automatic recovery.
-    const updated: AlertIncident = {
-      ...inc,
-      state: "RESOLVED",
-      resolved_at: args.nowIso,
-      resolution_reason: `manual:${args.reason.trim()}`,
-    };
-    await this.store.upsertIncident(updated);
-    await this.store.appendAuditLog({
-      actor_id: args.actor.id,
-      actor_role: args.actor.role,
-      action: "incident.manual_resolve",
-      entity: `incident:${inc.id}`,
-      redacted_before_after: {
-        before: { state: inc.state },
-        after: { state: updated.state, resolution_reason: updated.resolution_reason },
-      },
-      created_at: args.nowIso,
+      // PRD FR-03: Manual closure requires explicit reason + audit; never disguised as automatic recovery.
+      const updated: AlertIncident = {
+        ...inc,
+        state: "RESOLVED",
+        resolved_at: args.nowIso,
+        resolution_reason: `manual:${args.reason.trim()}`,
+      };
+      await this.store.upsertIncident(updated);
+      await this.store.appendAuditLog({
+        actor_id: args.actor.id,
+        actor_role: args.actor.role,
+        action: "incident.manual_resolve",
+        entity: `incident:${inc.id}`,
+        redacted_before_after: {
+          before: { state: inc.state },
+          after: { state: updated.state, resolution_reason: updated.resolution_reason },
+        },
+        created_at: args.nowIso,
+      });
+      return { status: 200, data: updated };
     });
-    return { status: 200, data: updated };
   }
 
   async updateRule(args: {
@@ -372,43 +397,50 @@ export class NotifyApiService {
     const auth = authorize(args.actor, "rules:write");
     if (!auth.allowed) return { status: 403, error: auth.reason };
 
-    const existing = await this.store.getRule(args.ruleId);
-    if (!existing) return { status: 404, error: "rule_not_found" };
-    if (args.patch.enabled && !existing.data_available) {
-      return { status: 409, error: "cannot_enable_rule_with_unavailable_data" };
-    }
+    const found = await this.store.getRule(args.ruleId);
+    if (!found) return { status: 404, error: "rule_not_found" };
+    return this.store.withScopeLock(incidentLockKey(found.id, found.scope), async () => {
+      const existing = await this.store.getRule(args.ruleId);
+      if (!existing) return { status: 404, error: "rule_not_found" };
+      if (args.patch.enabled && !existing.data_available) {
+        return { status: 409, error: "cannot_enable_rule_with_unavailable_data" };
+      }
 
-    const next: AlertRule = {
-      ...existing,
-      threshold: args.patch.threshold !== undefined ? args.patch.threshold : existing.threshold,
-      recovery_threshold:
-        args.patch.recovery_threshold !== undefined
-          ? args.patch.recovery_threshold
-          : existing.recovery_threshold,
-      enabled: args.patch.enabled !== undefined ? args.patch.enabled : existing.enabled,
-      dry_run: args.patch.dry_run !== undefined ? args.patch.dry_run : existing.dry_run,
-      cooldown_sec:
-        args.patch.cooldown_sec !== undefined ? args.patch.cooldown_sec : existing.cooldown_sec,
-      revision: existing.revision + 1,
-    };
-    const saved = await this.store.saveRule(next, args.expectedRevision);
-    if (!saved) return { status: 409, error: "rule_revision_conflict" };
+      const next: AlertRule = {
+        ...existing,
+        threshold: args.patch.threshold !== undefined ? args.patch.threshold : existing.threshold,
+        recovery_threshold:
+          args.patch.recovery_threshold !== undefined
+            ? args.patch.recovery_threshold
+            : existing.recovery_threshold,
+        enabled: args.patch.enabled !== undefined ? args.patch.enabled : existing.enabled,
+        dry_run: args.patch.dry_run !== undefined ? args.patch.dry_run : existing.dry_run,
+        cooldown_sec:
+          args.patch.cooldown_sec !== undefined ? args.patch.cooldown_sec : existing.cooldown_sec,
+        revision: existing.revision + 1,
+      };
+      const invalid = validateRuleThresholds(next);
+      if (invalid) return { status: 400, error: invalid };
+      const saved = await this.store.saveRule(next, args.expectedRevision);
+      if (!saved) return { status: 409, error: "rule_revision_conflict" };
 
-    await this.store.appendAuditLog({
-      actor_id: args.actor.id,
-      actor_role: args.actor.role,
-      action: "rule.update",
-      entity: `rule:${existing.id}`,
-      redacted_before_after: redactSecrets({
-        before: existing as unknown as Record<string, unknown>,
-        after: next as unknown as Record<string, unknown>,
-        ...(args.changeReason ? { change_reason: args.changeReason } : {}),
-      }),
-      created_at: args.nowIso,
+      await this.store.appendAuditLog({
+        actor_id: args.actor.id,
+        actor_role: args.actor.role,
+        action: "rule.update",
+        entity: `rule:${existing.id}`,
+        redacted_before_after: redactSecrets({
+          before: existing as unknown as Record<string, unknown>,
+          after: next as unknown as Record<string, unknown>,
+          ...(args.changeReason ? { change_reason: args.changeReason } : {}),
+        }),
+        created_at: args.nowIso,
+      });
+      return { status: 200, data: next };
     });
-    return { status: 200, data: next };
   }
 
+  /** Sends a failed message again with the same key. Only for messages that surely did not arrive. */
   async retryDelivery(args: {
     readonly actor: Actor;
     readonly outboxId: string;
@@ -416,35 +448,121 @@ export class NotifyApiService {
   }): Promise<ApiResponse<OutboxRecord>> {
     const auth = authorize(args.actor, "deliveries:retry");
     if (!auth.allowed) return { status: 403, error: auth.reason };
-
-    const rec = await this.store.getOutboxById(args.outboxId);
-    if (!rec) return { status: 404, error: "outbox_not_found" };
-    if (rec.state !== "DEAD_LETTER" && rec.state !== "UNKNOWN") {
-      return { status: 409, error: `cannot_retry_in_state_${rec.state}` };
-    }
-
-    await this.store.updateOutboxState({
-      id: rec.id,
-      state: "RETRY_WAIT",
-      attempts: rec.attempts,
-      nextAttemptAt: args.nowIso,
-      leaseUntil: null,
-      leaseOwner: null,
-    });
-    const updated = await this.store.getOutboxById(rec.id);
-    if (!updated) return { status: 404, error: "outbox_not_found" };
-
-    await this.store.appendAuditLog({
-      actor_id: args.actor.id,
-      actor_role: args.actor.role,
+    return this.changeDelivery(args, "DEAD_LETTER", "cannot_retry_in_state", () => ({
+      toState: "RETRY_WAIT",
       action: "delivery.manual_retry",
-      entity: `outbox:${rec.id}`,
-      redacted_before_after: {
-        before: { state: rec.state },
-        after: { state: updated.state },
-      },
-      created_at: args.nowIso,
+    }));
+  }
+
+  /**
+   * Someone looked in the LINE group and says whether an UNKNOWN message arrived.
+   * Arrived: close it. Did not arrive: queue it with a new key, because the relay remembers the old one.
+   */
+  async reconcileDelivery(args: {
+    readonly actor: Actor;
+    readonly outboxId: string;
+    readonly delivered: boolean;
+    readonly reason: string;
+    readonly nowIso: string;
+  }): Promise<ApiResponse<OutboxRecord>> {
+    const auth = authorize(args.actor, "deliveries:reconcile");
+    if (!auth.allowed) return { status: 403, error: auth.reason };
+    const reason = args.reason.trim();
+    if (!reason) return { status: 400, error: "reconcile_reason_required" };
+    return this.changeDelivery(args, "UNKNOWN", "cannot_reconcile_in_state", (rec) => {
+      if (args.delivered) {
+        return {
+          toState: "ACCEPTED_BY_PROVIDER",
+          action: "delivery.confirmed_delivered",
+          reason,
+          log: {
+            outbox_id: rec.id,
+            attempt_no: Math.max(1, rec.attempts),
+            outcome: "ACCEPTED",
+            provider_ref: null,
+            error_category: "operator_confirmed_delivered",
+            attempted_at: args.nowIso,
+          },
+        };
+      }
+      const round = Number(/:r(\d+)$/.exec(rec.idempotency_key)?.[1] ?? 0) + 1;
+      return {
+        toState: "RETRY_WAIT",
+        action: "delivery.confirmed_not_delivered",
+        reason,
+        newIdempotencyKey: `${rec.idempotency_key.replace(/:r\d+$/, "")}:r${round}`,
+      };
     });
-    return { status: 200, data: updated };
+  }
+
+  private async changeDelivery(
+    args: { readonly actor: Actor; readonly outboxId: string; readonly nowIso: string },
+    fromState: OutboxRecord["state"],
+    wrongState: string,
+    plan: (rec: OutboxRecord) => {
+      readonly toState: OutboxRecord["state"];
+      readonly action: string;
+      readonly reason?: string;
+      readonly newIdempotencyKey?: string;
+      readonly log?: NotificationLogEntry;
+    },
+  ): Promise<ApiResponse<OutboxRecord>> {
+    return this.store.withScopeLock(`outbox:${args.outboxId}`, async () => {
+      const rec = await this.store.getOutboxById(args.outboxId);
+      if (!rec) return { status: 404, error: "outbox_not_found" };
+      if (rec.state !== fromState) return { status: 409, error: `${wrongState}_${rec.state}` };
+      const { action, reason, ...move } = plan(rec);
+      const updated = await this.store.moveOutbox({ id: rec.id, fromState, nowIso: args.nowIso, ...move });
+      if (!updated) return { status: 409, error: "delivery_changed_meanwhile" };
+      await this.store.appendAuditLog({
+        actor_id: args.actor.id,
+        actor_role: args.actor.role,
+        action,
+        entity: `outbox:${rec.id}`,
+        redacted_before_after: redactSecrets({
+          before: { state: rec.state },
+          after: { state: updated.state },
+          ...(reason ? { reason } : {}),
+        }),
+        created_at: args.nowIso,
+      });
+      return { status: 200, data: updated };
+    });
+  }
+
+  /** Kill switch. Paused messages stay in the queue and go out after sending is turned on again. */
+  async setSending(args: {
+    readonly actor: Actor;
+    readonly paused: boolean;
+    readonly reason: string;
+    readonly nowIso: string;
+  }): Promise<ApiResponse<SendingControl>> {
+    const auth = authorize(args.actor, "deliveries:pause");
+    if (!auth.allowed) return { status: 403, error: auth.reason };
+    const reason = args.reason.trim();
+    if (!reason) return { status: 400, error: "pause_reason_required" };
+    return this.store.withScopeLock("sending-control", async () => {
+      const before = await this.store.getSendingControl();
+      const next: SendingControl = {
+        paused: args.paused,
+        reason,
+        changed_by: args.actor.id,
+        changed_at: args.nowIso,
+      };
+      await this.store.setSendingControl(next);
+      await this.store.appendAuditLog({
+        actor_id: args.actor.id,
+        actor_role: args.actor.role,
+        action: args.paused ? "sending.pause" : "sending.resume",
+        entity: "sending",
+        redacted_before_after: redactSecrets({
+          before: { paused: before.paused },
+          after: { paused: next.paused },
+          reason,
+        }),
+        created_at: args.nowIso,
+      });
+      return { status: 200, data: next };
+    });
   }
 }

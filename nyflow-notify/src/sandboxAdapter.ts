@@ -32,12 +32,26 @@ function parseRetryAfter(header: string | null): number | undefined {
   return undefined;
 }
 
+const SANDBOX_DESTINATION = /^sandbox[-:_]/i;
+
+/** Errors that mean no connection was made, so the message cannot have arrived. */
+const NEVER_CONNECTED = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
+function neverConnected(err: unknown): boolean {
+  const cause = err instanceof Error ? (err.cause as { code?: unknown; errors?: unknown } | undefined) : undefined;
+  if (typeof cause?.code === "string" && NEVER_CONNECTED.has(cause.code)) return true;
+  // Node reports one error per address when a name has several.
+  return Array.isArray(cause?.errors) && cause.errors.length > 0 &&
+    cause.errors.every((e: { code?: string }) => NEVER_CONNECTED.has(e?.code ?? ""));
+}
+
 /**
  * PRD FR-05: Sandbox provider adapter for Phase 2 integration testing.
  * - Refuses to send to any route not explicitly marked `sandbox: true` and `enabled: true`.
  * - Enforces HTTPS unless `allowLocalHttp` is true for localhost/127.0.0.1 tests.
  * - Never guesses MOPH Notify endpoints or logs credentials.
- * - Maps 429/5xx -> retryable (with Retry-After), 4xx -> rejected, timeout -> unknown.
+ * - Maps 429/5xx -> retryable (with Retry-After), 4xx -> rejected.
+ * - Timeout, 409, a broken connection or a 2xx without a reference -> unknown.
  */
 export class SandboxWebhookAdapter implements ProviderAdapter {
   private readonly fetchImpl: typeof fetch;
@@ -75,6 +89,14 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
       return { kind: "rejected", errorCategory: "non_sandbox_route_blocked" };
     }
 
+    if (route.channel_enabled === false) {
+      return { kind: "rejected", errorCategory: "channel_disabled" };
+    }
+    // The flag alone is one mistaken edit away from a real group; the name must agree with it.
+    if (!SANDBOX_DESTINATION.test(route.destination_ref)) {
+      return { kind: "rejected", errorCategory: "sandbox_destination_mismatch" };
+    }
+
     const headers: Record<string, string> = {
       "content-type": "application/json; charset=utf-8",
       "idempotency-key": args.idempotencyKey,
@@ -101,15 +123,17 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
       });
 
       if (res.ok) {
-        let providerRef = `sandbox-http-${res.status}`;
-        try {
-          const body = (await res.json()) as { id?: string; ref?: string };
-          if (typeof body.id === "string" && body.id.length > 0) providerRef = body.id;
-          else if (typeof body.ref === "string" && body.ref.length > 0) providerRef = body.ref;
-        } catch {
-          // Plain 2xx response without JSON body is still accepted
-        }
+        // Without a readable reference nobody can tell that the message was taken
+        const body = (await res.json().catch(() => null)) as { id?: unknown; ref?: unknown; dry_run?: unknown } | null;
+        const providerRef = [body?.id, body?.ref].find((v): v is string => typeof v === "string" && v.length > 0);
+        if (body?.dry_run === true) return { kind: "simulated", providerRef: providerRef ?? "dry-run" };
+        if (!providerRef) return { kind: "unknown", errorCategory: "unverified_2xx_unknown" };
         return { kind: "accepted", providerRef };
+      }
+
+      if (res.status === 409) {
+        // The relay took this key before but cannot say whether the message arrived
+        return { kind: "unknown", errorCategory: "provider_409_unknown" };
       }
 
       if (res.status === 429) {
@@ -135,7 +159,9 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
         // PRD FR-04: Timeout outcome is UNKNOWN — never blindly retry
         return { kind: "unknown", errorCategory: "timeout_unknown" };
       }
-      return { kind: "retryable", errorCategory: "network_error" };
+      return neverConnected(err)
+        ? { kind: "retryable", errorCategory: "network_error" }
+        : { kind: "unknown", errorCategory: "connection_lost_unknown" };
     }
   }
 }

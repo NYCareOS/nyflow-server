@@ -34,6 +34,8 @@ test("no figures on failed refresh, unbalanced report or day change", () => {
   assert.equal(overview({...report,balanced:false}, status, false).state,"paused");
   assert.equal(overview(null, status, false).state,"waiting");
   assert.equal(overview(report, {...status,stale:true}, false).state,"stale");
+  assert.equal(overview({...report,missing:["lab"]}, status, false).state,"partial");
+  assert.equal(overview({...report,balanced:null,missing:["appt"]}, status, false).state,"partial");
 });
 test("certificate mode cannot fall back to an IP or untrusted header", () => {
   const pin = "a".repeat(64);

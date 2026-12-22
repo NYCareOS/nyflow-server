@@ -37,6 +37,8 @@ const PatchRuleBodySchema = z.object({
   cooldown_sec: z.number().int().min(0).optional(),
   change_reason: z.string().trim().min(1).max(500).optional(),
 });
+const ReconcileBodySchema = z.object({ delivered: z.boolean(), reason: z.string().trim().min(1).max(500) });
+const SendingBodySchema = z.object({ paused: z.boolean(), reason: z.string().trim().min(1).max(500) });
 const DryRunBodySchema = z.object({
   snapshot: MetricSnapshotInputSchema,
 });
@@ -122,7 +124,9 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
         const outbox = await opts.store.listOutbox();
         const nowMs = Date.now();
         const pending = outbox.filter((o) => o.state === "PENDING" || o.state === "RETRY_WAIT");
-        const oldestAgeSec = pending.reduce((max, o) => {
+        const held = pending.filter((o) => o.hold_reason);
+        // Held on purpose is not "stuck", so it does not count towards the age.
+        const oldestAgeSec = pending.filter((o) => !o.hold_reason).reduce((max, o) => {
           const age = Math.max(0, Math.floor((nowMs - Date.parse(o.next_attempt_at)) / 1000));
           return Math.max(max, age);
         }, 0);
@@ -134,6 +138,14 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
           adapter_mode: opts.adapterMode,
           outbox_backlog: pending.length,
           oldest_pending_age_sec: oldestAgeSec,
+          sending_paused: (await opts.store.getSendingControl()).paused,
+          outbox_held: held.length,
+          // Unknown until someone checks; failed ones for a day, so an old failure does not alarm forever.
+          undelivered: outbox.filter(
+            (o) =>
+              o.state === "UNKNOWN" ||
+              (o.state === "DEAD_LETTER" && nowMs - Date.parse(o.next_attempt_at) < 86_400_000),
+          ).length,
           scheduler: sched,
         });
       }
@@ -270,6 +282,26 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
           outboxId: decodeURIComponent(retryMatch[1]),
           nowIso,
         });
+        return sendJson(res, r.status, r.status === 200 ? r.data : { error: r.error });
+      }
+
+      const reconcileMatch = /^\/api\/v1\/notify\/deliveries\/([^/]+)\/reconcile$/.exec(pathname);
+      if (method === "POST" && reconcileMatch?.[1]) {
+        const body = ReconcileBodySchema.safeParse(await readJsonBody(req));
+        if (!body.success) return sendJson(res, 400, { error: "invalid_reconcile_payload" });
+        const r = await opts.api.reconcileDelivery({
+          actor,
+          outboxId: decodeURIComponent(reconcileMatch[1]),
+          ...body.data,
+          nowIso,
+        });
+        return sendJson(res, r.status, r.status === 200 ? r.data : { error: r.error });
+      }
+
+      if (method === "POST" && pathname === "/api/v1/notify/sending") {
+        const body = SendingBodySchema.safeParse(await readJsonBody(req));
+        if (!body.success) return sendJson(res, 400, { error: "invalid_sending_payload" });
+        const r = await opts.api.setSending({ actor, ...body.data, nowIso });
         return sendJson(res, r.status, r.status === 200 ? r.data : { error: r.error });
       }
 

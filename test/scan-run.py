@@ -1,7 +1,7 @@
 """ทดสอบรับสแกนครบวงจรใน Docker ด้วยข้อมูลสมมติ: python3 scan-run.py <db image> <เลขวงเครือข่าย 1-250>"""
 import json,os,re,secrets,shutil,socket,subprocess as sp,sys,tempfile,time,urllib.request,base64,pathlib,math
 from datetime import datetime,timedelta,timezone
-img,sub=sys.argv[1],int(sys.argv[2]);PKG=pathlib.Path(__file__).resolve().parent.parent/'NYFlow-Server';IMG='nyflow-insight:1.1-scan'
+img,sub=sys.argv[1],int(sys.argv[2]);PKG=pathlib.Path(__file__).resolve().parent.parent/'NYFlow-Server';IMG=os.environ.get('NYFLOW_TEST_IMAGE','nyflow-insight:1.1-scan')
 S=lambda n=16:secrets.token_hex(n);root,ro,sro,view,rxk,erk=S(),S(8)+'$x#Y z',S(8)+'$s#',S(10),S(),S();tag=S(4);P='nysc'+tag;NET='nysc-net-'+tag;ip=lambda n:f'10.213.{sub}.{n}'
 E=dict(os.environ,MYSQL_ROOT_PASSWORD=root);done=[]
 def run(*a,inp=None,ok=True,cwd=None):
@@ -35,6 +35,7 @@ try:
     for hn,w in er: vn+=1;late.append(f"INSERT INTO hisim.ovst VALUES({vn},{int(hn)},'{f(A-w)}','20100',1,'นายสมมติ');")
     s=socket.socket();s.bind(('127.0.0.1',0));web=s.getsockname()[1];s2=socket.socket();s2.bind(('127.0.0.1',0));scan=s2.getsockname()[1];s.close();s2.close()
     shutil.copytree(PKG,app,ignore=shutil.ignore_patterns('node_modules','.env'))
+    y=app/'docker-compose.yml';y.write_text(y.read_text().replace('nyflow-insight:1.1-scan',IMG))
     (app/'test.yml').write_text(f"services:\n  nyflow:\n    networks:\n      default: {{ipv4_address: {ip(10)}}}\nnetworks:\n  default: {{external: true, name: {NET}}}\n")
     def conf(extra='',on=True,user='nyflow_scan_ro',pub=''):
         (app/'.env').write_text(f"DB_HOST={ip(5)}\nDB_NAME=hisim\nDB_USER=nyflow_ro\nDB_PASSWORD='{ro}'\nDB_PUBLIC_KEY='{pub}'\nVIEW_PASSWORD='{view}'\nWEB_PORT=127.0.0.1:{web}\n"+(f"COMPOSE_FILE=docker-compose.yml:docker-compose.scan.yml:test.yml\nSCAN_PORT=127.0.0.1:{scan}\nSCAN_DB_USER={user}\nSCAN_DB_PASSWORD='{sro}'\nRX_ALLOWED_IP={ip(21)}\nRX_SCANNER_KEY='{rxk}'\nRX_SCREEN_IP={ip(31)}\nER_ALLOWED_IP={ip(22)}\nER_SCANNER_KEY='{erk}'\nER_SCREEN_IP={ip(31)}\n" if on else "COMPOSE_FILE=docker-compose.yml:test.yml\n")+extra)
@@ -79,13 +80,13 @@ try:
     # เปิดใหม่กลางทาง: รายการรอไม่หาย
     dc('restart');wait(lambda:web_get('/health',False)['scan']=='ok');ok(call(21,d(rxk,b(rx[0][0],'r-after')))[0][0]==200,'repeat still blocked after restart')
     # ฐานสำรองตามทัน
-    cli(''.join(late)+f"INSERT INTO hisim.ovst VALUES(4999999,1,'{f(A+1)}','10100',1,'x');");wait(lambda:not [x for x in json.loads(files()['scan-queue.json'][0])['pending'] if x['hn'] not in miss],100)
+    cli(''.join(late)+f"INSERT INTO hisim.ovst VALUES(4999999,1,'{f(A+1)}','10100',1,'x');INSERT INTO hisim.prsc VALUES(4999999,8999999);INSERT INTO hisim.prscpoint VALUES(8999999,'{f(A+1)}');");wait(lambda:not [x for x in json.loads(files()['scan-queue.json'][0])['pending'] if x['hn'] not in miss],100)
     F=files();q=json.loads(F['scan-queue.json'][0]);ok([x['hn'] for x in q['pending']]==miss,'only unmatched still waiting')
     day=f(A)[:10];R=json.loads(F['scan-report.json'][0])['days'][day]
     def st(v):
         v=sorted(v);g=lambda p:(lambda h:math.floor(v[int(h)]+(v[min(int(h)+1,len(v)-1)]-v[int(h)])*(h%1)+.5))((len(v)-1)*p);return dict(n=len(v),med=g(.5),p25=g(.25),p75=g(.75),p80=g(.8),miss=0,bad=0,dup=0)
     ok(R=={'pharmacy':st([w for _,w in rx]),'er':st([w for _,w in er])},'median/P25/P75/P80 match independent calculation',(R,st([w for _,w in rx]),st([w for _,w in er])))
-    W=web_get('/api/data')['scan'];ok(W['state']=='ok' and len(W['days'])==8 and next(x for x in W['days'] if x['day']==day)==dict(day=day,**{r:{k:x[k] for k in('n','med','p25','p75','p80')} for r,x in R.items()}) and not leak(json.dumps(W)),'web api gives n and stats only',W)
+    W=web_get('/api/data')['scan'];ok(W['state']=='ok' and len(W['days'])==8 and next(x for x in W['days'] if x['day']==day)==dict(day=day,**{r:{k:x[k] for k in('n','med','p25','p75','p80')}|{'left':0} for r,x in R.items()}) and not leak(json.dumps(W)),'web api gives n and stats only',W)
     # เลื่อนเวลาสแกนที่หาไม่พบให้เกิน 60 นาที แล้วต้องลบ HN
     dc('stop');edit="const f=require('fs'),p='/data/scan-queue.json',q=JSON.parse(f.readFileSync(p));q.pending.forEach(x=>x.at-=36e5);f.writeFileSync(p,JSON.stringify(q))";vol=P+'_nyflow-data'
     run('docker','run','--rm','-v',vol+':/data','--entrypoint','node',IMG,'-e',edit);dc('start');app_id=dc('ps','-q').stdout.strip();wait(lambda:not json.loads(files()['scan-queue.json'][0])['pending'],100);wait(lambda:'"miss":-1' in files()['scan-report.json'][0])

@@ -21,7 +21,7 @@ function chart(id, labels, values) {
 function draw(d) {
   el("demo").hidden = !d.demo;
   el("board").hidden = true;
-  const labels = { waiting: "กำลังรอข้อมูล", paused: "หยุดแสดงยอดชั่วคราว", stale: "ข้อมูลอาจล่าช้า", ready: "ดึงข้อมูลเมื่อ" };
+  const labels = { waiting: "กำลังรอข้อมูล", paused: "หยุดแสดงยอดชั่วคราว", stale: "ข้อมูลอาจล่าช้า", partial: "ข้อมูลไม่ครบบางส่วน ดึงเมื่อ", ready: "ดึงข้อมูลเมื่อ" };
   el("status").className = d.state === "ready" ? "" : "warn";
   el("status").textContent = [labels[d.state], d.at].filter(Boolean).join(" ");
   if (!d.visits) return;

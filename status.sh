@@ -51,11 +51,15 @@ print("ข้อมูล")
 if "server" in profiles:
     h = get(f"http://{host('SERVER_BIND')}:{env.get('WEB_PORT', '8081')}/health")
     data = h.get("data", h.get("_error"))
-    say("ok" if data == "ok" else "x", f"ข้อมูลจาก HiWin: {data} (ดึงล่าสุด {h.get('fetchedAt') or '-'})")
+    say({"ok": "ok", "partial": "!"}.get(data, "x"), f"ข้อมูลจาก HiWin: {'มาไม่ครบ (partial)' if data == 'partial' else data} (ดึงล่าสุด {h.get('fetchedAt') or '-'})")
 if "notify" in profiles:
     n = get(f"http://127.0.0.1:{env.get('NOTIFY_PORT', '8095')}/health")
     st = n.get("status", n.get("_error"))
     say("ok" if st == "ok" else "x", f"Notify: {st}")
+    if n.get("sending_paused"):
+        say("!", f"Notify: หยุดส่งข้อความทั้งหมดอยู่ (พักไว้ {n.get('outbox_held')} รายการ)")
+    if n.get("undelivered"):
+        say("x", f"Notify: ส่งไม่ถึงหรือไม่ทราบผล {n.get('undelivered')} รายการ (ดูหน้าประวัติการส่ง)")
     age = n.get("oldest_pending_age_sec") or 0
     if age > 600:
         say("x", f"Notify: ข้อความค้างในคิว {n.get('outbox_backlog')} รายการ นานสุด {age // 60} นาที")

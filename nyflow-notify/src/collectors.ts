@@ -42,10 +42,11 @@ export interface CollectedInsightBundle {
   readonly sourceHealth: "ok" | "stale" | "stopped" | "error" | "starting";
 }
 
-function parseThaiTimestampToIso(thai: string | null | undefined, fallbackIso: string): string {
-  if (!thai || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(thai)) return fallbackIso;
+/** Null when the source did not say when it read the data; "now" would make old data look fresh. */
+function parseThaiTimestampToIso(thai: string | null | undefined): string | null {
+  if (!thai || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(thai)) return null;
   const parsed = Date.parse(`${thai.replace(" ", "T")}:00+07:00`);
-  return Number.isNaN(parsed) ? fallbackIso : new Date(parsed).toISOString();
+  return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
 }
 
 /**
@@ -111,10 +112,11 @@ export function mapNyflowServerToSnapshots(args: {
 
   const st = data.status ?? {};
   const today = data.today;
-  const observedAt = parseThaiTimestampToIso(st.fetchedAt ?? health.fetchedAt, nowIso);
+  const observedAt = parseThaiTimestampToIso(st.fetchedAt ?? health.fetchedAt);
   const isStopped = Boolean(st.stopped || health.data === "stopped");
   const isStale = Boolean(st.stale || health.data === "stale");
-  const hasError = Boolean(st.error || (health.data && !["ok", "stale", "stopped", "starting"].includes(health.data)));
+  // "partial" = HiWin answered but some parts are missing; the brief names them, so it is not an outage.
+  const hasError = Boolean(!observedAt || st.error || (health.data && !["ok", "partial", "stale", "stopped", "starting"].includes(health.data)));
 
   const sourceHealth: CollectedInsightBundle["sourceHealth"] = hasError
     ? "error"
@@ -147,7 +149,7 @@ export function mapNyflowServerToSnapshots(args: {
     scope: "IPD",
     window_start: windowStart,
     window_end: nowIso,
-    observed_at: observedAt,
+    observed_at: observedAt ?? nowIso,
     value: bedPct,
     denominator: openBeds,
     unit: "%",
@@ -158,7 +160,7 @@ export function mapNyflowServerToSnapshots(args: {
   };
 
   // 2. Monitor health (MON-001): heartbeat age / data freshness
-  const fetchedAgeSec = Math.max(0, Math.floor((nowMs - Date.parse(observedAt)) / 1000));
+  const fetchedAgeSec = observedAt ? Math.max(0, Math.floor((nowMs - Date.parse(observedAt)) / 1000)) : 0;
   const monitorAgeSec = hasError || isStopped || isStale ? Math.max(fetchedAgeSec, 120) : 0;
 
   const monitorSnapshot: MetricSnapshotInput = {
@@ -185,7 +187,7 @@ export function mapNyflowServerToSnapshots(args: {
     ? "UNAVAILABLE"
     : isStopped || isStale
       ? "STALE"
-      : missingParts.length > 0 || today.balanced === false || bedPct === null
+      : missingParts.length > 0 || today.balanced !== true || bedPct === null
         ? "PARTIAL"
         : "VALID";
 

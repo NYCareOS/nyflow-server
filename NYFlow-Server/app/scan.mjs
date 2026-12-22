@@ -22,11 +22,13 @@ export function summarize({ w, miss, bad, dup }) {
   return { n: few(s.length), med: p(.5), p25: p(.25), p75: p(.75), p80: p(.8), miss: few(miss), bad: few(bad), dup: few(dup) };
 }
 
-/** ข้อมูลที่ส่งให้หน้าเว็บ: วันนี้กับ 7 วันก่อนหน้า เฉพาะจำนวนและสถิติ ไม่ส่งช่องอื่นแม้ไฟล์จะมี และซ่อน 1-4 ซ้ำอีกชั้น */
-export function scanView(state, rooms, report, today) {
-  const pick = x => { if (!x) return null; const show = x.n >= 5; return { n: x.n > 0 && !show ? -1 : x.n, ...Object.fromEntries(["med", "p25", "p75", "p80"].map(k => [k, show ? x[k] : null])) }; };
+/** ข้อมูลที่ส่งให้หน้าเว็บ: วันนี้กับ 7 วันก่อนหน้า เฉพาะจำนวนและสถิติ ไม่ส่งช่องอื่นแม้ไฟล์จะมี และซ่อน 1-4 ซ้ำอีกชั้น
+ *  left = สแกนที่ไม่ได้นำมาคิดเวลาทุกเหตุผลรวมกัน (-1 = มีแต่บอกเลขไม่ได้, null = วันที่ใช้วิธีจับคู่เดิม ยังไม่ได้แยก) */
+export function scanView(state, rooms, report, today, unsure = {}) {
+  const left = (x, amb) => { const a = [x.miss, x.bad, amb]; return amb === undefined ? null : a.some(v => v < 0 || (v > 0 && v < 5)) ? -1 : a.reduce((s, v) => s + v, 0); };
+  const pick = (x, amb) => { if (!x) return null; const show = x.n >= 5; return { n: x.n > 0 && !show ? -1 : x.n, ...Object.fromEntries(["med", "p25", "p75", "p80"].map(k => [k, show ? x[k] : null])), left: left(x, amb) }; };
   const days = Array.from({ length: 8 }, (_, i) => new Date(Date.parse(today + "T00:00:00Z") - (7 - i) * 24 * HOUR).toISOString().slice(0, 10));
-  return { state, updatedAt: report?.updatedAt ?? null, rooms, days: report ? days.map(day => ({ day, ...Object.fromEntries(rooms.map(r => [r, pick(report.days[day]?.[r])])) })) : [] };
+  return { state, updatedAt: report?.updatedAt ?? null, rooms, days: report ? days.map(day => ({ day, ...Object.fromEntries(rooms.map(r => [r, pick(report.days[day]?.[r], unsure[day]?.[r])])) })) : [] };
 }
 
 /** ด่านสุดท้ายก่อนเขียน Reporting DB: รับเฉพาะรูปแบบยอดรวมที่กำหนด ช่องอื่นหรือข้อความอื่นถือว่าผิด */
@@ -54,6 +56,7 @@ const readJson = (file, empty) => {
 
 /**
  * scan-queue.json  = พื้นที่ชั่วคราว: HN ที่รอจับคู่ + นาทีที่รอแบบไม่มีตัวตนของวันที่ยังไม่ปิดยอด
+ *   unsure = จำนวนที่เจอหลาย visit จนเลือกไม่ได้ ต่อวันต่อห้อง เก็บที่นี่เพื่อให้ scan-report.json คงรูปแบบเดิมและถอยรุ่นได้
  * scan-report.json = Reporting DB: ยอดรวมรายวันเท่านั้น
  * ลบ HN กับบันทึกนาทีที่รออยู่ในการเขียนไฟล์ครั้งเดียวกัน ไฟดับกลางทางจึงไม่หายและไม่นับซ้ำ
  */
@@ -78,6 +81,10 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
   function commit(next) {
     next.ids = next.ids.filter(x => x[2] > now());
     for (const d of Object.keys(next.days)) if (d < openDays()) delete next.days[d];
+    for (const [d, rooms] of Object.entries(next.unsure || {})) {
+      if (d < dayOf(now() - KEEP_DAYS * 24 * HOUR)) delete next.unsure[d];
+      else if (d < openDays()) for (const r in rooms) if (rooms[r] > 0 && rooms[r] < 5) rooms[r] = -1; // ปิดยอดแล้วไม่เก็บเลขน้อย
+    }
     writeSafe(QUEUE, next);
     state = next;
   }
@@ -95,6 +102,7 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
   return {
     report: () => report,
     pending: () => state.pending,
+    unsure: () => state.unsure || {},
     isUsed: (...v) => used.has(mark(...v)),
     check() { fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK); },
 
@@ -115,13 +123,19 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
       return { http: 201, payload: { ok: true, status: "saved", saved: 1 } };
     },
 
-    /** results: [{id, wait: นาที} | {id, miss|bad|dup: true, keys}] ลบ HN แล้วบันทึกผลพร้อมกัน */
+    /** results: [{id, wait: นาที} | {id, miss|bad|dup|amb: true, keys}] ลบ HN แล้วบันทึกผลพร้อมกัน */
     settle(results) {
       const t = now(), byId = new Map(results.map(r => [r.id, r])), next = structuredClone(state), left = [];
       for (const x of next.pending) {
         const r = byId.get(x.id) || (t - x.at >= maxAge ? { miss: true } : null);
         if (!r) { left.push(x); continue; }
-        addTo(next.days, x.at, x.room, d => { if (r.wait !== undefined) { d.w.push(r.wait); d.w.sort((a, b) => a - b); } else d[r.miss ? "miss" : r.bad ? "bad" : "dup"]++; });
+        const day = dayOf(x.at);
+        if (day >= openDays()) {
+          const u = (next.unsure ??= {})[day] ??= {};
+          u[x.room] ??= next.days[day]?.[x.room] ? -1 : 0; // วันที่มีผลจากวิธีเดิมปนอยู่ = บอกจำนวนที่ควรพักไว้ไม่ได้
+          if (r.amb && u[x.room] >= 0) u[x.room]++;
+        }
+        addTo(next.days, x.at, x.room, d => { if (r.amb) return; if (r.wait !== undefined) { d.w.push(r.wait); d.w.sort((a, b) => a - b); } else d[r.miss ? "miss" : r.bad ? "bad" : "dup"]++; });
       }
       const changed = left.length !== next.pending.length;
       next.pending = left;

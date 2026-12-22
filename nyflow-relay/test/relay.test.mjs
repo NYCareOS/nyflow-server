@@ -185,8 +185,95 @@ describe("relay", () => {
     assert.equal(moph.state.calls.length, n);
   });
 
+  it("never calls an unverified MOPH answer delivered, and never resends it", async () => {
+    for (const [status, body] of [[200, {}], [200, { ok: true }], [500, {}], [502, {}], [504, {}]]) {
+      moph.state.status = status;
+      moph.state.body = body;
+      const m = msg();
+      assert.equal((await post(livePort, m)).status, 409, `${status} ${JSON.stringify(body)}`);
+      const n = moph.state.calls.length;
+      moph.state.status = 200;
+      moph.state.body = { message_code: 200 };
+      assert.equal((await post(livePort, m)).status, 409);
+      assert.equal(moph.state.calls.length, n);
+    }
+  });
+
+  it("refuses the same key with different text or destination", async () => {
+    const m = msg();
+    assert.equal((await post(livePort, m)).status, 200);
+    const n = moph.state.calls.length;
+    const r = await post(livePort, { ...m, text: "ข้อความอื่น" });
+    assert.equal(r.status, 422);
+    assert.equal(r.json.error, "idempotency_key_reused");
+    assert.equal(moph.state.calls.length, n);
+  });
+
   it("rejects long text and bad refs", async () => {
     assert.equal((await post(livePort, msg({ text: "ก".repeat(2000) }))).status, 422);
     assert.equal((await post(livePort, msg({ destination_ref: "../etc" }))).status, 422);
+  });
+});
+
+describe("durability", () => {
+  const env = (extra) => ({
+    RELAY_TOKEN: TOKEN,
+    RELAY_ALLOW_LOCAL_MOPH: "true",
+    RELAY_DRY_RUN: "false",
+    MOPH_NOTIFY_URL: "http://127.0.0.1:9/x",
+    MOPH_CLIENT_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-client",
+    MOPH_SECRET_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-secret",
+    ...extra,
+  });
+  const file = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "relay-")), "state.json");
+  const lost = (code) => async () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: { code } });
+  };
+  const ok = async () => new Response(JSON.stringify({ message_code: 200 }), { status: 200 });
+  async function withRelay(stateFile, fetchImpl, work) {
+    const server = createRelay(readConfig(env({ RELAY_STATE_FILE: stateFile })), { fetchImpl });
+    const port = await listen(server);
+    try {
+      return await work(port);
+    } finally {
+      server.close();
+    }
+  }
+
+  it("writes pending before sending; after a crash mid-send the message is unknown, not resent", async () => {
+    const f = file();
+    const m = msg();
+    let onDisk;
+    await withRelay(f, async () => { onDisk = fs.readFileSync(f, "utf8"); return ok(); }, (p) => post(p, m));
+    assert.equal(JSON.parse(onDisk)[m.idempotency_key].status, "pending");
+    fs.writeFileSync(f, onDisk);
+    let calls = 0;
+    const r = await withRelay(f, async () => { calls++; return ok(); }, (p) => post(p, m));
+    assert.equal(r.status, 409);
+    assert.equal(calls, 0);
+  });
+
+  it("retries only when the connection was never made", async () => {
+    const f = file();
+    const m = msg();
+    assert.equal((await withRelay(f, lost("ECONNREFUSED"), (p) => post(p, m))).status, 502);
+    assert.equal((await withRelay(f, ok, (p) => post(p, m))).status, 200);
+    const k = msg();
+    assert.equal((await withRelay(f, lost("ECONNRESET"), (p) => post(p, k))).status, 409);
+  });
+
+  it("does not send when the state cannot be saved, and refuses a damaged state file", async () => {
+    let calls = 0;
+    const r = await withRelay(path.join(path.dirname(file()), "no-such-dir", "s.json"), async () => { calls++; return ok(); }, (p) => post(p, msg()));
+    assert.equal(r.status, 503);
+    assert.equal(calls, 0);
+    const f = file();
+    fs.writeFileSync(f, "{broken");
+    assert.throws(() => createRelay(readConfig(env({ RELAY_STATE_FILE: f }))), /ไฟล์สถานะเสีย/);
+    assert.equal(fs.readFileSync(f, "utf8"), "{broken");
+  });
+
+  it("refuses test and production groups sharing the same keys", () => {
+    assert.throws(() => readConfig(env({ MOPH_CLIENT_KEY_PROD_BRIEF: "fake-client", MOPH_SECRET_KEY_PROD_BRIEF: "other" })), /SANDBOX/);
   });
 });

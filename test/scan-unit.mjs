@@ -7,12 +7,15 @@ const MIN = 6e4, tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "nyscan")), T
 let n = 0; const ok = async (name, f) => { await f(); n++; console.log("ok  " + name); };
 const body = (hn, id, extra) => ({ code_type: "hn", code_value: hn, station: "OPD-RX-1", client_scan_id: id, ...extra });
 const st = r => r.payload.status, raw = d => fs.readdirSync(d).map(f => fs.readFileSync(path.join(d, f), "utf8")).join("\n");
-// ฐานจำลอง: visit/ใบยา ที่ "มาถึงฐานสำรอง" แล้ว
+// ฐานจำลอง: visit/ใบยา ที่ "มาถึงฐานสำรอง" แล้ว; แถวที่ไม่ใส่ rx ของ HN 1 คือคนอื่นที่ลงทะเบียนและได้ใบยาเวลาเดียวกัน
 const fakeDb = v => async work => work(async (sql, a) => {
-  if (sql.includes("MAX(vstdttm)")) { const x = v.filter(r => r.reg >= a[0] && r.reg <= a[1]).map(r => r.reg).sort().at(-1); return [{ t: x ?? null }]; }
+  if (sql.includes("MAX(")) {
+    const w = v.filter(r => r.reg >= a[0] && r.reg <= a[1]), all = sql.includes("prscpoint") ? w.flatMap(r => r.rx ? r.rx.map(x => x[1]) : r.hn === "1" ? [r.reg] : []) : w.map(r => r.reg);
+    return [{ t: all.filter(x => x >= a[2] && x <= a[3]).sort().at(-1) ?? null }];
+  }
   const mine = v.filter(r => Number(r.hn) === Number(a[0]) && // ovst.hn เป็น int(8)
     r.reg >= a[1] && r.reg <= a[2]);
-  return (sql.includes("prsc p") ? mine.flatMap(r => (r.rx || []).map(([k, t]) => ({ k, t }))) : mine.filter(r => r.er).map(r => ({ k: r.vn, t: r.reg }))).sort((x, y) => y.t < x.t ? -1 : 1);
+  return (sql.includes("prsc p") ? mine.flatMap(r => (r.rx?.length ? r.rx : [[null, null]]).map(([k, t]) => ({ v: r.vn, vt: r.reg, k, t }))) : mine.filter(r => r.er).map(r => ({ v: r.vn, vt: r.reg, k: r.vn, t: r.reg }))).sort((x, y) => y.t < x.t ? -1 : 1);
 });
 const at = m => thaiSec(T0 + m * MIN);
 
@@ -29,12 +32,12 @@ await ok("HN 1-6 หลัก ตัดศูนย์นำหน้า (0012 =
   const o = tmp(); fs.writeFileSync(path.join(o, "scan-queue.json"), JSON.stringify({ pending: [{ id: "x", room: "er", hn: "0045", at: T0 }], ids: [], days: {} }));
   const z = createStore({ dir: o, now: () => T0 }); assert.equal(z.pending()[0].hn, "45"); assert.equal(st(z.record("er", body("45", "q"))), "already_dispensed");
 });
-await ok("ข้อมูลการ์ดสแกน: 8 วัน เฉพาะ 5 ช่อง ซ่อน 1-4 ซ้ำอีกชั้น ไม่มียอดรวมให้ลบย้อน", () => {
+await ok("ข้อมูลการ์ดสแกน: 8 วัน เฉพาะ 6 ช่อง ซ่อน 1-4 ซ้ำอีกชั้น ไม่มียอดรวมให้ลบย้อน", () => {
   const good = { n: 9, med: 12, p25: 8, p75: 20, p80: 22, miss: 7, bad: 6, dup: 5 }, report = { updatedAt: "2026-12-20 10:00", days: { "2026-12-20": { pharmacy: good, er: { ...good, n: 3 } }, "2026-12-13": { er: { ...good, n: 0 } }, "2026-12-12": { er: good } } };
-  const v = scanView("ok", ["pharmacy", "er"], report, "2026-12-20"), last = v.days.at(-1), hid = { med: null, p25: null, p75: null, p80: null };
+  const v = scanView("ok", ["pharmacy", "er"], report, "2026-12-20", { "2026-12-20": { pharmacy: 0, er: 2 } }), last = v.days.at(-1), hid = { med: null, p25: null, p75: null, p80: null };
   assert.deepEqual(v.days.map(x => x.day), ["13", "14", "15", "16", "17", "18", "19", "20"].map(x => "2026-12-" + x));
-  assert.deepEqual(last, { day: "2026-12-20", pharmacy: { n: 9, med: 12, p25: 8, p75: 20, p80: 22 }, er: { n: -1, ...hid } });
-  assert.deepEqual(v.days[0], { day: "2026-12-13", pharmacy: null, er: { n: 0, ...hid } }); assert.ok(!/miss|bad|dup|12-12/.test(JSON.stringify(v)));
+  assert.deepEqual(last, { day: "2026-12-20", pharmacy: { n: 9, med: 12, p25: 8, p75: 20, p80: 22, left: 13 }, er: { n: -1, ...hid, left: -1 } });
+  assert.deepEqual(v.days[0], { day: "2026-12-13", pharmacy: null, er: { n: 0, ...hid, left: null } }, "วันที่ใช้วิธีเดิมต้องบอกว่าไม่รู้ ไม่ใช่ 0"); assert.ok(!/miss|bad|dup|12-12/.test(JSON.stringify(v)));
   for (let n = -1; n < 12; n++) { const x = scanView("ok", ["er"], { updatedAt: "", days: { "2026-01-01": { er: { ...good, n } } } }, "2026-01-01").days.at(-1).er; assert.equal(x.n, n > 0 && n < 5 ? -1 : n); assert.equal(x.med, n < 5 ? null : 12); }
   assert.deepEqual(scanView("off", [], null, "2026-12-20"), { state: "off", updatedAt: null, rooms: [], days: [] });
 });
@@ -91,12 +94,59 @@ await ok("ฐานหลุดกลางรอบ: เก็บผลที�
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(d, "scan-queue.json"))).days["2026-12-20"].er.w, [9, 9]);
   fs.writeFileSync(path.join(d, "scan-queue.json"), "{เสีย"); assert.throws(() => createStore({ dir: d }), "ไฟล์เสียต้องไม่ถูกเขียนทับ");
 });
+// ชุดคำตอบที่รู้ล่วงหน้า (golden): visit = [เลข visit, นาทีที่ลงทะเบียน, [[เลขใบยา, นาทีที่พิมพ์]...]] สแกนที่นาที 0
+const golden = async (room, visits, { before = [], T = T0, db: extra = [] } = {}) => {
+  let t = T; const d = tmp(), s = createStore({ dir: d, now: () => t }), a = m => thaiSec(T + m * MIN);
+  const db = visits.map(([vn, reg, rx]) => ({ hn: "555123", vn, er: 1, reg: a(reg), rx: (rx || []).map(([k, m]) => [k, a(m)]) })).concat({ hn: "1", vn: 999, reg: a(2) }, extra);
+  s.record(room, body("555123", "g")); const id = s.pending()[0].id;
+  if (before.length) s.settle([{ id: "x", miss: true, keys: before.map(k => [room, k]) }]);
+  t = T + 5 * MIN; await matchOnce({ store: s, now: () => t, withDb: fakeDb(db) });
+  if (s.pending().some(x => x.id === id)) return "รอ";
+  const day = thaiSec(T).slice(0, 10), q = JSON.parse(fs.readFileSync(path.join(d, "scan-queue.json"))), x = q.days[day][room];
+  return q.unsure[day][room] ? "พักไว้" : x.dup ? "ซ้ำ" : x.bad ? "เวลาผิด" : x.w[0];
+};
+await ok("ห้องยา: HN เดียวหลาย visit หลายใบยา ไม่เดา visit และไม่หยิบ visit เก่าเงียบๆ", async () => {
+  const g = (v, o) => golden("pharmacy", v, o);
+  assert.equal(await g([[1, -90, [[11, -40], [12, -15]]]]), 15, "visit เดียวหลายใบ ใช้ใบล่าสุด");
+  assert.equal(await g([[1, -300, [[11, -250]]], [2, -60, [[21, -10]]]]), "พักไว้", "สอง visit มีใบยาที่ยังไม่นับทั้งคู่");
+  assert.equal(await g([[1, -300, [[11, -250]]], [2, -60, [[21, -10]]]], { before: [11] }), 10, "visit เก่านับไปแล้ว เหลือ visit เดียว");
+  assert.equal(await g([[1, -300, [[11, -250]]], [2, -20]]), "พักไว้", "มาครั้งใหม่ยังไม่มีใบยา ห้ามใช้ใบเก่า");
+  assert.equal(await g([[1, -300, [[11, -250]]], [2, -20, [[21, 30]]]]), "พักไว้", "ใบใหม่พิมพ์หลังสแกน ห้ามใช้ใบเก่า");
+  assert.equal(await g([[1, -300], [2, -60, [[21, -10]]]]), 10, "visit เก่าไม่มีใบยา ไม่ทำให้กำกวม");
+  assert.equal(await g([[1, -90, [[11, -40]]]], { before: [11] }), "ซ้ำ");
+  assert.equal(await g([[1, -13 * 60, [[11, -12 * 60 - 30]]]], { T: parseThai("2026-12-20 22:00:00") }), "รอ", "ลงทะเบียนเกิน 12 ชม. แม้วันเดียวกัน ไม่ใช้");
+  assert.equal(await g([[1, -100, [[11, -45]]]], { T: parseThai("2026-12-20 00:20:00") }), 45, "ข้ามเที่ยงคืน");
+  assert.equal(await g([[1, -90, [[0, -40]]]]), "รอ", "เลขใบยา 0 ไม่ใช่ใบยา");
+  const v = [[1, -300, [[11, -250]]], [2, -60, [[21, -10]]], [3, -30, [[31, -5]]]]; for (const p of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) assert.equal(await g(p.map(i => v[i])), "พักไว้", "ลำดับแถวไม่เปลี่ยนผล");
+});
+await ok("ER: หลาย visit พักไว้, visit ที่นับแล้วไม่ใช้ซ้ำ, ข้ามเที่ยงคืน", async () => {
+  const g = (v, o) => golden("er", v, o);
+  assert.equal(await g([[1, -40]]), 40); assert.equal(await g([[1, -300], [2, -40]]), "พักไว้"); assert.equal(await g([[1, -300], [2, -40]], { before: [1] }), 40);
+  assert.equal(await g([[1, -40]], { before: [1] }), "ซ้ำ"); assert.equal(await g([[1, -50]], { T: parseThai("2026-12-20 00:10:00") }), 50);
+});
+await ok("ห้องยารอใบยาที่ใหม่กว่าสแกน ไม่ใช่แค่มีคนลงทะเบียนใหม่", async () => {
+  let t = T0; const s = createStore({ dir: tmp(), now: () => t }), db = [{ hn: "555123", vn: 1, er: 1, reg: at(-60), rx: [[11, at(-50)]] }, { hn: "2", vn: 2, reg: at(3) }];
+  s.record("pharmacy", body("555123", "a")); s.record("er", body("555123", "b")); t = T0 + 5 * MIN;
+  await matchOnce({ store: s, now: () => t, withDb: fakeDb(db) }); assert.deepEqual(s.pending().map(x => x.room), ["pharmacy"], "ER ตามทันแล้ว แต่ใบยายังไม่ถึง");
+  db[0].rx.push([12, at(-8)]); db.push({ hn: "3", vn: 3, reg: at(-20), rx: [[13, at(4)]] });
+  await matchOnce({ store: s, now: () => t, withDb: fakeDb(db) }); assert.equal(s.pending().length, 0);
+});
+await ok("ความครอบคลุม: รายงานเดิมคงรูปแบบ, วันที่คาบเกี่ยววิธีเดิมบอกว่าไม่รู้, ปิดยอดแล้วไม่เก็บเลขน้อย", async () => {
+  let t = T0; const d = tmp(), s = createStore({ dir: d, now: () => t }), db = [{ hn: "1", vn: 999, reg: at(2) }];
+  for (let i = 0; i < 9; i++) { const hn = "55510" + i; s.record("er", body(hn, "c" + i)); db.push({ hn, vn: 10 + i, er: 1, reg: at(-20) }); if (i > 5) db.push({ hn, vn: 50 + i, er: 1, reg: at(-200) }); }
+  t += 5 * MIN; await matchOnce({ store: s, now: () => t, withDb: fakeDb(db) });
+  assert.deepEqual(s.report().days["2026-12-20"].er, { n: 6, med: 20, p25: 20, p75: 20, p80: 20, miss: 0, bad: 0, dup: 0 }); assert.deepEqual(s.unsure(), { "2026-12-20": { er: 3 } });
+  assert.equal(scanView("ok", ["er"], s.report(), "2026-12-20", s.unsure()).days.at(-1).er.left, -1, "1-4 ไม่ส่งเลขจริง");
+  for (let k = 0; k < 4; k++) { t += 24 * 60 * MIN; s.settle([]); } assert.deepEqual(s.unsure(), { "2026-12-20": { er: -1 } });
+  const o = tmp(); t = T0; fs.writeFileSync(path.join(o, "scan-queue.json"), JSON.stringify({ pending: [{ id: "x", room: "er", hn: "45", at: T0 }], ids: [], days: { "2026-12-20": { er: { w: [5], miss: 0, bad: 0, dup: 0 } } } }));
+  const z = createStore({ dir: o, now: () => t }); z.settle([{ id: "x", amb: true }]); assert.deepEqual(z.unsure(), { "2026-12-20": { er: -1 } });
+});
 await ok("ปิดยอดรายวัน: ลบนาทีรายครั้ง แต่ยอดรวมยังอยู่", async () => {
   let t = T0; const d = tmp(), s = createStore({ dir: d, now: () => t }), db = [{ hn: "1", reg: at(2) }];
-  for (let i = 0; i < 5; i++) { s.record("er", body("33300" + i, "q" + i)); db.push({ hn: "33300" + i, vn: i, er: 1, reg: at(-i - 1) }); }
+  for (let i = 0; i < 5; i++) { s.record("er", body("33300" + i, "q" + i)); db.push({ hn: "33300" + i, vn: i + 1, er: 1, reg: at(-i - 1) }); }
   t += 3 * MIN; await matchOnce({ store: s, now: () => t, withDb: fakeDb(db) }); const before = structuredClone(s.report().days["2026-12-20"]);
   for (let k = 0; k < 4; k++) { t += 24 * 60 * MIN; s.settle([]); }
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(d, "scan-queue.json"))), { pending: [], ids: [], days: {} }); assert.deepEqual(s.report().days["2026-12-20"], before); assert.equal(before.er.med, 3);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(d, "scan-queue.json"))), { pending: [], ids: [], days: {}, unsure: { "2026-12-20": { er: 0 } } }); assert.deepEqual(s.report().days["2026-12-20"], before); assert.equal(before.er.med, 3);
 });
 await ok("สถิติ Median/P25/P75/P80 เทียบวิธีอิสระ 2000 รอบ และซ่อน n<5 ทุกกรณี", () => {
   let seed = 7; const rnd = m => (seed = seed * 48271 % 2147483647) % m;

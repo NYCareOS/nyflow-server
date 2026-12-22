@@ -10,6 +10,8 @@ export type Permission =
   | "routes:test"
   | "deliveries:read"
   | "deliveries:retry"
+  | "deliveries:reconcile"
+  | "deliveries:pause"
   | "secrets:manage";
 
 const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>> = {
@@ -26,6 +28,8 @@ const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>> = {
     "rules:dry_run",
     "routes:test",
     "deliveries:read",
+    "deliveries:reconcile",
+    "deliveries:pause",
   ]),
   IT_OPERATOR: new Set([
     "incidents:read",
@@ -34,6 +38,8 @@ const ROLE_PERMISSIONS: Record<UserRole, ReadonlySet<Permission>> = {
     "rules:read",
     "routes:test",
     "deliveries:read",
+    "deliveries:reconcile",
+    "deliveries:pause",
     "deliveries:retry",
     "secrets:manage",
   ]),

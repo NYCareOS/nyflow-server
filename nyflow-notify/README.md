@@ -6,10 +6,10 @@
 - **Routine Zone เท่านั้น:** แยก schema `notify` บน PostgreSQL 16 ห้ามเชื่อมต่อ Research R2R DB (`opd-timer` / `nyflow-link`)
 - **ไม่มี PHI ออกภายนอก:** `privacy.ts` และ `templates.ts` ตรวจบล็อก HN, VN, CID, UID, ชื่อ-สกุล และ token ทุกครั้งก่อนลง outbox และก่อนส่งออก
 - **Safe by default:** กฎ MVP ทั้ง 5 ข้อเริ่มที่ `enabled=FALSE` + `dry_run=TRUE`, และกฎที่ยังขาดข้อมูลจริง (`JRN-001`, `JRN-002`) ถูกล็อก `data_available=FALSE`
-- **No unverified MOPH Notify API:** Phase 2 ใช้ `MockProviderAdapter` เป็นค่าเริ่มต้น หรือ `SandboxWebhookAdapter` ที่จำกัดส่งเฉพาะ route ที่ `sandbox=TRUE` เท่านั้น
+- **No unverified MOPH Notify API:** ใช้ `SimulatedProviderAdapter` เป็นค่าเริ่มต้น (บันทึกว่า "จำลอง" ไม่มีข้อความออกจริง) หรือ `SandboxWebhookAdapter` ที่จำกัดส่งเฉพาะ route ที่ `sandbox=TRUE` เท่านั้น
 
 ## โครงสร้างหลัก
-- `db/migrations/` — Schema 11 ตารางใน PostgreSQL 16 (`001`–`002` up/down rollback)
+- `db/migrations/` — Schema 13 ตารางใน PostgreSQL 16 (`001`–`004` มีทั้งไฟล์ขึ้น `up` และไฟล์ถอย `down`)
 - `src/qualityGate.ts` & `src/privacy.ts` — Data Quality Gate, Small-cell suppression (`n < 5`), PHI/UID/Research blocker
 - `src/templates.ts` — เทมเพลตภาษาไทย plain-text (Daily Brief 08:00, Alert, Recovery) + variable allowlist
 - `src/ruleEngine.ts` — State machine (`NORMAL → PENDING → OPEN → ACKNOWLEDGED → RECOVERY_PENDING → RESOLVED`), hysteresis, cooldown, `STALE ≠ RECOVERY`, Daily Brief dedup (`Asia/Bangkok`)
@@ -17,6 +17,19 @@
 - `src/outboxWorker.ts` & `src/sandboxAdapter.ts` — Atomic lease (`FOR UPDATE SKIP LOCKED`), exponential backoff + `Retry-After`, `UNKNOWN` timeout handling, Sandbox adapter
 - `src/rbac.ts`, `src/api.ts`, `src/httpServer.ts` — Internal REST API (`/api/v1/notify/*`), `/health`, RBAC ฝั่งเซิร์ฟเวอร์
 - `public/` — **NYFlow Notify Console** (`/`) และ **Shared Alert Strip** (`/alert-strip.js`) สำหรับฝังในหน้า Insight/Journey
+
+## การส่งข้อความและการแก้ปัญหา
+| สถานะ | ความหมาย | ต้องทำอะไร |
+|---|---|---|
+| จำลอง | ตัวส่งอยู่โหมดทดลอง ไม่มีข้อความเข้า LINE | ไม่ต้องทำ |
+| พักไว้ | หยุดส่งทั้งหมดอยู่ หรือกฎ ปลายทาง หรือช่องทางถูกปิด | เปิดสิ่งที่ปิดไว้เมื่อพร้อม ข้อความที่พักไว้จะออกทันที |
+| ไม่ทราบผล | ส่งออกไปแล้วแต่ไม่รู้ว่าถึงไหม ระบบไม่ส่งซ้ำเอง | เปิดกลุ่ม LINE ดู แล้วกด "ถึงแล้ว" หรือ "ไม่ถึง ส่งใหม่" |
+| ส่งไม่สำเร็จ | ลองครบแล้วหรือถูกปฏิเสธ | แก้สาเหตุ แล้วให้ผู้มีสิทธิ์ `IT_OPERATOR` กด "ส่งซ้ำ" |
+
+- **หยุดส่งทั้งหมด:** กดได้ในหน้าประวัติการส่ง ต้องใส่เหตุผล ระบบยังตรวจและแสดงเหตุการณ์ตามเดิม
+- **สิทธิ์:** `NOTIFY_ADMIN` หยุดส่ง เปิดส่ง และยืนยันผลได้ แต่กด "ส่งซ้ำ" ไม่ได้ ต้องใช้ `IT_OPERATOR`
+- **ไม่มีปลายทางส่ง:** ป้ายนี้ขึ้นที่เหตุการณ์ เมื่อไม่มีปลายทางที่เปิดไว้ตรงกับหน่วยและระดับ
+- **เปลี่ยนปลายทาง:** การอนุมัติเดิมจะถูกล้าง ปลายทางจริงต้องอนุมัติใหม่ก่อนเปิดใช้
 
 ## การรันและทดสอบ
 ```bash
@@ -37,11 +50,26 @@ NOTIFY_ADMIN_TOKEN=dev-admin-token-1234 npm run dev
 docker compose up -d
 psql "$DATABASE_URL" -f db/migrations/001_notify_schema.up.sql
 psql "$DATABASE_URL" -f db/migrations/002_seed_mvp_rules.up.sql
+psql "$DATABASE_URL" -f db/migrations/003_fix_mon001_metric.up.sql
+psql "$DATABASE_URL" -f db/migrations/004_delivery_safety.up.sql
 NOTIFY_ADMIN_TOKEN=dev-admin-token-1234 DATABASE_URL="$DATABASE_URL" npm run start
 ```
 
 ### การย้อนกลับ (Rollback)
+**กลับไปใช้โปรแกรม v1.0.3:** สำรองฐานก่อน หยุด Notify รันไฟล์ถอยของ `004` แล้วจึงเปิดโปรแกรมรุ่นเก่า ถอยแค่ `004` ก็พอ
 ```bash
+docker compose stop notify
+docker compose exec -T notify-db psql -U notify -d notify -v ON_ERROR_STOP=1 < nyflow-notify/db/migrations/004_delivery_safety.down.sql
+docker compose exec -T notify-db psql -U notify -d notify -c "DELETE FROM notify._schema_migrations WHERE filename = '004_delivery_safety.up.sql'"
+```
+รันจากโฟลเดอร์หลักของ suite ถ้าบรรทัดสุดท้ายแจ้งว่าไม่มีตารางนี้ ให้ข้ามได้ บรรทัดนี้ทำให้ `update.sh` ขึ้น `004` ให้ใหม่เมื่ออัปเดตครั้งหน้า ถ้าไม่ลบ โปรแกรมรุ่นใหม่จะทำงานกับฐานเก่าไม่ได้
+
+สิ่งที่เปลี่ยนเมื่อถอย: สถานะ "จำลอง" กลายเป็น "ยกเลิก" ข้อความที่ส่งค้างกลางทางกลายเป็น "ไม่ทราบผล" และปุ่มหยุดส่งทั้งหมดหายไป **ถ้าหยุดส่งอยู่ รุ่นเก่าจะส่งข้อความที่พักไว้ทันทีที่เปิด**
+
+**ลบตารางของ Notify ทั้งหมด** (ประวัติหายหมด):
+```bash
+psql "$DATABASE_URL" -f db/migrations/004_delivery_safety.down.sql
+psql "$DATABASE_URL" -f db/migrations/003_fix_mon001_metric.down.sql
 psql "$DATABASE_URL" -f db/migrations/002_seed_mvp_rules.down.sql
 psql "$DATABASE_URL" -f db/migrations/001_notify_schema.down.sql
 ```

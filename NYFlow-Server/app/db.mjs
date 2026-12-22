@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise";
 
-const SAFE = new Set(["USAGE", "SELECT", "SHOW VIEW"]);
+const SAFE = new Set(["USAGE", "SELECT", "SHOW VIEW",
+  "REPLICATION CLIENT", "BINLOG MONITOR", "SLAVE MONITOR", "REPLICA MONITOR"]); // ดูได้แค่สถานะการคัดลอกฐาน แก้ข้อมูลไม่ได้
 /** คืนชื่อสิทธิ์ที่เกินอ่านอย่างเดียว ([] = ผ่าน) ไม่คืนข้อความ GRANT เพราะบางรุ่นมีแฮชรหัสผ่านปนอยู่ */
 export function unsafeGrants(lines) {
   const bad = new Set();
