@@ -1,5 +1,5 @@
-"""Test-only proxy in front of a throwaway Link: loses replies, cuts the network, delays, and serves the triage page
-with one guard removed. Also hosts the browser scenarios at /__run. Never use in front of a real Link.
+"""Test-only proxy in front of a throwaway Link: loses replies, cuts the network, delays, and serves the triage or
+registration page with one guard removed. Also hosts the browser scenarios at /__run. Never use in front of a real Link.
 
 usage: python3 scripts/fault_proxy.py http://127.0.0.1:18787 18790
 Faults: POST /__fault {"path": "/api/triage/record", "mode": "drop_reply|refuse|delay", "times": 1, "seconds": 1.5}
@@ -9,6 +9,7 @@ import json
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -49,8 +50,12 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 faults[:] = [json.loads(body)] if body and body != b"null" else []
             return self.reply(b"{}")
-        if u.path == "/triage" and "cut" in parse_qs(u.query):
-            text = (ROOT / "app/triage.html").read_text()
+        if u.path in ("/", "/triage") and "cut" in parse_qs(u.query):
+            if u.path == "/":  # the registration page lives inside server.py
+                with urllib.request.urlopen(f"http://{UP.netloc}/", timeout=10) as r:
+                    text = r.read().decode()
+            else:
+                text = (ROOT / "app/triage.html").read_text()
             for old, new in json.loads(parse_qs(u.query)["cut"][0]):
                 if text.count(old) != 1:
                     return self.reply(f"guard text found {text.count(old)} times: {old}".encode(), "text/plain", 500)

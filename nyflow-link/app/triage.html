@@ -112,7 +112,7 @@
   <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
 <main>
-<div id="tapOwnerWarn" role="alert" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:10px;background:#fef9c3;color:#854d0e;font-weight:600">หน้า «จัดการบัตร NFC» บนเครื่องนี้เปิดอยู่ด้านหน้า การแตะบัตรจะไปที่หน้านั้น ปิดหรือสลับออกจากหน้านั้นก่อนคัดกรอง</div>
+<div id="tapOwnerWarn" role="alert" hidden style="margin:0 0 12px;padding:10px 14px;border-radius:10px;background:#fef9c3;color:#854d0e;font-weight:600"></div>
   <div>
     <section id="status" class="panel" aria-live="polite">
       <div id="title"></div>
@@ -580,7 +580,7 @@ async function save(path, body, ctx) {
   if (r.outcome === 'STALE' && r.card) return show({mode:'card', card:r.card, note:r.message}, 90);
   if (r.outcome === 'INVALID_TIME' && ctx.card) return show({mode:'card', card:ctx.card, note:r.message, keepFields:true, showTime:true}, 90);
   if (r.outcome === 'INVALID_TIME') return show({mode:'armed', esi:ctx.esi, key:newKey(), note:r.message, keepFields:true, showTime:true}, 60);
-  if (ctx.item && ['CARD_IN_USE','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'link', item:ctx.item, note:r.message}, 60);
+  if (ctx.item && ['CARD_IN_USE','IDENTITY_MISMATCH','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'link', item:ctx.item, note:r.message}, 60);
   const retry = UNSURE.includes(r.outcome) ? () => save(path, body, ctx) : null;
   show({mode:'error', title:'ยังไม่ยืนยันการบันทึก', detail:r.message || 'เกิดข้อผิดพลาด', retry, keepFields:true});
 }
@@ -589,12 +589,12 @@ function saveCard(confirmed, thenSwitch) {
   const e = S.card.encounter, card_level_ack = S.ack || null;
   const ctx = {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime, thenSwitch};
   if (S.card.by_case) return save('/api/triage/record-case', {
-    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity, card_level_ack,
+    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity, expected_revision:e.revision ?? null, card_level_ack,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
   }, ctx);
   save('/api/triage/record', {
     workstation_id:WS, card_uid:S.card.card_uid, esi:S.esi, confirmed,
-    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null, card_level_ack,
+    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null, expected_revision: e?.revision ?? null, card_level_ack,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
   }, ctx);
 }
@@ -613,9 +613,10 @@ const SWITCH_NOTE = {lost:'ใบเดิมจะถูกปิดใช้�
 const caseItem = c => ({encounter_id:c.encounter.id, temp_code:c.encounter.temp_code || c.card_label, esi:c.encounter.history[0]?.esi,
   triaged_at:c.encounter.history[0]?.triaged_at, bed_label:c.encounter.bed_label});
 async function openCase(id, esi) {
+  const at = S;
   let c;
   try { c = await fetch('/api/triage/case?id=' + encodeURIComponent(id)).then(r => r.json()); } catch { c = {ok:false, message:'โหลดเคสไม่ได้'}; }
-  if (S.mode === 'saving' || (S.mode === 'error' && S.retry)) return;
+  if (S !== at) return; // ระหว่างโหลดมีการแตะบัตรหรือเริ่มงานอื่นแล้ว
   if (!c.ok) { loadLists(); return show({mode:'error', title:'เปิดเคสนี้ไม่ได้', detail:c.message}); }
   if (esi && S.mode === 'armed') { S.card = c; S.esi = esi; S.key = newKey(); confirmCard(); }
   else show({mode:'card', card:c}, 90);
@@ -718,12 +719,17 @@ function listItem(x, link) {
     (link ? `<div style="flex:none;display:grid;gap:6px">${x.card_label ? '' : `<button type="button" class="btn small" data-link="${esc(x.encounter_id)}">เชื่อมบัตร</button>`}` +
       `<button type="button" class="btn small" data-case="${esc(x.encounter_id)}">จัดการ</button></div>` : '') + '</div>';
 }
+let listNo = 0, listShown = 0;
 async function loadLists() {
+  const no = ++listNo;
   let r;
   try { r = await fetch('/api/triage/recent').then(x => x.json()); } catch { r = {ok:false, message:'โหลดรายการไม่ได้'}; }
+  if (no < listShown) return; // คำตอบเก่ามาช้ากว่าคำตอบใหม่
   if (!r.ok) { $('recent').textContent = r.message; return; }
   let o;
   try { o = await fetch('/api/triage/open-cases').then(x => x.json()); } catch { o = {ok:false}; }
+  if (no < listShown) return;
+  listShown = no;
   if (o.ok) {
     openCases = o.cases;
     const wait = openCases.filter(x => !x.card_label), carded = openCases.filter(x => x.card_label);
@@ -774,8 +780,12 @@ async function health() {
   } catch { bridge = null; }
   drawReader();
 }
-// เตือนเมื่อหน้าจัดการบัตรบนเครื่องเดียวกันกำลังเปิดอยู่ด้านหน้าและรับการแตะบัตรแทนหน้านี้
-const NY = nyPresence('triage', WS, r => { $('tapOwnerWarn').hidden = r.owner !== 'cards'; });
+// การแตะหนึ่งครั้งเข้าหน้าเดียว: เตือนเมื่อหน้าอื่นที่ใช้ชื่อจุดนี้เป็นหน้าที่รับบัตรอยู่
+const OWNER_NAME = {cards:'หน้า «จัดการบัตร NFC»', registration:'หน้า «ห้องบัตร»', triage:'หน้าคัดกรองอีกหน้าหนึ่ง'};
+const NY = nyPresence('triage', WS, r => {
+  $('tapOwnerWarn').hidden = !r.owner || r.mine;
+  $('tapOwnerWarn').textContent = `${OWNER_NAME[r.owner] || 'หน้าอื่น'}ที่ใช้ชื่อจุด ${WS} กำลังรับบัตรอยู่ แตะบัตรแล้วจะไม่ขึ้นที่นี่ คลิกที่หน้านี้หนึ่งครั้งก่อนแตะบัตร`;
+});
 const es = NY.attach(new EventSource(NY.url));
 es.onopen = () => { live = true; drawReader(); loadLists(); };
 es.onerror = () => { live = false; drawReader(); };
@@ -787,12 +797,28 @@ const demoTap = uid => post('/api/demo/tap', {workstation_id:WS, card_uid:uid, v
 $('demo').onclick = e => { if (e.target.dataset.uid) demoTap(e.target.dataset.uid); };
 $('demoOther').onclick = () => demoTap($('demoUid').value);
 
+// ผลค้น HN ใช้ได้กับบัตรและเลขที่ค้นเท่านั้น: แก้เลขหรือเปลี่ยนบัตรแล้วต้องค้นใหม่
+let inlineNo = 0;
+function clearInlineLookup() {
+  inlineNo++;
+  bindState = {hn:null, vn:null};
+  $('bindRecent').querySelectorAll('.visit.sel').forEach(x => x.classList.remove('sel'));
+  $('bindVisits').innerHTML = '';
+  $('bindVerify').hidden = true;
+  $('bindChk').checked = false;
+  $('bindMsg').innerHTML = '';
+}
+$('bindHn').addEventListener('input', clearInlineLookup);
+
 async function doInlineLookup() {
   if (S.mode !== 'card' || !S.card) return;
+  clearInlineLookup();
+  const at = S, no = inlineNo;
   const raw = $('bindHn').value.trim();
   if (!raw) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาสแกนหรือพิมพ์ HN</span>'; return; }
   $('bindMsg').textContent = 'กำลังค้นหา...';
   const r = await post('/api/lookup', {hn: raw});
+  if (S !== at || no !== inlineNo) return;
   if (!r.ok) {
     $('bindVisits').innerHTML = '';
     $('bindVerify').hidden = true;
@@ -800,7 +826,6 @@ async function doInlineLookup() {
     return;
   }
   bindState = {hn: r.hn, vn: null};
-  $('bindRecent').querySelectorAll('.visit.sel').forEach(x => x.classList.remove('sel'));
   let html = r.was_thai_converted ? `<div class="tag warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
   if (r.zero_pii) {
     html += `<div class="tag ok" style="margin-top:4px">ฐานสำรอง HiWin (Zero-PII) · ยืนยันชื่อบน HI7</div>`;
@@ -858,6 +883,7 @@ $('bindRecent').onclick = e => {
   const el = e.target.closest('.visit');
   const v = el && recentVisits[Number(el.dataset.recent)];
   if (!v || S.mode !== 'card') return;
+  clearInlineLookup();
   bindState = {hn: v.hn, vn: v.vn};
   $('bindHn').value = v.hn;
   $('bindRecent').querySelectorAll('.visit').forEach(x => x.classList.toggle('sel', x === el));
@@ -872,26 +898,36 @@ $('bindHn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doIn
 
 async function doInlineBind(pending) {
   if (S.mode !== 'card' || !S.card) return;
-  const hn = bindState.hn || $('bindHn').value.trim();
+  const hn = bindState.hn;
   if (!hn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาค้นหา HN ก่อน</span>'; return; }
   if (!pending && !bindState.vn) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาเลือก Visit (VN) หรือกด «บันทึก HN ไว้ก่อน»</span>'; return; }
   if (!$('bindChk').checked) { $('bindMsg').innerHTML = '<span class="tag err">กรุณาติ๊กยืนยันตัวตน ≥2 ตัวระบุก่อนผูกบัตร</span>'; return; }
 
-  const cardLabel = S.card.card_label;
-  const r = await post('/api/triage/bind', {
+  sendInlineBind(S, {
     workstation_id: WS,
     card_uid: S.card.card_uid,
+    expected_encounter_id: S.card.encounter.id,
     hn,
     vn: pending ? null : bindState.vn,
     identity_verified: true,
     allow_pending_vn: pending,
     idempotency_key: 'er-inline-' + newKey()
   });
+}
+async function sendInlineBind(at, body) {
+  const cardLabel = at.card.card_label, hn = body.hn;
+  show({mode:'saving', keepFields:true});       // แตะบัตรอื่นหรือกดซ้ำระหว่างรอผลไม่ได้
+  const r = await post('/api/triage/bind', body);
   if (r.ok) {
     const ref = r.his_vn ? `VN ${r.his_vn}` : `HN ${r.his_hn || hn} (รอเปิด Visit)`;
     show({mode:'done', title:`ผูกบัตรสำเร็จ: ${cardLabel}`, detail:`เชื่อมกับ ${ref} เรียบร้อย · เวลาคัดกรองและ ESI เดิมยังอยู่ครบ`}, 10);
     loadLists();
+  } else if (UNSURE.includes(r.outcome)) {
+    show({mode:'error', title:`ยังไม่ยืนยันการผูกบัตร ${cardLabel}`, detail:r.message || 'ติดต่อระบบไม่ได้', retry:() => sendInlineBind(at, body), keepFields:true});
+  } else if (r.outcome === 'STALE') {
+    show({mode:'error', title:'ยังไม่ได้ผูกบัตร', detail:r.message});
   } else {
+    show({...at, keepFields:true}, 90);
     $('bindMsg').innerHTML = `<span class="tag err">ผูกบัตรไม่สำเร็จ</span> ${esc(r.message || r.error || 'กรุณาตรวจสอบข้อมูลแล้วลองใหม่')}`;
   }
 }
@@ -917,7 +953,8 @@ async function submitDepart(card, disp, delayReason, delayNote, key, cardResult)
       mode:'done',
       title:`ออกจาก ER แล้ว: ${card.card_label} (${DISP_LABEL[r.disposition] || r.disposition})`,
       detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที${delayTxt}` + ({none:'', lost:` · ปิดใช้งานบัตร ${card.card_label} ที่หายแล้ว`}[r.card_result] ?? ` · คืนบัตร ${card.card_label} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`),
-      undoDepart: {encounter_id: r.encounter_id || enc.id, card_uid: card.by_case ? r.card_uid : card.card_uid, card_label: card.card_label}
+      undoDepart: {encounter_id: r.encounter_id || enc.id, card_uid: card.by_case ? r.card_uid : card.card_uid, card_label: card.card_label,
+        key: 'er-undo-' + newKey()} // การจำหน่ายแต่ละครั้งมีรหัสยกเลิกของตัวเอง กดลองอีกครั้งใช้รหัสเดิม
     }, 15);
     loadLists();
   } else if (r.outcome === 'DELAY_REASON_REQUIRED') {
@@ -937,7 +974,7 @@ async function undoDepart(info) {
     workstation_id: WS,
     encounter_id: info.encounter_id,
     card_uid: info.card_uid,
-    idempotency_key: 'er-undo-' + info.encounter_id
+    idempotency_key: info.key
   });
   if (r.ok) {
     show({
@@ -949,8 +986,9 @@ async function undoDepart(info) {
   } else {
     show({
       mode:'error',
-      title:'ไม่สามารถยกเลิกการจำหน่ายได้',
-      detail:r.message || r.error || 'เกิดข้อผิดพลาด'
+      title: UNSURE.includes(r.outcome) ? 'ยังไม่ยืนยันการยกเลิกจำหน่าย' : 'ไม่สามารถยกเลิกการจำหน่ายได้',
+      detail:r.message || r.error || 'เกิดข้อผิดพลาด',
+      retry: UNSURE.includes(r.outcome) ? () => undoDepart(info) : null
     });
   }
 }

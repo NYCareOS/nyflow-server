@@ -404,9 +404,117 @@ def colour_logged():
     ok(n == "1", n)
 
 
+def revision():
+    """ESI 3 เปลี่ยนเป็น 2 แล้วกลับเป็น 3: จอที่โหลดไว้ก่อนต้องบันทึกทับไม่ได้"""
+    uid, enc = patient(3)
+    old = tap(uid)
+    ok(record(uid, 2, tap(uid), confirmed=True)["ok"] and record(uid, 3, tap(uid), confirmed=True)["ok"])
+    r = record(uid, 5, old, confirmed=True, expected_revision=old["encounter"]["revision"])
+    ok(r["outcome"] == "STALE" and esis(enc) == "3,2,3", (r["outcome"], esis(enc)))
+
+
+def set_hn(enc, hn):
+    psql(f"update app.encounter set pending_hn='{hn}', registration_status='pending_vn' where id='{enc}'")
+
+
+def link_other_hn():
+    """เคสกับบัตรมี HN คนละเลข: ห้ามรวม แม้กดยืนยัน"""
+    enc, uid = no_card(1), new_card()
+    other = json.loads(psql(f"select app.registration_open_temporary_visit('{uid}','er')"))["encounter_id"]
+    set_hn(enc, "000011111")
+    set_hn(other, "000022222")
+    r = link(enc, uid, tap(uid), confirmed=True)
+    ok(r["outcome"] == "IDENTITY_MISMATCH" and not esis(other), (r["outcome"], esis(other)))
+
+
+def link_loses_hn():
+    """เคสมี HN แต่รายการของบัตรยังไม่มี: ห้ามรวมจน HN หาย"""
+    enc, uid = no_card(1), new_card()
+    psql(f"select app.registration_open_temporary_visit('{uid}','er')")
+    set_hn(enc, "000011111")
+    r = link(enc, uid, tap(uid), confirmed=True)
+    ok(r["outcome"] == "CARD_IN_USE", r["outcome"])
+
+
+def bind(uid, hn, **kw):
+    return post("bind", **{"card_uid": uid, "hn": hn, "vn": None, "identity_verified": True, "allow_pending_vn": True, **kw})
+
+
+def bind_unverified():
+    """บันทึก HN ไว้ก่อนโดยไม่ยืนยันตัวตน: ต้องไม่บันทึก"""
+    uid, enc = patient(3)
+    r = bind(uid, "000012345", identity_verified=False)
+    ok(not r.get("ok") and psql(f"select verified_at is null and pending_hn is null from app.encounter where id='{enc}'") == "t", r)
+
+
+def bind_text_false():
+    """ค่ายืนยันตัวตนที่ส่งมาเป็นข้อความ "false" ต้องไม่ถือว่ายืนยัน"""
+    uid, enc = patient(3)
+    r = bind(uid, "000012345", identity_verified="false")
+    ok(not r.get("ok") and psql(f"select verified_at is null from app.encounter where id='{enc}'") == "t", r)
+
+
+def bind_key_reuse():
+    """รหัสคำขอเดิมแต่ HN ใหม่: ห้ามตอบว่าสำเร็จ"""
+    uid, enc = patient(3)
+    k = key()
+    ok(bind(uid, "000012345", idempotency_key=k)["ok"])
+    r = bind(uid, "000099999", idempotency_key=k)
+    ok(r["outcome"] == "DUPLICATE_REQUEST", r)
+
+
+def bind_new_patient():
+    """บัตรถูกใช้กับรายใหม่ระหว่างจอค้าง: HN ต้องไม่ลงรายใหม่"""
+    uid, enc = patient(3)
+    leave(uid, enc)
+    new = record(uid, 4, tap(uid))["encounter_id"]
+    r = bind(uid, "000012345", expected_encounter_id=enc)
+    ok(r["outcome"] == "STALE" and psql(f"select pending_hn is null from app.encounter where id='{new}'") == "t", r)
+
+
+def leave(uid, enc):
+    r = post("depart", card_uid=uid, expected_encounter_id=enc, disposition="discharge")
+    ok(r.get("ok"), r)
+
+
+def undo_wrong_card():
+    """ยกเลิกจำหน่ายด้วยบัตรว่างใบอื่น: ต้องไม่ผ่าน"""
+    uid, enc = patient(3)
+    leave(uid, enc)
+    r = post("undo-depart", encounter_id=enc, card_uid=new_card())
+    ok(r["outcome"] == "WRONG_CARD" and not cards_of(enc), r)
+
+
+def undo_replay():
+    """รหัสยกเลิกเดิมหลังจำหน่ายครั้งที่สอง: ห้ามตอบว่าเปิดเคสแล้วทั้งที่ยังปิด"""
+    uid, enc = patient(3)
+    k = key()
+    leave(uid, enc)
+    ok(post("undo-depart", encounter_id=enc, card_uid=uid, idempotency_key=k)["ok"])
+    leave(uid, enc)
+    r = post("undo-depart", encounter_id=enc, card_uid=uid, idempotency_key=k)
+    ok(not r.get("ok") and not cards_of(enc), r)
+
+
+def purge_keeps_open():
+    """ลบข้อมูลเก่าตามกำหนด: เคสที่ยังเปิดอยู่ต้องไม่ถูกลบ"""
+    _, enc = patient(3)
+    age(enc, 24 * 120)
+    psql("select app_private.purge_expired(90)")
+    ok(psql(f"select status from app.encounter where id='{enc}'") == "open", "open case deleted")
+    psql(f"update app.encounter set arrived_at=now() where id='{enc}'")
+
+
 # ---------------------------------------------------------------- guard removal: scenario -> (file, [(old, new)...]) or raw SQL
-T, C, S, L = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql"
+T, C, S, L, P = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql", "13_patient_safety.sql"
 F = "if false then"
+REPLAY = """    if (v_cached->>'ok')::boolean and exists (select 1 from app.encounter where id = p_encounter_id and status = 'closed') then
+      return app_private.triage_fail('DUPLICATE_REQUEST', 'ยังไม่ได้เปิดเคส เพราะคำขอนี้เคยใช้ไปแล้วและเคสถูกจำหน่ายอีกครั้ง โหลดหน้าใหม่แล้วลองอีกครั้ง');
+    end if;
+    return v_cached;
+  end if;
+
+  select * into v_card"""
 MUTANTS = [
     ("ตรวจค่าที่จอเห็นตรงกับฐาน (แตะบัตร)", stale_card, T, [("if v_enc_id is distinct from p_expected_encounter_id or v_enc->>'current_acuity' is distinct from p_expected_acuity then", F)]),
     ("บังคับยืนยันก่อนประเมินซ้ำ", confirm_retriage, T, [("case when v_enc->>'current_acuity' is not null then 'retriage' end", "null::text")]),
@@ -423,11 +531,11 @@ MUTANTS = [
     ("ปฏิเสธบัตรที่ปิดใช้งาน", disabled_card, T, [("if not v_card.active then", F)]),
     ("ปฏิเสธรายการที่ปิดแล้ว", closed_visit, T, [("if v_enc.id is not null and v_enc.status <> 'open' then", F)]),
     ("หนึ่งบัตรต่อหนึ่งผู้ป่วยในฐานข้อมูล", one_card_one_patient, "sql", "alter table app.nfc_assignment drop constraint nfc_assignment_card_id_period_excl"),
-    ("ห้ามเชื่อมกับบัตรที่มีผู้ป่วยแล้ว", link_busy_card, T, [("  if v_target->>'current_acuity' is not null then", "  " + F)]),
-    ("บังคับยืนยันก่อนรวมรายการ", link_merge_confirm, T, [("  if not coalesce(p_confirmed, false) then\n    return app_private.triage_fail('CONFIRM_REQUIRED', 'บัตรนี้จุดแรกรับ", "  if false then\n    return app_private.triage_fail('CONFIRM_REQUIRED', 'บัตรนี้จุดแรกรับ")]),
-    ("ตรวจสถานะบัตรก่อนเชื่อม", link_stale, T, [("if v_target_id is distinct from p_expected_card_encounter_id then", F)]),
-    ("เคสหนึ่งเชื่อมบัตรได้ครั้งเดียว", link_twice, T, [("     or exists (select 1 from app.nfc_assignment where encounter_id = v_enc.id and upper_inf(period)) then", "     then")]),
-    ("คงเวลาคัดกรองเดิมตอนเชื่อมบัตร", link_keeps_time, T, [("v_src.esi, v_src.triaged_at, 'backfilled'", "v_src.esi, clock_timestamp(), 'observed'")]),
+    ("ห้ามเชื่อมกับบัตรที่มีผู้ป่วยแล้ว", link_busy_card, P, [("  if v_target->>'current_acuity' is not null then", "  " + F)]),
+    ("บังคับยืนยันก่อนรวมรายการ", link_merge_confirm, P, [("  if not coalesce(p_confirmed, false) then\n    return app_private.triage_fail('CONFIRM_REQUIRED', 'บัตรนี้จุดแรกรับ", "  if false then\n    return app_private.triage_fail('CONFIRM_REQUIRED', 'บัตรนี้จุดแรกรับ")]),
+    ("ตรวจสถานะบัตรก่อนเชื่อม", link_stale, P, [("if v_target_id is distinct from p_expected_card_encounter_id then", F)]),
+    ("เคสหนึ่งเชื่อมบัตรได้ครั้งเดียว", link_twice, P, [("     or exists (select 1 from app.nfc_assignment where encounter_id = v_enc.id and upper_inf(period)) then", "     then")]),
+    ("คงเวลาคัดกรองเดิมตอนเชื่อมบัตร", link_keeps_time, P, [("v_src.esi, v_src.triaged_at, 'backfilled'", "v_src.esi, clock_timestamp(), 'observed'")]),
     ("ตรวจบัตรปัจจุบันก่อนเปลี่ยน", switch_stale, C, [("  if (v_ctx->>'card_id')::uuid is distinct from p_expected_card_id then\n    return app_private.triage_fail('STALE', 'บัตรของเคสนี้ถูกเปลี่ยนไปแล้ว ตรวจค่าล่าสุดก่อน', jsonb_build_object('card', v_ctx));\n  end if;\n  if v_new_id", "  if v_new_id"), ("card_id = p_expected_card_id and upper_inf(period);\n  -- ราย", "upper_inf(period);\n  -- ราย")]),
     ("ห้ามเปลี่ยนไปใช้บัตรของผู้ป่วยอื่น", switch_busy_card, C, [("if v_new->'encounter' <> 'null'::jsonb then", F)]),
     ("บังคับยืนยันก่อนเปลี่ยนบัตร", switch_confirm, C, [("  if not coalesce(p_confirmed, false) then\n    return app_private.triage_fail('CONFIRM_REQUIRED', 'ตรวจว่าเป็นผู้ป่วยรายเดียวกันก่อนเปลี่ยนบัตร'", "  if false then\n    return app_private.triage_fail('CONFIRM_REQUIRED', 'ตรวจว่าเป็นผู้ป่วยรายเดียวกันก่อนเปลี่ยนบัตร'")]),
@@ -442,6 +550,16 @@ MUTANTS = [
     ("ย้อนการบันทึกเมื่อยังไม่ยืนยันสี", colour_mismatch, S, [("                    conn.rollback()\n                    return row[0]", "                    conn.commit()\n                    return row[0]")]),
     ("เก็บประวัติเมื่อใช้บัตรผิดสี", colour_logged, L, [("'card_colour_mismatch', app_private", "'other', app_private")]),
     ("ไม่เขียน HN ลง log", log_no_pii, S, [('print(f"[triage] database error: {db_error_code(e)}", flush=True)', 'print(f"[triage] database error: {e}", flush=True)')]),
+    ("ตรวจลำดับการคัดกรองล่าสุด", revision, P, [("if v_before is distinct from p_expected_revision then", F)]),
+    ("ห้ามรวมเคสต่าง HN", link_other_hn, P, [("if v_src_id.hn <> v_tgt_id.hn or v_src_id.vn <> v_tgt_id.vn then", F)]),
+    ("ห้ามรวมจน HN หาย", link_loses_hn, P, [("if (v_src_id.hn is not null and v_tgt_id.hn is null) or (v_src_id.vn is not null and v_tgt_id.vn is null) then", F)]),
+    ("ต้องยืนยันตัวตนก่อนบันทึก HN", bind_unverified, P, [("if not coalesce(p_identity_verified, false) then", F)]),
+    ("ค่ายืนยันต้องเป็น true จริง", bind_text_false, S, [('ws,\n                        hn,\n                        body.get("vn"),\n                        body.get("identity_verified") is True,', 'ws,\n                        hn,\n                        body.get("vn"),\n                        bool(body.get("identity_verified")),')]),
+    ("ตรวจ HN เมื่อรหัสคำขอซ้ำ", bind_key_reuse, P, [("then v_cached->>'request_hash' = v_hash", "then true")]),
+    ("ตรวจเคสก่อนผูก HN ที่หน้า ER", bind_new_patient, S, [('if expected and (sess.get("encounter") or {}).get("id") != expected:', "if False:")]),
+    ("ยกเลิกจำหน่ายต้องใช้บัตรใบเดิม", undo_wrong_card, P, [("where a.encounter_id = v_enc.id and a.card_id = v_card.id and upper(a.period) = v_enc.departed_at) then", "where true) then")]),
+    ("ไม่ตอบสำเร็จเมื่อเคสถูกปิดอีกครั้ง", undo_replay, P, [(REPLAY, REPLAY.replace("if (v_cached->>'ok')::boolean and exists", "if false and exists"))]),
+    ("ไม่ลบเคสที่ยังเปิด", purge_keeps_open, P, [("where e.status = 'closed' and e.arrived_at < v_cutoff", "where e.arrived_at < v_cutoff")]),
 ]
 RESTORE = {
     "drop trigger": "",  # the SQL files create it again
