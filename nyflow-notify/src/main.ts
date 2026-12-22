@@ -212,6 +212,7 @@ async function bootstrap(): Promise<void> {
     workerId: process.env.NOTIFY_WORKER_ID || `worker-${process.pid}`,
     collectIntervalMs: Number(process.env.NOTIFY_COLLECT_MS || 60_000),
     workerIntervalMs: Number(process.env.NOTIFY_WORKER_MS || 10_000),
+    retentionDays: Number(process.env.NOTIFY_RETENTION_DAYS ?? 90),
     logger,
   });
 

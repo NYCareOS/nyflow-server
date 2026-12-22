@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # NYFlow Suite — ตรวจว่าระบบทำงานจริง ไม่ใช่แค่ container ขึ้น
 #   ./status.sh      แสดงผลทุกข้อ  exit 0 = ปกติ, 1 = มีข้อที่ต้องแก้ (ใช้กับ cron หรือตัวเฝ้าระวังได้)
-# ตรวจ: บริการทุกตัว, ข้อมูลจาก HiWin ยังเดินไหม, คิวส่งแจ้งเตือนค้างไหม, เครื่องอ่านบัตร ER, พื้นที่ดิสก์
+# ตรวจ: บริการทุกตัว, ข้อมูลจาก HiWin ยังเดินไหม, คิวส่งแจ้งเตือนค้างไหม, เครื่องอ่านบัตร ER, พื้นที่ดิสก์, อายุชุดสำรองรายวัน
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 PS_OUT="$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null </dev/null)"
@@ -75,6 +75,16 @@ for label, path in (("Docker", os.environ.get("DOCKER_ROOT") or "/var/lib/docker
         continue
     pct = round(u.used * 100 / u.total)
     say("x" if pct >= 90 else "!" if pct >= 80 else "ok", f"{label}: ใช้ {pct}% เหลือ {u.free // 2**30} GB")
+
+print("สำรองข้อมูล")
+import glob, time
+daily = sorted(glob.glob("backups/daily-*/SHA256SUMS"), key=os.path.getmtime)
+if not daily:
+    say("!", "ยังไม่มีชุดสำรองรายวัน (ตั้งด้วย ./backup.sh --install-cron)")
+else:
+    hours = (time.time() - os.path.getmtime(daily[-1])) / 3600
+    name = os.path.basename(os.path.dirname(daily[-1]))
+    say("ok" if hours <= 36 else "!", f"สำรองรายวันล่าสุด: {name} ({hours:.0f} ชม. ที่แล้ว)")
 
 print()
 print("สรุป:", "ปกติ" if not bad and not warn else f"ต้องแก้ {bad} ข้อ, ควรดู {warn} ข้อ")
