@@ -68,19 +68,38 @@ triage_subscribers: dict[str, list[queue.Queue]] = {}
 # The NFC card management page subscribes separately so new-card taps never trigger registration/triage
 cards_subscribers: dict[str, list[queue.Queue]] = {}
 
-# Which page is really in front on each workstation: {ws: {client_id: {view, visible, seen, activated}}}
+# Which page is really in front on each workstation: {ws: {client_id: {view, visible, seen, activated, connected, q}}}
 # Filled by each SSE connection and the page's /api/presence heartbeat; guarded by sub_lock.
 presence: dict[str, dict[str, dict]] = {}
 PRESENCE_STALE_S = 12  # a page that has not reported for this long is treated as not in front
 SSE_PING_S = 5         # short ping so a closed browser connection is noticed within seconds
 
 
-def active_view(ws: str) -> str | None:
-    """The view ('cards', 'triage', 'registration') of the page brought to front most recently, if any is in front now."""
+def front_page(ws: str) -> dict | None:
+    """The page brought to front most recently, if any is in front now. Call with sub_lock held."""
     now = time.time()
+    live = [p for p in presence.get(ws, {}).values() if p["visible"] and now - p["seen"] <= PRESENCE_STALE_S]
+    return max(live, key=lambda p: p["activated"], default=None)
+
+
+def tap_target(ws: str, view: str | None = None) -> dict | None:
+    """The one page that gets this tap: the page in front, else the page used last. None = no page is open.
+
+    A cards page that is not in front never takes a tap while another kind of page is open.
+    view limits the choice to one kind of page (demo buttons).
+    """
     with sub_lock:
-        live = [p for p in presence.get(ws, {}).values() if p["visible"] and now - p["seen"] <= PRESENCE_STALE_S]
-    return max(live, key=lambda p: p["activated"])["view"] if live else None
+        front = front_page(ws)
+        if front and view in (None, front["view"]):
+            return front
+        pages = [p for p in presence.get(ws, {}).values() if view in (None, p["view"])]
+        pages = [p for p in pages if p["view"] != "cards"] or pages
+        return max(pages, key=lambda p: (p["activated"], p["view"] == "triage", p["connected"]), default=None)
+
+
+def deliver(page: dict | None, event_type: str, payload: dict) -> None:
+    if page:
+        page["q"].put_nowait(sse_message(event_type, payload))
 
 
 def presence_counts(ws: str) -> dict:
@@ -187,10 +206,10 @@ TRIAGE_CASE_PATHS = {"/api/triage/link-card", "/api/triage/record-case", "/api/t
                      "/api/triage/depart-case", "/api/triage/undo-depart-case"}
 
 
-def triage_tap(ws: str, uid: str, reader: str) -> dict:
+def triage_tap(ws: str, uid: str, reader: str, page: dict | None) -> dict:
     res = triage_rpc("select app.triage_card_context(%s)", (uid,))
     res.update(tap_id=str(uuid.uuid4()), workstation_id=ws, reader=reader, state="TRIAGE_CARD")
-    broadcast(ws, "triage_tap", res, triage_subscribers)
+    deliver(page, "triage_tap", res)
     return res
 
 
@@ -206,10 +225,10 @@ def cards_rpc(sql: str, params: tuple) -> dict:
         return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
 
 
-def cards_tap(ws: str, uid: str, reader: str, prefix: str = "N-") -> dict:
+def cards_tap(ws: str, uid: str, reader: str, page: dict | None, prefix: str = "N-") -> dict:
     res = cards_rpc("select app.card_lookup_uid(%s, %s)", (uid, prefix or "N-"))
     res.update(tap_id=str(uuid.uuid4()), workstation_id=ws, reader=reader, state="CARD_SCAN")
-    broadcast(ws, "card_scan", res, cards_subscribers)
+    deliver(page, "card_scan", res)
     return res
 
 
@@ -344,6 +363,7 @@ HTML = r"""<!doctype html>
 
   <!-- Active binding workspace -->
   <div class="drawer">
+    <div id="tapOwnerWarn" class="card warn" role="alert" hidden style="font-weight:600">หน้าอื่นที่ใช้ชื่อจุดนี้กำลังรับบัตรอยู่ แตะบัตรแล้วจะไม่ขึ้นที่นี่ คลิกที่หน้านี้หนึ่งครั้งก่อนแตะบัตร</div>
     <div class="card">
       <div class="row between">
         <span id="state" class="badge">พร้อมใช้งาน · รอแตะบัตร NFC</span>
@@ -400,7 +420,17 @@ document.getElementById('summaryLink').href = '/er-summary?ws=' + encodeURICompo
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 if (params.get('mode') === 'compact') document.body.classList.add('compact');
 
-let sess = null, selectedVn = null, currentHn = null, collapseTimer = null;
+let sess = null, selectedVn = null, currentHn = null, collapseTimer = null, lookupNo = 0;
+
+// ล้างผลค้นเดิม: ผลของ HN หนึ่งต้องไม่ค้างไปใช้กับอีก HN หรืออีกบัตร
+function clearLookup() {
+  lookupNo++;
+  selectedVn = null; currentHn = null;
+  document.getElementById('visits').innerHTML = '';
+  document.getElementById('verifyBox').style.display = 'none';
+  document.getElementById('chk').checked = false;
+}
+document.getElementById('hn').addEventListener('input', () => { if (currentHn || lookupNo) clearLookup(); });
 
 function setExpanded(on) {
   if (collapseTimer) { clearTimeout(collapseTimer); collapseTimer = null; }
@@ -454,7 +484,7 @@ async function init() {
   loadEvents();
 }
 
-const NY = nyPresence('registration', WS);
+const NY = nyPresence('registration', WS, r => { document.getElementById('tapOwnerWarn').hidden = !r.owner || r.mine; });
 const es = NY.attach(new EventSource(NY.url));
 es.onopen = () => {
   const b = document.getElementById('sseBadge');
@@ -470,6 +500,9 @@ es.addEventListener('bridge_status', e => updateBridge(JSON.parse(e.data)));
 es.addEventListener('card_tap', e => {
   const data = JSON.parse(e.data);
   setExpanded(true);
+  sess = null; clearLookup();
+  document.getElementById('hn').value = '';
+  document.getElementById('result').textContent = '';
   if (!data.ok) {
     document.getElementById('state').textContent = 'อ่านบัตรไม่สำเร็จ';
     document.getElementById('state').className = 'badge err';
@@ -477,7 +510,7 @@ es.addEventListener('card_tap', e => {
     document.getElementById('barSub').textContent = 'บัตรผิดพลาด: ' + (data.card_uid || '');
     return;
   }
-  sess = data; selectedVn = null; currentHn = null;
+  sess = data;
   const en = sess.encounter;
   const arr = new Date(en.arrived_at).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'});
   const stLabel = {temporary:'รอผูก Visit', pending_vn:'รอเปิด Visit', bound:'ผูก Visit แล้ว'}[en.registration_status] || en.registration_status;
@@ -487,11 +520,6 @@ es.addEventListener('card_tap', e => {
   document.getElementById('enc').innerHTML =
     `มาถึง <b>${arr} น.</b> · จุด <b>${esc(en.current_location)}</b> · คัดกรอง <b>${esc(en.current_acuity || '-')}</b> · สถานะ <b>${esc(stLabel)}</b>` +
     (en.his_visit_number ? ` · VN <b>${esc(en.his_visit_number)}</b>` : '');
-  document.getElementById('hn').value = '';
-  document.getElementById('visits').innerHTML = '';
-  document.getElementById('verifyBox').style.display = 'none';
-  document.getElementById('result').textContent = '';
-  document.getElementById('chk').checked = false;
   document.getElementById('hn').focus();
 });
 
@@ -499,12 +527,13 @@ async function demoTap(uid) {
   await fetch('/api/demo/tap', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({workstation_id: WS, card_uid: uid})
+    body: JSON.stringify({workstation_id: WS, card_uid: uid, view: 'registration'})
   });
 }
 
 async function lookup() {
-  const raw = document.getElementById('hn').value;
+  clearLookup();
+  const raw = document.getElementById('hn').value, no = lookupNo;
   let r;
   try {
     r = await fetch('/api/lookup', {
@@ -513,9 +542,10 @@ async function lookup() {
       body: JSON.stringify({hn: raw})
     }).then(x => x.json());
   } catch {
-    document.getElementById('visits').innerHTML = '<span class="badge err">ติดต่อระบบไม่ได้ กรุณาลองใหม่</span>';
+    if (no === lookupNo) document.getElementById('visits').innerHTML = '<span class="badge err">ติดต่อระบบไม่ได้ กรุณาลองใหม่</span>';
     return;
   }
+  if (no !== lookupNo) return; // แตะบัตรใหม่หรือแก้ HN ไปแล้ว
 
   if (!r.ok) {
     document.getElementById('visits').innerHTML = `<span class="badge err">${esc(r.error || 'รูปแบบ HN ไม่ถูกต้อง')}</span>`;
@@ -561,35 +591,41 @@ function pick(vn, el) {
 async function doBind(pending) {
   const el = document.getElementById('result');
   if (!sess) { el.innerHTML = '<span class="badge err">กรุณาแตะบัตร NFC ก่อนผูก Visit</span>'; return; }
+  if (!currentHn) { el.innerHTML = '<span class="badge err">กรุณาค้นหา HN ก่อน</span>'; return; }
+  if (!pending && !selectedVn) { el.innerHTML = '<span class="badge err">กรุณาเลือก Visit ก่อน</span>'; return; }
+  if (!document.getElementById('chk').checked) { el.innerHTML = '<span class="badge err">กรุณาติ๊กยืนยันตัวตนก่อน</span> ยังไม่ได้บันทึก'; return; }
+  const at = sess, vn = pending ? null : selectedVn, hn = currentHn;
+  const who = () => sess === at ? '' : `บัตรก่อนหน้า ${esc(at.card_label)}: `;
   let res;
   try {
     res = await fetch('/api/bind', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        session_id: sess.session_id,
+        session_id: at.session_id,
         workstation_id: WS,
-        hn: currentHn || document.getElementById('hn').value,
-        vn: pending ? null : selectedVn,
-        identity_verified: document.getElementById('chk').checked,
+        hn, vn,
+        identity_verified: true,
         allow_pending_vn: pending,
-        idempotency_key: sess.session_id + '-' + (pending ? 'pending' : (selectedVn || 'none'))
+        idempotency_key: [at.session_id, hn, vn || 'pending'].join('-')
       })
     }).then(x => x.json());
   } catch {
-    el.innerHTML = '<span class="badge err">ติดต่อระบบไม่ได้</span> กรุณากดยืนยันผูกบัตรอีกครั้ง';
+    el.innerHTML = who() + (sess === at ? '<span class="badge err">ติดต่อระบบไม่ได้</span> กรุณากดยืนยันผูกบัตรอีกครั้ง'
+      : '<span class="badge err">ยังไม่ทราบว่าบันทึกหรือไม่</span> แตะบัตรใบนั้นเพื่อตรวจอีกครั้ง');
     return;
   }
 
   if (res.ok) {
-    el.innerHTML = `<span class="badge ok">ผูกบัตรสำเร็จ</span> ${esc(res.his_vn ? 'VN ' + res.his_vn : 'HN ' + res.his_hn + ' (รอเปิด Visit)')}`;
-    document.getElementById('barSub').textContent = `ผูกสำเร็จ ${res.his_vn || res.his_hn} · รอแตะบัตรถัดไป`;
+    el.innerHTML = who() + `<span class="badge ok">ผูกบัตรสำเร็จ</span> ${esc(res.his_vn ? 'VN ' + res.his_vn : 'HN ' + res.his_hn + ' (รอเปิด Visit)')}`;
     loadEvents();
+    if (sess !== at) return;
+    document.getElementById('barSub').textContent = `ผูกสำเร็จ ${res.his_vn || res.his_hn} · รอแตะบัตรถัดไป`;
     if (document.body.classList.contains('compact')) {
       collapseTimer = setTimeout(() => setExpanded(false), 3000);
     }
   } else {
-    el.innerHTML = `<span class="badge err">ผูกบัตรไม่สำเร็จ</span> ${esc(res.message || res.error || '')}`;
+    el.innerHTML = who() + `<span class="badge err">ผูกบัตรไม่สำเร็จ</span> ${esc(res.message || res.error || '')}`;
   }
 }
 
@@ -597,7 +633,7 @@ async function loadEvents() {
   const rows = await fetch('/api/recent-events').then(r => r.json());
   document.getElementById('events').innerHTML = rows.map(r =>
     `<div class="ev"><b>${r.event_type}</b> · ${new Date(r.created_at).toLocaleTimeString('th-TH')} · ` +
-    `${r.old_value || '-'} → <b>${r.new_value || '-'}</b> <span class="muted">(${esc(r.note)})</span></div>`
+    `${esc(r.old_value || '-')} → <b>${esc(r.new_value || '-')}</b> <span class="muted">(${esc(r.note)})</span></div>`
   ).join('') || '<div class="muted">ยังไม่มีเหตุการณ์</div>';
 }
 
@@ -788,6 +824,10 @@ class Handler(BaseHTTPRequestHandler):
             card_id = str(uuid.UUID(card_id)) if card_id else None
             # The card colour the nurse was warned about and confirmed; the database compares it with the real card
             colour_ack = card_level(body.get("card_level_ack"))
+            # Number of the last assessment the nurse saw. Screens loaded before this field existed do not send it.
+            revision = body.get("expected_revision")
+            if revision is not None and type(revision) is not int:
+                raise ValueError("expected_revision must be a number")
             if path in TRIAGE_CASE_PATHS:
                 encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
         except (ValueError, TypeError, AttributeError) as e:
@@ -795,12 +835,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         colour = ("select app.er_colour_guard(%s::jsonb, %s::int, %s)", (colour_ack, ws))
+        save = ("select app.er_save_guard(%s::jsonb, %s::int, %s, %s::bigint, %s)",
+                (colour_ack, ws, revision, "expected_revision" in body))
         if path == "/api/triage/record":
             res = triage_rpc(
                 "select app.triage_record_by_card(%s, %s, %s, %s::uuid, %s, %s, %s, %s::timestamptz, %s)",
                 (ws, body.get("card_uid") or "", esi, expected, body.get("expected_acuity"),
                  body.get("confirmed") is True, body.get("reason"), triaged_at, key),
-                colour,
+                save,
             )
         elif path == "/api/triage/record-no-card":
             res = triage_rpc(
@@ -818,7 +860,7 @@ class Handler(BaseHTTPRequestHandler):
                 "select app.triage_record_by_case(%s, %s::uuid, %s, %s, %s, %s, %s::timestamptz, %s)",
                 (ws, encounter_id, esi, body.get("expected_acuity"), body.get("confirmed") is True,
                  body.get("reason"), triaged_at, key),
-                colour,
+                save,
             )
         elif path == "/api/triage/switch-card":
             res = triage_rpc(
@@ -842,6 +884,13 @@ class Handler(BaseHTTPRequestHandler):
             broadcast_triage_update()
             if path not in TRIAGE_ESI_PATHS:
                 broadcast_cards_update()
+        elif res.get("outcome") == "STALE" and "card" not in res and path in ("/api/triage/record", "/api/triage/record-case"):
+            # The screen needs the newest values to show what changed
+            now = (triage_rpc("select app.triage_card_context(%s)", (body.get("card_uid") or "",))
+                   if path == "/api/triage/record" else
+                   triage_rpc("select app.er_case_context(%s::uuid)", (encounter_id,)))
+            if now.get("ok"):
+                res["card"] = now
         self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
 
     def do_GET(self):
@@ -1011,7 +1060,8 @@ class Handler(BaseHTTPRequestHandler):
             with sub_lock:
                 channel.setdefault(ws, []).append(q)
                 # Unknown visibility until the page's first heartbeat: never counted as "in front" before that.
-                presence.setdefault(ws, {})[cid] = {"view": view, "visible": False, "seen": 0.0, "activated": 0.0, "q": q}
+                presence.setdefault(ws, {})[cid] = {"view": view, "visible": False, "seen": 0.0, "activated": 0.0,
+                                                      "connected": time.time(), "q": q}
             try:
                 while True:
                     try:
@@ -1082,8 +1132,11 @@ class Handler(BaseHTTPRequestHandler):
                     entry["seen"] = now
                     if entry["visible"] and (body.get("activate") or not entry["activated"]):
                         entry["activated"] = now
-            owner = active_view(ws)
-            self._json(200, {"ok": entry is not None, "owner": owner, "pages": presence_counts(ws)})
+                    if body.get("leave"):
+                        entry["activated"] = 0.0
+                front = front_page(ws)
+            self._json(200, {"ok": entry is not None, "owner": front["view"] if front else None,
+                             "mine": front is not None and front is entry, "pages": presence_counts(ws)})
 
         elif parsed.path in ("/api/tap", "/api/demo/tap"):
             if parsed.path == "/api/tap":
@@ -1098,26 +1151,18 @@ class Handler(BaseHTTPRequestHandler):
             uid = (body.get("card_uid") or "").strip()
             reader = body.get("reader") or ("DEMO" if parsed.path == "/api/demo/tap" else "ACR122U")
 
-            # Same reader, three pages. The card-management page only takes a tap while it is the page in
-            # front on this workstation (or the only page open), so a hidden or cached cards tab can no
-            # longer steal taps from ER triage or registration.
-            demo_cards = parsed.path == "/api/demo/tap" and body.get("view") == "cards"
-            demo_triage = parsed.path == "/api/demo/tap" and body.get("view") == "triage"
-            owner = active_view(ws)
-            with sub_lock:
-                cards_open = bool(cards_subscribers.get(ws))
-                triage_open = bool(triage_subscribers.get(ws))
-                registration_open = bool(subscribers.get(ws))
-            cards_take = owner == "cards" or (owner is None and cards_open and not triage_open and not registration_open)
-            if demo_cards or cards_take:
-                tap = cards_tap(ws, uid, reader, body.get("prefix") or "N-")
-                self._json(200, tap)
+            # Same reader, three kinds of page: one tap goes to exactly one page, so it can never open a
+            # registration session behind the nurse's back or fill two screens at once.
+            wanted = body.get("view") if parsed.path == "/api/demo/tap" else None
+            wanted = wanted if wanted in ("cards", "triage", "registration") else None
+            page = tap_target(ws, wanted)
+            view = page["view"] if page else wanted
+            if view == "cards":
+                self._json(200, cards_tap(ws, uid, reader, page, body.get("prefix") or "N-"))
                 return
-            if demo_triage or triage_open:
-                tap = triage_tap(ws, uid, reader)
-                if demo_triage or not registration_open:
-                    self._json(200, tap)
-                    return
+            if view == "triage":
+                self._json(200, triage_tap(ws, uid, reader, page))
+                return
             try:
                 res = db_rpc(
                     "select app.registration_open_session(%s, %s, %s, %s)",
@@ -1125,11 +1170,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
             except Exception as e:
                 err_payload = {"ok": False, "card_uid": uid, "error": str(e)}
-                broadcast(ws, "card_tap", err_payload)
+                deliver(page, "card_tap", err_payload)
                 self._json(400, err_payload)
                 return
             res["reader"] = reader
-            broadcast(ws, "card_tap", res)
+            deliver(page, "card_tap", res)
             self._json(200, res)
 
         elif parsed.path == "/api/lookup":
@@ -1172,9 +1217,9 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("workstation_id") or "WS-REG-01",
                         body.get("hn", ""),
                         body.get("vn"),
-                        bool(body.get("identity_verified")),
+                        body.get("identity_verified") is True,
                         body.get("idempotency_key") or str(uuid.uuid4()),
-                        bool(body.get("allow_pending_vn")),
+                        body.get("allow_pending_vn") is True,
                     ),
                 )
                 self._json(200, res)
@@ -1313,6 +1358,12 @@ class Handler(BaseHTTPRequestHandler):
             if not ws or not uid or not hn:
                 self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "กรุณาระบุบัตรและ HN"})
                 return
+            expected = body.get("expected_encounter_id")
+            try:
+                expected = str(uuid.UUID(expected)) if expected else None
+            except (ValueError, TypeError, AttributeError):
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง"})
+                return
             try:
                 sess = db_rpc(
                     "select app.registration_open_session(%s, %s, %s, %s)",
@@ -1321,12 +1372,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not sess or not sess.get("ok"):
                     self._json(200, sess or {"ok": False, "outcome": "ERROR", "message": "ไม่สามารถเปิดรายการผูกบัตรได้"})
                     return
-                if sess.get("state") == "ALREADY_BOUND":
-                    self._json(200, {
-                        "ok": False,
-                        "outcome": "ALREADY_BOUND",
-                        "message": "บัตรนี้ผูก VN เรียบร้อยแล้ว",
-                    })
+                if expected and (sess.get("encounter") or {}).get("id") != expected:
+                    self._json(200, {"ok": False, "outcome": "STALE",
+                                     "message": "บัตรใบนี้เปลี่ยนไปเป็นของผู้ป่วยรายอื่นแล้ว ยังไม่ได้ผูก กรุณาแตะบัตรใหม่"})
                     return
                 res = db_rpc(
                     "select app.registration_bind(%s::uuid, %s, %s, %s, %s, %s, %s)",
@@ -1335,11 +1383,14 @@ class Handler(BaseHTTPRequestHandler):
                         ws,
                         hn,
                         body.get("vn"),
-                        bool(body.get("identity_verified")),
+                        body.get("identity_verified") is True,
                         body.get("idempotency_key") or str(uuid.uuid4()),
-                        bool(body.get("allow_pending_vn")),
+                        body.get("allow_pending_vn") is True,
                     ),
                 )
+                # Already bound before this request; a retry of the request that bound it still gets its own reply
+                if sess.get("state") == "ALREADY_BOUND" and (not res.get("ok") or res.get("outcome") == "ALREADY_BOUND"):
+                    res = {"ok": False, "outcome": "ALREADY_BOUND", "message": "บัตรนี้ผูก VN เรียบร้อยแล้ว"}
                 if res and res.get("ok"):
                     broadcast_triage_update()
                 self._json(200, res)

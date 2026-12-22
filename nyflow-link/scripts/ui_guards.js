@@ -1,5 +1,5 @@
 // Browser scenarios for the guards inside triage.html. Loaded by /__run on scripts/fault_proxy.py.
-// Each scenario runs on the real page (must pass), then with its guard cut out (must fail).
+// Triage page and registration page. Each scenario runs on the real page (must pass), then with its guard cut out (must fail).
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const api = (path, body) => fetch(path, body === undefined ? {} : {method:'POST', body:JSON.stringify(body)}).then(r => r.json());
 const fault = f => api('/__fault', f || null);
@@ -8,14 +8,15 @@ let n = 0;
 const newUid = () => 'E' + Date.now().toString(16).slice(-6).toUpperCase() + (n++ % 16).toString(16).toUpperCase();
 async function card(level = null) { const uid = newUid(), r = await api('/api/cards/register', {uid, label:'UI-' + uid, level}); ok(r.ok, 'card ' + r.message); return uid; }
 
-async function page(cut) {
+async function page(cut, path = '/triage') {
   const ws = 'WS-UI-' + newUid(), f = document.createElement('iframe');
   f.style = 'width:1200px;height:760px'; document.getElementById('f').replaceChildren(f);
   const P = {ws, f, async load() {
-    f.src = '/triage?ws=' + ws + '&cut=' + encodeURIComponent(JSON.stringify(cut || [])) + '&n=' + newUid();
+    f.src = path + '?ws=' + ws + '&cut=' + encodeURIComponent(JSON.stringify(cut || [])) + '&n=' + newUid();
     await new Promise(r => { f.onload = r; });
-    ok(f.contentWindow.eval('typeof show') === 'function', f.contentDocument.body.innerText.slice(0, 150));
-    await P.until(() => P.ev('live'), 'page not connected');
+    const reg = path === '/';
+    ok(f.contentWindow.eval(reg ? 'typeof doBind' : 'typeof show') === 'function', f.contentDocument.body.innerText.slice(0, 150));
+    for (let t = 0; !P.ev(reg ? 'es.readyState === 1' : 'live'); t++) { ok(t < 160, 'page not connected'); await sleep(25); }
   },
   ev: s => f.contentWindow.eval(s),
   mode: () => P.ev('S.mode'),
@@ -31,6 +32,14 @@ async function page(cut) {
   return P;
 }
 const seen = async uid => { const c = await api('/api/demo/tap', {workstation_id:'WS-UI-LOOK', card_uid:uid, view:'triage'}); return c.encounter ? c.encounter.history.map(h => h.esi).reverse().join() : 'free'; };
+// ผู้ป่วยสมมติที่คัดกรองแล้วพร้อมบัตร
+async function patient(esi = 3) { const uid = await card(), r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:uid, esi, idempotency_key:'ui-pt-' + uid}); ok(r.ok, r.message); return {uid, enc:r.encounter_id}; }
+const HN = '000012345', HN2 = '000099999';
+const regStatus = async p => (await api('/api/triage/case?id=' + p.enc)).encounter.registration_status;
+const typeIn = (P, id, v) => { P.$(id).value = v; P.$(id).dispatchEvent(new P.f.contentWindow.Event('input', {bubbles:true})); };
+async function openBind(P, p) { await P.tap(p.uid); await P.until(() => P.mode() === 'card' && P.ev('S.card.card_uid') === p.uid, 'no card'); }
+async function findHn(P, hn) { typeIn(P, 'bindHn', hn); P.$('btnBindLookup').click(); await P.until(() => P.ev('bindState.hn') === hn, 'lookup'); }
+async function regTap(P, p) { await api('/api/demo/tap', {workstation_id:P.ws, card_uid:p.uid, view:'registration'}); for (let t = 0; P.ev('sess && sess.card_label') !== 'UI-' + p.uid; t++) { ok(t < 160, 'no tap on registration'); await sleep(25); } }
 const bedCount = async bed => (await api('/api/triage/open-cases')).cases.filter(x => x.bed_label === bed).length;
 
 const CASES = [
@@ -135,6 +144,74 @@ const CASES = [
     await P.until(() => P.f.contentDocument.querySelector(`[data-link="${r.encounter_id}"]`), 'not listed'); P.f.contentDocument.querySelector(`[data-link="${r.encounter_id}"]`).click();
     await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); ok(P.title() === 'บัตรแดงไม่ตรงกับ ESI 3' && await seen(red) === 'free', P.title());
     await P.tap(yellow); await P.until(() => P.mode() === 'done', 'not linked'); ok(await seen(yellow) === '3' && await seen(red) === 'free', await seen(yellow)); }],
+  ['undo_twice', 'จำหน่าย ยกเลิก จำหน่ายอีก ยกเลิกอีก: ครั้งที่สองต้องเปิดเคสได้จริง',
+   [["key: 'er-undo-' + newKey()}", "key: 'er-undo-' + r.encounter_id}"]], async P => {
+    const p = await patient(3);
+    for (let i = 1; i <= 2; i++) {
+      await openBind(P, p); P.ev("submitDepart(S.card, 'discharge', null, null)"); await P.until(() => P.mode() === 'done', 'not departed'); ok(await seen(p.uid) === 'free', 'card not returned');
+      P.btn('ยกเลิกการจำหน่าย'); await P.until(() => P.mode() !== 'saving' && !P.title().startsWith('ออกจาก'), 'no answer');
+      ok(P.title().startsWith('ยกเลิกการจำหน่ายแล้ว') && await seen(p.uid) === '3', 'ครั้งที่ ' + i + ': ' + P.title() + ' ' + await seen(p.uid)); } }],
+  ['undo_lost_reply', 'ยกเลิกจำหน่ายแล้วเน็ตหลุด: ต้องบอกว่ายังไม่ยืนยัน และกดลองอีกครั้งได้ผลเดิม',
+   [["retry: UNSURE.includes(r.outcome) ? () => undoDepart(info) : null", "retry: null"]], async P => {
+    const p = await patient(3); await openBind(P, p); P.ev("submitDepart(S.card, 'discharge', null, null)"); await P.until(() => P.mode() === 'done', 'not departed');
+    await fault({path:'/api/triage/undo-depart', mode:'drop_reply', times:1}); P.btn('ยกเลิกการจำหน่าย'); await P.until(() => P.mode() === 'error', 'no error');
+    ok(P.title().includes('ยังไม่ยืนยัน'), P.title()); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'retry failed'); ok(await seen(p.uid) === '3', await seen(p.uid)); }],
+  ['stale_same_esi', 'ESI 3 เปลี่ยนเป็น 2 แล้วกลับเป็น 3 ระหว่างจอค้าง: จอเก่าต้องบันทึกทับไม่ได้',
+   [["expected_revision: e?.revision ?? null, card_level_ack,\n    reason", "card_level_ack,\n    reason"]], async P => {
+    const p = await patient(3); P.esi(1); await P.tap(p.uid); await P.until(() => P.mode() === 'confirm', 'no confirm');
+    for (const [esi, old] of [[2, 3], [3, 2]]) { const r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:p.uid, esi, confirmed:true, expected_encounter_id:p.enc, expected_acuity:'ESI-' + old, idempotency_key:'ui-aba-' + esi + p.uid}); ok(r.ok, r.message); }
+    P.ev('saveCard(true)'); await P.until(() => P.mode() !== 'saving', 'stuck'); ok(await seen(p.uid) === '3,2,3' && P.mode() !== 'done', await seen(p.uid) + ' ' + P.title()); }],
+  ['late_open_case', 'กดจัดการเคสหนึ่งแล้วแตะบัตรอีกใบก่อนโหลดเสร็จ: จอต้องอยู่ที่บัตรที่แตะ',
+   [["  if (S !== at) return; // ระหว่าง", "  // ระหว่าง"]], async P => {
+    const a = await patient(2), b = await patient(4); await fault({path:'/api/triage/case', mode:'delay', seconds:0.8, times:1});
+    P.ev(`openCase('${a.enc}', null)`); await openBind(P, b); await sleep(1100); ok(P.ev('S.card.encounter.id') === b.enc, 'จอเปลี่ยนไปเป็นอีกเคส'); }],
+  ['late_lookup', 'ค้น HN ให้บัตรแรกแล้วแตะบัตรใหม่: ผลที่มาช้าต้องไม่ไปอยู่กับบัตรใหม่',
+   [["  if (S !== at || no !== inlineNo) return;\n", ""]], async P => {
+    const a = await patient(), b = await patient(); await openBind(P, a); typeIn(P, 'bindHn', HN); await fault({path:'/api/lookup', mode:'delay', seconds:0.8, times:1});
+    P.$('btnBindLookup').click(); await openBind(P, b); await sleep(1100); ok(!P.ev('bindState.hn') && !P.$('bindVisits').textContent && P.$('bindVerify').hidden, 'ผลของ ' + P.ev('bindState.hn') + ' ไปอยู่กับบัตรใหม่'); }],
+  ['edit_hn_clears', 'ค้น HN แล้วแก้เลข: ผลเดิมและเครื่องหมายยืนยันต้องหาย',
+   [["$('bindHn').addEventListener('input', clearInlineLookup);", ""]], async P => {
+    const a = await patient(); await openBind(P, a); await findHn(P, HN); P.$('bindChk').checked = true; typeIn(P, 'bindHn', HN2);
+    P.$('btnBindPending').click(); await sleep(400); ok(await regStatus(a) === 'temporary', 'บันทึก HN เดิมทั้งที่ช่องเป็นเลขใหม่'); }],
+  ['bind_tap_while_saving', 'แตะบัตรใหม่ระหว่างรอผลผูก HN: ผลต้องไม่ไปทับจอของบัตรใหม่',
+   [["  show({mode:'saving', keepFields:true});       // แตะ", "  // แตะ"]], async P => {
+    const a = await patient(), b = await patient(); await openBind(P, a); await findHn(P, HN); P.$('bindChk').checked = true;
+    await fault({path:'/api/triage/bind', mode:'delay', seconds:0.8, times:1}); P.$('btnBindPending').click(); await sleep(150); await P.tap(b.uid); await sleep(250);
+    ok(P.mode() === 'saving', 'จอสลับไปบัตรอื่นทั้งที่ยังไม่รู้ผล'); await P.until(() => P.mode() === 'done', 'not saved');
+    ok(P.title().includes('UI-' + a.uid) && await regStatus(a) === 'pending_vn' && await regStatus(b) === 'temporary', P.title()); }],
+  ['bind_lost_reply', 'ผูก HN แล้วเน็ตหลุด: ไม่ขึ้นว่าสำเร็จหรือไม่สำเร็จ และลองอีกครั้งได้ผลเดิม',
+   [["  } else if (UNSURE.includes(r.outcome)) {\n    show({mode:'error', title:`ยังไม่ยืนยันการผูก", "  } else if (false) {\n    show({mode:'error', title:`ยังไม่ยืนยันการผูก"]], async P => {
+    const a = await patient(); await openBind(P, a); await findHn(P, HN); P.$('bindChk').checked = true; await fault({path:'/api/triage/bind', mode:'drop_reply', times:1});
+    P.$('btnBindPending').click(); await P.until(() => P.mode() !== 'saving' && P.mode() !== 'card', 'no error'); ok(P.title().includes('ยังไม่ยืนยัน'), P.title());
+    P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'retry failed'); ok(await regStatus(a) === 'pending_vn', await regStatus(a)); }],
+  ['bind_card_reused', 'บัตรถูกใช้กับผู้ป่วยรายใหม่ระหว่างจอค้าง: HN ต้องไม่ไปลงรายใหม่',
+   [["    expected_encounter_id: S.card.encounter.id,\n    hn,", "    hn,"]], async P => {
+    const a = await patient(); await openBind(P, a); await findHn(P, HN); P.$('bindChk').checked = true;
+    let r = await api('/api/triage/depart', {workstation_id:'WS-UI-LOOK', card_uid:a.uid, expected_encounter_id:a.enc, disposition:'discharge', idempotency_key:'ui-dep-' + a.uid}); ok(r.ok, r.message);
+    r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:a.uid, esi:4, idempotency_key:'ui-new-' + a.uid}); ok(r.ok, r.message);
+    P.$('btnBindPending').click(); await P.until(() => !['saving','card'].includes(P.mode()), 'no answer'); ok(await regStatus({enc:r.encounter_id}) === 'temporary', 'HN ไปลงผู้ป่วยรายใหม่'); }],
+  ['owner_warning', 'หน้าห้องบัตรชื่อจุดเดียวกันรับบัตรอยู่: หน้าคัดกรองต้องเตือน คลิกแล้วกลับมารับเอง',
+   [["$('tapOwnerWarn').hidden = !r.owner || r.mine;", "$('tapOwnerWarn').hidden = true;"]], async P => {
+    const g = document.createElement('iframe'); document.getElementById('f').append(g); g.src = '/?ws=' + P.ws; await new Promise(r => { g.onload = r; }); await sleep(400); g.contentWindow.dispatchEvent(new Event('focus')); await sleep(300);
+    P.ev('dispatchEvent(new Event("visibilitychange"))'); await P.until(() => !P.$('tapOwnerWarn').hidden, 'ไม่เตือน', 6000); ok(P.$('tapOwnerWarn').textContent.includes('ห้องบัตร'), P.$('tapOwnerWarn').textContent);
+    P.f.contentWindow.dispatchEvent(new Event('pointerdown')); await P.until(() => P.$('tapOwnerWarn').hidden, 'คลิกแล้วยังไม่ได้รับบัตรคืน'); }],
+  ['reg_late_lookup', 'ห้องบัตร: ค้น HN ให้บัตรแรกแล้วแตะบัตรใหม่ ผลที่มาช้าต้องไม่ไปอยู่กับบัตรใหม่',
+   [["  if (no !== lookupNo) return; //", "  //"]], async P => {
+    const a = await patient(), b = await patient(); await regTap(P, a); typeIn(P, 'hn', HN); await fault({path:'/api/lookup', mode:'delay', seconds:0.8, times:1});
+    P.ev('lookup()'); await regTap(P, b); await sleep(1100); ok(!P.ev('currentHn') && !P.$('visits').textContent, 'ผลของ ' + P.ev('currentHn') + ' ไปอยู่กับบัตรใหม่'); }, '/'],
+  ['reg_edit_hn_clears', 'ห้องบัตร: ค้น HN แล้วแก้เลข ผลเดิมต้องหาย',
+   [["if (currentHn || lookupNo) clearLookup(); });", "});"]], async P => {
+    const a = await patient(); await regTap(P, a); typeIn(P, 'hn', HN); await P.ev('lookup()'); P.$('chk').checked = true; typeIn(P, 'hn', HN2);
+    await P.ev('doBind(true)'); ok(await regStatus(a) === 'temporary', 'บันทึก HN เดิมทั้งที่ช่องเป็นเลขใหม่'); }, '/'],
+  ['reg_needs_tick', 'ห้องบัตร: ยังไม่ติ๊กยืนยันตัวตน ต้องไม่บันทึก HN',
+   [["  if (!document.getElementById('chk').checked) {", "  if (false) {"]], async P => {
+    const a = await patient(); await regTap(P, a); typeIn(P, 'hn', HN); await P.ev('lookup()'); await P.ev('doBind(true)'); ok(await regStatus(a) === 'temporary', 'saved without tick');
+    P.$('chk').checked = true; await P.ev('doBind(true)'); ok(await regStatus(a) === 'pending_vn', 'not saved after tick'); }, '/'],
+  ['reg_late_bind', 'ห้องบัตร: ผลผูกของบัตรแรกมาช้า ต้องบอกว่าเป็นของบัตรก่อนหน้า',
+   [["const who = () => sess === at ? ''", "const who = () => true ? ''"]], async P => {
+    const a = await patient(), b = await patient(); await regTap(P, a); typeIn(P, 'hn', HN); await P.ev('lookup()'); P.$('chk').checked = true;
+    await fault({path:'/api/bind', mode:'delay', seconds:0.8, times:1}); const done = P.ev('doBind(true)'); await sleep(100); await regTap(P, b); await done;
+    ok(P.$('result').textContent.includes('บัตรก่อนหน้า UI-' + a.uid) && await regStatus(b) === 'temporary', P.$('result').textContent); }, '/'],
   ['two_screens_one_tap', 'เปิด 2 จอที่จุดเดียวกัน แตะครั้งเดียว: ได้ผลเดียว',
    null, async P => {
     const u = await card(); P.esi(2);
@@ -145,10 +222,10 @@ const CASES = [
 
 (async () => {
   const rows = [], out = document.getElementById('o');
-  const attempt = async (cut, fn) => { await fault(null); try { const P = await page(cut); localStorage.removeItem('nyflow-pending-' + P.ws); await fn(P); return 'PASS'; } catch (e) { return e.message; } };
-  for (const [name, what, cut, fn] of CASES) {
-    const row = {scenario:name, what, with_guard: await attempt(null, fn)};
-    if (cut) { row.without_guard = await attempt(cut, fn); row.caught = row.without_guard !== 'PASS' && !row.without_guard.startsWith('guard text found'); }
+  const attempt = async (cut, fn, path) => { await fault(null); try { const P = await page(cut, path); localStorage.removeItem('nyflow-pending-' + P.ws); await fn(P); return 'PASS'; } catch (e) { return e.message; } };
+  for (const [name, what, cut, fn, path] of CASES) {
+    const row = {scenario:name, what, with_guard: await attempt(null, fn, path)};
+    if (cut) { row.without_guard = await attempt(cut, fn, path); row.caught = row.without_guard !== 'PASS' && !row.without_guard.startsWith('guard text found'); }
     rows.push(row); out.textContent = rows.map(r => JSON.stringify(r)).join('\n');
   }
   await fault(null);

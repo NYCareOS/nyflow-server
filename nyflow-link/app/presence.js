@@ -3,7 +3,7 @@
 // minimised or back/forward-cached tab that still holds a live connection.
 window.nyPresence = function (view, ws, onOwner) {
   const cid = Math.random().toString(36).slice(2) + Date.now().toString(36);
-  let es = null;
+  let es = null, mine = true;
 
   function beat(activate) {
     if (!es || es.readyState === 2) return;
@@ -12,7 +12,7 @@ window.nyPresence = function (view, ws, onOwner) {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({workstation_id: ws, client_id: cid, view, visible: !document.hidden, activate: !!activate}),
       keepalive: true,
-    }).then(r => r.json()).then(r => { if (onOwner && r.ok) onOwner(r); }).catch(() => {});
+    }).then(r => r.json()).then(r => { if (!r.ok) return; mine = r.mine !== false; if (onOwner) onOwner(r); }).catch(() => {});
   }
 
   function leave() {
@@ -27,6 +27,8 @@ window.nyPresence = function (view, ws, onOwner) {
   addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
   document.addEventListener('visibilitychange', () => beat(!document.hidden));
   addEventListener('focus', () => beat(true));
+  // Another page (or another machine with the same workstation name) has the reader: a click here takes it back.
+  addEventListener('pointerdown', () => { if (!mine) beat(true); }, true);
   setInterval(() => { if (!document.hidden) beat(false); }, 4000);
 
   return {
