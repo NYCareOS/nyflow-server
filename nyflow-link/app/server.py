@@ -130,12 +130,19 @@ def broadcast_cards_update() -> None:
                     pass
 
 
-def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID):
+def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID, guard=None):
+    """guard = (sql, params) runs on the result before commit; if it answers ok=false nothing is saved."""
     with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
         with conn.cursor() as cur:
             cur.execute("select set_config('app.actor_id', %s, true)", (request_staff_id.get() or actor_id,))
             cur.execute(sql, params)
             row = cur.fetchone()
+            if guard and row:
+                cur.execute(guard[0], (json.dumps(row[0]), *guard[1]))
+                row = cur.fetchone()
+                if not row[0]["ok"]:
+                    conn.rollback()
+                    return row[0]
         conn.commit()
         return row[0] if row else None
 
@@ -162,13 +169,13 @@ def db_error_code(e: Exception) -> str:
     return " ".join(x for x in (type(e).__name__, getattr(e, "sqlstate", None), getattr(diag, "constraint_name", None)) if x)
 
 
-def triage_rpc(sql: str, params: tuple) -> dict:
+def triage_rpc(sql: str, params: tuple, guard=None) -> dict:
     """Run a triage RPC; database details go to the server log, not to the screen."""
     try:
-        return db_rpc(sql, params, TRIAGE_ACTOR_ID)
+        return db_rpc(sql, params, TRIAGE_ACTOR_ID, guard)
     except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
         return {"ok": False, "outcome": "NOT_INSTALLED",
-                "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนคัดกรอง (รัน db/init/03_triage_esi.sql)"}
+                "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนคัดกรอง (รัน ./update.sh)"}
     except psycopg.Error as e:
         print(f"[triage] database error: {db_error_code(e)}", flush=True)
         return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
@@ -193,7 +200,7 @@ def cards_rpc(sql: str, params: tuple) -> dict:
         return db_rpc(sql, params, CARDS_ACTOR_ID)
     except (psycopg.errors.UndefinedFunction, psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
         return {"ok": False, "outcome": "NOT_INSTALLED",
-                "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนจัดการบัตร (รัน db/init/04_nfc_card_management.sql)"}
+                "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนจัดการบัตร (รัน ./update.sh)"}
     except psycopg.Error as e:
         print(f"[cards] database error: {db_error_code(e)}", flush=True)
         return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
@@ -204,6 +211,13 @@ def cards_tap(ws: str, uid: str, reader: str, prefix: str = "N-") -> dict:
     res.update(tap_id=str(uuid.uuid4()), workstation_id=ws, reader=reader, state="CARD_SCAN")
     broadcast(ws, "card_scan", res, cards_subscribers)
     return res
+
+
+def card_level(raw) -> int | None:
+    """ESI level printed on a coloured card; None = the card has no colour."""
+    if raw is None or (type(raw) is int and 1 <= raw <= 5):
+        return raw
+    raise ValueError("card level must be 1-5")
 
 
 def parse_triaged_at(raw):
@@ -772,17 +786,21 @@ class Handler(BaseHTTPRequestHandler):
             expected = str(uuid.UUID(expected)) if expected else None
             card_id = body.get("expected_card_id")
             card_id = str(uuid.UUID(card_id)) if card_id else None
+            # The card colour the nurse was warned about and confirmed; the database compares it with the real card
+            colour_ack = card_level(body.get("card_level_ack"))
             if path in TRIAGE_CASE_PATHS:
                 encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
         except (ValueError, TypeError, AttributeError) as e:
             self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง", "error": str(e)})
             return
 
+        colour = ("select app.er_colour_guard(%s::jsonb, %s::int, %s)", (colour_ack, ws))
         if path == "/api/triage/record":
             res = triage_rpc(
                 "select app.triage_record_by_card(%s, %s, %s, %s::uuid, %s, %s, %s, %s::timestamptz, %s)",
                 (ws, body.get("card_uid") or "", esi, expected, body.get("expected_acuity"),
                  body.get("confirmed") is True, body.get("reason"), triaged_at, key),
+                colour,
             )
         elif path == "/api/triage/record-no-card":
             res = triage_rpc(
@@ -793,18 +811,21 @@ class Handler(BaseHTTPRequestHandler):
             res = triage_rpc(
                 "select app.triage_link_card(%s, %s::uuid, %s, %s::uuid, %s, %s)",
                 (ws, encounter_id, body.get("card_uid") or "", expected, body.get("confirmed") is True, key),
+                colour,
             )
         elif path == "/api/triage/record-case":
             res = triage_rpc(
                 "select app.triage_record_by_case(%s, %s::uuid, %s, %s, %s, %s, %s::timestamptz, %s)",
                 (ws, encounter_id, esi, body.get("expected_acuity"), body.get("confirmed") is True,
                  body.get("reason"), triaged_at, key),
+                colour,
             )
         elif path == "/api/triage/switch-card":
             res = triage_rpc(
                 "select app.er_switch_card(%s, %s::uuid, %s, %s::uuid, %s, %s, %s)",
                 (ws, encounter_id, body.get("card_uid") or "", card_id, body.get("reason"),
                  body.get("confirmed") is True, key),
+                colour,
             )
         elif path == "/api/triage/depart-case":
             res = triage_rpc(
@@ -1180,10 +1201,15 @@ class Handler(BaseHTTPRequestHandler):
             label = body.get("label")
             prefix = (body.get("prefix") or "N-").strip() or "N-"
             note = body.get("note")
+            try:
+                level = card_level(body.get("level"))
+            except ValueError:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "สีบัตรไม่ถูกต้อง"})
+                return
             if len(prefix) > 20 or len(str(note or "")) > 200:
                 self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งยาวเกินกำหนด"})
                 return
-            res = cards_rpc("select app.card_register(%s, %s, %s, %s)", (uid, label, prefix, note))
+            res = cards_rpc("select app.card_register_level(%s, %s, %s, %s, %s::int)", (uid, label, prefix, note, level))
             if res.get("ok"):
                 broadcast_cards_update()
             self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
@@ -1206,6 +1232,18 @@ class Handler(BaseHTTPRequestHandler):
             )
             if res.get("ok"):
                 broadcast_cards_update()
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
+
+        elif parsed.path == "/api/cards/level":
+            try:
+                card_id, level = str(uuid.UUID(body.get("card_id") or "")), card_level(body["level"])
+            except (KeyError, ValueError, TypeError, AttributeError) as e:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "สีบัตรไม่ถูกต้อง", "error": str(e)})
+                return
+            res = cards_rpc("select app.card_set_level(%s::uuid, %s::int)", (card_id, level))
+            if res.get("ok"):
+                broadcast_cards_update()
+                broadcast_triage_update()
             self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
 
         elif parsed.path == "/api/cards/rename":

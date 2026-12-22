@@ -6,7 +6,7 @@ const fault = f => api('/__fault', f || null);
 const ok = (c, info) => { if (!c) throw new Error(String(info)); };
 let n = 0;
 const newUid = () => 'E' + Date.now().toString(16).slice(-6).toUpperCase() + (n++ % 16).toString(16).toUpperCase();
-async function card() { const uid = newUid(), r = await api('/api/cards/register', {uid, label:'UI-' + uid}); ok(r.ok, 'card ' + r.message); return uid; }
+async function card(level = null) { const uid = newUid(), r = await api('/api/cards/register', {uid, label:'UI-' + uid, level}); ok(r.ok, 'card ' + r.message); return uid; }
 
 async function page(cut) {
   const ws = 'WS-UI-' + newUid(), f = document.createElement('iframe');
@@ -68,11 +68,11 @@ const CASES = [
     ok(P.title().includes('ยังไม่ยืนยันก่อนหน้าจอปิด'), 'เปิดใหม่แล้วไม่เตือน: ' + P.title()); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
     ok(await bedCount(bed) === 1, 'patients=' + await bedCount(bed)); await P.load(); ok(P.mode() === 'idle', 'ยังเตือนทั้งที่ยืนยันแล้ว'); }],
   ['leave_page_clears', 'สลับไปหน้าอื่นแล้วกลับมา ESI ที่เลือกค้างต้องหาย',
-   [["if (document.hidden && ['armed','link','switch'].includes(S.mode))", "if (false)"]], async P => {
+   [["if (document.hidden && (['armed','link','switch'].includes(S.mode) || (S.mode === 'confirm' && S.ack)))", "if (false)"]], async P => {
     const u = await card(); P.esi(2); Object.defineProperty(P.f.contentDocument, 'hidden', {value:true, configurable:true}); P.f.contentDocument.dispatchEvent(new Event('visibilitychange'));
     delete P.f.contentDocument.hidden; await P.tap(u); await sleep(400); ok(await seen(u) === 'free', 'ESI ค้างไปลงบัตรคนถัดไป'); }],
   ['confirm_on_screen', 'ประเมินซ้ำต้องเห็นค่าเดิมและกดยืนยันก่อน',
-   [["const needsConfirm = c => c.encounter &&", "const needsConfirm = c => false && c.encounter &&"], ["needsConfirm(c) ? confirmCard() : saveCard(false);\n  }", "needsConfirm(c) ? confirmCard() : saveCard(true);\n  }"]], async P => {
+   [["const needsConfirm = c => c.encounter &&", "const needsConfirm = c => false && c.encounter &&"], ["needsConfirm(c) || clash(c, S.esi) ? confirmCard() : saveCard(false);\n  }", "needsConfirm(c) || clash(c, S.esi) ? confirmCard() : saveCard(true);\n  }"]], async P => {
     const u = await card(); P.esi(3); await P.tap(u); await P.until(() => P.mode() === 'done', 'not saved'); await sleep(1100);
     P.esi(5); await P.tap(u); await sleep(500); ok(P.mode() === 'confirm' && P.title().includes('ESI 3') && await seen(u) === '3', P.title()); }],
   ['scanner_digits', 'สแกน HN ตอนเคอร์เซอร์ไม่อยู่ในช่อง: ตัวเลขต้องไม่กลายเป็น ESI',
@@ -94,6 +94,47 @@ const CASES = [
    [["if (!keep) { $('bed').value = '';", "if (!keep) {"]], async P => {
     P.esi(1); P.$('bed').value = 'BED-' + newUid(); P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); await sleep(1100);
     P.esi(2); ok(P.$('bed').value === '', 'เตียงเดิมค้าง ' + P.$('bed').value); }],
+  ['colour_no_auto_save', 'แตะบัตรแดง: ต้องถามก่อน ไม่บันทึกเอง กดยืนยันครั้งเดียวแล้วบันทึก',
+   [["  show({mode:'card', card:c}, 90);\n}", "  show({mode:'card', card:c}, 90); if (c.card_level) pick(c.card_level);\n}"]], async P => {
+    const u = await card(1); await P.tap(u); await P.until(() => P.mode() !== 'idle', 'no card'); await sleep(400);
+    ok(P.title() === 'บัตรแดง ESI 1 ยืนยันไหม' && await seen(u) === 'free', P.title() + ' ' + await seen(u));
+    P.btn('ยืนยัน ESI 1'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await seen(u) === '1', await seen(u)); }],
+  ['colour_warns', 'บัตรแดงแต่กด ESI 3: ต้องเตือนก่อนบันทึก แล้วแตะบัตรเหลืองแทนได้',
+   [["    S.ack = clash(S.kind === 'switch' ? S.newCard : S.card, esi);", "    S.ack = null;"]], async P => {
+    const red = await card(1), yellow = await card(3); await P.tap(red); await P.until(() => P.mode() === 'card', 'no card'); P.esi(3); await sleep(400);
+    ok(P.title() === 'บัตรแดงไม่ตรงกับ ESI 3' && await seen(red) === 'free', P.title());
+    await P.tap(yellow); await P.until(() => P.mode() === 'done', 'not saved'); ok(await seen(red) === 'free' && await seen(yellow) === '3', await seen(yellow)); }],
+  ['colour_use_anyway', 'เลือก ESI 3 ก่อนแล้วแตะบัตรแดง: เตือน กดใช้บัตรแดงจึงบันทึก',
+   [["card_level_ack = S.ack || null;", "card_level_ack = null;"]], async P => {
+    const red = await card(1); P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); ok(await seen(red) === 'free', 'saved early');
+    P.btn('ใช้บัตรแดง'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await seen(red) === '3', await seen(red)); }],
+  ['colour_enter', 'จอเตือนสีไม่ตรง: กด Enter ต้องไม่ยืนยันแทน',
+   [["    if (S.ack) return; ", "    "]], async P => {
+    const red = await card(1); P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); await sleep(200);
+    P.key('Enter'); await sleep(500); ok(await seen(red) === 'free', 'Enter บันทึก ESI ' + await seen(red)); }],
+  ['colour_leave_page', 'จอเตือนสีค้างอยู่แล้วสลับหน้า: ต้องล้าง ไม่ไปลงบัตรคนถัดไป',
+   [[" || (S.mode === 'confirm' && S.ack)))", "))"]], async P => {
+    const red = await card(1), next = await card(3); P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning');
+    Object.defineProperty(P.f.contentDocument, 'hidden', {value:true, configurable:true}); P.f.contentDocument.dispatchEvent(new Event('visibilitychange')); delete P.f.contentDocument.hidden;
+    await P.tap(next); await sleep(400); ok(await seen(next) === 'free', 'ESI ค้างไปลงบัตรคนถัดไป'); }],
+  ['colour_other_patient', 'จอเตือนสีค้างอยู่แล้วแตะบัตรที่มีผู้ป่วยอยู่: ต้องไม่บันทึกให้รายนั้น',
+   [["(swapWait() && !c.encounter)", "swapWait()"], ["const needsConfirm = c => c.encounter &&", "const needsConfirm = c => false && c.encounter &&"]], async P => {
+    const red = await card(1), other = await card(3); await api('/api/triage/record', {workstation_id:P.ws, card_uid:other, esi:3, idempotency_key:'ui-other-' + other});
+    P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); await P.tap(other); await sleep(500);
+    ok(P.mode() === 'card' && await seen(other) === '3', P.mode() + ' ' + P.title()); }],
+  ['colour_retriage_switch', 'ESI เปลี่ยนจาก 1 เป็น 3: บันทึกแล้วต่อด้วยเปลี่ยนเป็นบัตรเหลือง',
+   [["ctx.thenSwitch ? switchAfter(r) : success(r)", "success(r)"]], async P => {
+    const red = await card(1), yellow = await card(3); await P.tap(red); await P.until(() => P.mode() === 'card', 'no card'); P.btn('ยืนยัน ESI 1'); await P.until(() => P.mode() === 'done', 'not saved');
+    await sleep(1100); P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); ok(P.title() === 'บัตรแดงไม่ตรงกับ ESI 3', P.title());
+    P.btn('เปลี่ยนเป็นบัตรเหลือง'); await P.until(() => P.mode() === 'switch', 'no switch'); await P.tap(yellow); await P.until(() => P.mode() === 'confirm', 'no confirm');
+    P.btn('ยืนยันเปลี่ยนบัตร'); await P.until(() => P.mode() === 'done', 'not switched'); ok(await seen(red) === 'free' && await seen(yellow) === '1,3', await seen(red) + ' ' + await seen(yellow)); }],
+  ['colour_link', 'เชื่อมบัตรผิดสีกับเคสไม่มีบัตร: เตือนก่อน แตะใบถูกสีแทนได้',
+   [["if (S.mode === 'link' || (S.mode === 'confirm' && S.item && S.ack)) {", "if (S.mode === 'link') {"]], async P => {
+    const red = await card(1), yellow = await card(3), bed = 'BED-' + newUid();
+    const r = await api('/api/triage/record-no-card', {workstation_id:P.ws, esi:3, bed_label:bed, idempotency_key:'ui-nocard-' + red}); ok(r.ok, r.message);
+    await P.until(() => P.f.contentDocument.querySelector(`[data-link="${r.encounter_id}"]`), 'not listed'); P.f.contentDocument.querySelector(`[data-link="${r.encounter_id}"]`).click();
+    await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); ok(P.title() === 'บัตรแดงไม่ตรงกับ ESI 3' && await seen(red) === 'free', P.title());
+    await P.tap(yellow); await P.until(() => P.mode() === 'done', 'not linked'); ok(await seen(yellow) === '3' && await seen(red) === 'free', await seen(yellow)); }],
   ['two_screens_one_tap', 'เปิด 2 จอที่จุดเดียวกัน แตะครั้งเดียว: ได้ผลเดียว',
    null, async P => {
     const u = await card(); P.esi(2);

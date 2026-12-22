@@ -215,6 +215,10 @@ const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b =>
 const LEVELS = [[1,'วิกฤต','ช่วยชีวิตทันที'],[2,'ฉุกเฉิน','เสี่ยงสูง รอไม่ได้'],[3,'เร่งด่วน','ต้องตรวจหลายอย่าง'],[4,'ไม่เร่งด่วน','ตรวจเพิ่มหนึ่งอย่าง'],[5,'ไม่ฉุกเฉิน','ไม่ต้องตรวจเพิ่ม']];
 const levelName = n => `ESI ${n} ${LEVELS[n-1][1]}`;
 const acuityName = a => { const m = /^ESI-([1-5])$/.exec(a || ''); return m ? levelName(+m[1]) : a; };
+// สีบัตรตามระดับ ESI; บัตรที่ไม่ได้ตั้งสี (card_level ว่าง) ไม่มีการเตือน
+const COLOURS = ['', 'แดง', 'ส้ม', 'เหลือง', 'เขียว', 'ขาว'];
+const acuityNum = a => +(/^ESI-([1-5])$/.exec(a || '')?.[1] || 0);
+const clash = (card, esi) => card.card_level && esi && card.card_level !== esi ? card.card_level : null;
 const QUALITY = {estimated:'เวลาประมาณการ', backfilled:'เชื่อมย้อนหลัง'};
 const LOCATIONS = {er:'ER', opd:'OPD', triage:'จุดคัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
 const DISP_LABEL = {discharge:'กลับบ้าน (D/C)', admit:'Admit', refer:'Refer ส่งต่อ', opd:'OPD / อื่นๆ', lwbs:'กลับก่อนตรวจ', dead:'เสียชีวิต', other:'อื่นๆ'};
@@ -325,6 +329,8 @@ function cardDetail(c) {
     L.push(`ESI เดิม: ${acuityName(e.current_acuity)}` + (h ? ` เมื่อ ${dhm(h.triaged_at)}${h.recorded_by ? ' โดย ' + h.recorded_by : ''}` : ' (ไม่มีเวลาบันทึกเดิม)'));
     if (e.history.length > 1) L.push('ประวัติ: ' + [...e.history].reverse().map(x => `${x.esi} (${hm(x.triaged_at)}${x.recorded_by ? ' ' + x.recorded_by : ''})`).join(' → '));
   } else L.push('ยังไม่เคยคัดกรอง');
+  const off = clash(c, acuityNum(e.current_acuity));
+  if (off) L.push(`ระวัง: ใช้บัตร${COLOURS[off]} แต่ตอนนี้เป็น ${e.current_acuity.replace('-', ' ')}`);
   if (e.is_old) L.push('ระวัง: รายการนี้เปิดค้างเกิน 12 ชั่วโมง บัตรอาจเป็นของผู้ป่วยรายก่อน');
   if (e.is_other_location) L.push('ระวัง: รายการนี้ไม่ได้อยู่ที่ ER');
   return L.join('\n');
@@ -343,18 +349,21 @@ function render() {
     const isTriaged = !!(e && e.current_acuity);
     const isBound = !!(e && e.registration_status === 'bound');
     const byCase = !!S.card.by_case;
-    title = byCase
+    // บัตรสีบอกระดับที่คาดไว้เท่านั้น พยาบาลยังต้องกดเอง
+    const guess = !byCase && !isTriaged && S.card.card_level;
+    title = guess ? `บัตร${COLOURS[guess]} ESI ${guess} ยืนยันไหม` : byCase
       ? `${S.card.card_label}: ตรวจว่าเป็นผู้ป่วยรายนี้ แล้วเลือกงาน`
       : isTriaged && !isBound
       ? `${S.card.card_label}: สแกนใบคิว HN เพื่อผูก Visit`
       : isTriaged && isBound
         ? `${S.card.card_label}: จำหน่ายออกจาก ER และคืนบัตร`
         : `${S.card.card_label}: เลือกระดับ ESI`;
-    detail = (S.note ? S.note + '\n' : '') + cardDetail(S.card);
+    detail = (S.note ? S.note + '\n' : '') + (guess ? `${S.card.card_label} · ถ้าประเมินได้ระดับอื่น ให้กดระดับนั้นแทน\n` : '') + cardDetail(S.card);
     if (S.showSwitch) {
       title = `${S.card.card_label}: เปลี่ยนบัตรเพราะอะไร`;
       a.push(['บัตรหาย', () => startSwitch('lost')], ['บัตรชำรุด', () => startSwitch('damaged')], ['สลับใบ บัตรเดิมยังใช้ได้', () => startSwitch('swap')], cancel);
     } else {
+    if (guess) a.push([`ยืนยัน ESI ${guess}`, () => pick(guess), 'main']);
     if (byCase && !S.card.has_card) a.push(['เชื่อมบัตร', () => show({mode:'link', item:caseItem(S.card)}, 60), 'main']);
     if (e && (S.card.has_card || !byCase)) a.push([byCase ? 'บัตรหายหรือเปลี่ยนบัตร' : 'เปลี่ยนบัตร', () => { S.showSwitch = true; S.showDepart = S.showRetriage = false; render(); }]);
     if (byCase && isTriaged && !S.showDepart) a.push(['จำหน่ายออกจาก ER', () => { S.showDepart = true; render(); }]);
@@ -376,14 +385,34 @@ function render() {
     a.push(cancel);
   } else if (m === 'confirm') {
     const merge = S.kind === 'merge', re = !merge && S.card.encounter?.current_acuity;
+    const esi = S.kind === 'switch' ? acuityNum(re) : S.item ? S.item.esi : S.esi;
+    // ส่งไปกับการบันทึกเฉพาะสีที่จอเตือนอยู่จริง ฐานข้อมูลเทียบกับสีของบัตรอีกครั้ง
+    S.ack = clash(S.kind === 'switch' ? S.newCard : S.card, esi);
+    const warn = S.ack && `บัตร${COLOURS[S.ack]}ไม่ตรงกับ ESI ${esi}`, want = `บัตร${COLOURS[esi]}`;
     if (S.kind === 'switch') {
       title = `เปลี่ยนบัตร ${S.card.card_label} เป็น ${S.newCard.card_label}?`;
       detail = `ตรวจว่าเป็นผู้ป่วยรายเดียวกัน เวลามาถึงและ ESI เดิมจะไม่เปลี่ยน\n${SWITCH_NOTE[S.reason]}\n` + cardDetail(S.card);
-      a.push(['ยืนยันเปลี่ยนบัตร', saveSwitch, 'main'], cancel);
+      if (warn) { title = warn; detail = `แตะ${want}ใบที่ว่างแทน หรือยืนยันใช้ ${S.newCard.card_label}\n` + detail; }
+      a.push([warn ? `ใช้บัตร${COLOURS[S.ack]} แทนใบเดิม` : 'ยืนยันเปลี่ยนบัตร', saveSwitch, warn ? '' : 'main'], cancel);
+    } else if (S.kind === 'link') {
+      title = warn;
+      detail = `ยังไม่เชื่อม แตะ${want}แทนได้เลย หรือยืนยันใช้ ${S.card.card_label} กับ ${S.item.temp_code}\nเวลาคัดกรองเดิมจะไม่เปลี่ยน`;
+      a.push([`ใช้บัตร${COLOURS[S.ack]} เชื่อมเลย`, () => saveLink(false)], cancel);
+    } else if (warn && !merge) {
+      title = warn;
+      if (S.card.encounter) {
+        detail = `${re ? `เปลี่ยน ${acuityName(re)} เป็น ${levelName(esi)} · ` : ''}ตรวจว่าเป็นผู้ป่วยรายเดียวกัน\n` + cardDetail(S.card);
+        a.push([`บันทึก ESI ${esi} แล้วเปลี่ยนเป็น${want}`, () => saveCard(true, true), 'main'], [`บันทึก ESI ${esi} ใช้บัตร${COLOURS[S.ack]}ต่อ`, () => saveCard(true)], cancel);
+      } else {
+        detail = `ยังไม่บันทึก แตะ${want}แทนได้เลย หรือยืนยันใช้บัตร${COLOURS[S.ack]} (${S.card.card_label})\nถ้ากดระดับผิด ให้กดระดับที่ถูก`;
+        a.push([`ใช้บัตร${COLOURS[S.ack]} บันทึก ESI ${esi}`, () => saveCard(true)], cancel);
+      }
+      if (S.note) detail = S.note + '\n' + detail;
     } else {
     title = merge ? `รวม ${S.item.temp_code} เข้ากับ ${S.card.card_label}?`
       : re ? `เปลี่ยน ${acuityName(re)} เป็น ${levelName(S.esi)}?` : `บันทึก ${levelName(S.esi)} ให้ ${S.card.card_label}?`;
     detail = (merge ? 'บัตรนี้จุดแรกรับเปิดรายการไว้แล้ว ตรวจว่าเป็นผู้ป่วยรายเดียวกัน\n' : 'ตรวจว่าเป็นผู้ป่วยรายเดียวกัน ประวัติเดิมจะยังอยู่ครบ\n') + cardDetail(S.card);
+    if (warn) detail = `${warn} แตะ${want}แทนได้ หรือยืนยันใช้ใบนี้\n` + detail;
     a.push([merge ? 'ใช่ รายเดียวกัน' : `ยืนยัน ESI ${S.esi}`, () => merge ? saveLink(true) : saveCard(true), 'main'], cancel);
     }
   } else if (m === 'switch') {
@@ -472,6 +501,7 @@ document.addEventListener('keydown', e => {
   if (['input','textarea','select'].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
   if (burst) { if (e.key === 'Enter') e.preventDefault(); return; }
   if (e.key === 'Enter' && S.mode === 'confirm') {
+    if (S.ack) return;                         // สีไม่ตรง: ต้องกดปุ่มที่อ่านแล้ว ไม่ใช่ Enter ลอยๆ
     e.preventDefault();
     if (S.kind === 'switch') saveSwitch(); else if (S.kind === 'merge') saveLink(true); else saveCard(true);
     return;
@@ -487,12 +517,14 @@ let doneAt = -1e9;
 function pick(n) {
   // กดเบิ้ล: ครั้งที่สองหลังบันทึกเสร็จต้องไม่กลายเป็น ESI ที่รอลงบัตรคนถัดไป
   if (S.mode === 'done' && performance.now() - doneAt < 1000) return;
-  if (S.mode === 'card') { S.esi = n; S.key = newKey(); needsConfirm(S.card) ? confirmCard() : saveCard(false); }
+  if (S.mode === 'card') { S.esi = n; S.key = newKey(); needsConfirm(S.card) || clash(S.card, n) ? confirmCard() : saveCard(false); }
   else if (S.mode === 'confirm') { S.esi = n; S.key = newKey(); render(); }
   else show({mode:'armed', esi:n, key:newKey(), keepFields: S.mode === 'armed', showTime: S.mode === 'armed' && S.showTime}, 60);
 }
 const needsConfirm = c => c.encounter && (c.by_case || (c.encounter.current_acuity || c.encounter.is_old || c.encounter.is_other_location));
-const confirmCard = () => show({mode:'confirm', card:S.card, esi:S.esi, key:S.key, keepFields:true, showTime:S.showTime}, 90);
+const confirmCard = () => show({mode:'confirm', card:S.card, esi:S.esi, key:S.key, keepFields:true, showTime:S.showTime}, clash(S.card, S.esi) ? 60 : 90);
+// จอเตือนสีของบัตรว่าง: แตะบัตรว่างใบอื่นแทนได้ทันที
+const swapWait = () => S.mode === 'confirm' && !S.kind && S.ack && !S.card.encounter;
 
 // เวลาที่พิมพ์ช้ากว่าปัจจุบันหมายถึงเมื่อวาน (เช่น ตี 1 บันทึกย้อนหลัง 23:40)
 function backTime() {
@@ -541,8 +573,10 @@ async function save(path, body, ctx) {
   const r = await post(path, body);
   if (r.outcome === 'STAFF_CANCEL') { remember(null); return show({mode:'idle', note:r.message + ' เริ่มใหม่ได้เลย'}); }
   if (!UNSURE.includes(r.outcome)) remember(null);
-  if (r.ok) return success(r);
-  if (r.outcome === 'CONFIRM_REQUIRED') return show({...ctx, mode:'confirm', kind: r.confirm.includes('merge') ? 'merge' : '', card:{...ctx.card, ...r.card}, keepFields:true}, 90);
+  if (r.ok) return ctx.thenSwitch ? switchAfter(r) : success(r);
+  if (r.outcome === 'CONFIRM_REQUIRED') return show({...ctx, mode:'confirm', kind: r.confirm.includes('merge') ? 'merge' : ctx.kind || (ctx.item ? 'link' : ''),
+    card:{...ctx.card, ...r.card, ...(r.card_level ? {card_level:r.card_level} : {})},
+    ...(r.card_level && ctx.item ? {item:{...ctx.item, esi:r.case_esi}} : {}), keepFields:true}, 90);
   if (r.outcome === 'STALE' && r.card) return show({mode:'card', card:r.card, note:r.message}, 90);
   if (r.outcome === 'INVALID_TIME' && ctx.card) return show({mode:'card', card:ctx.card, note:r.message, keepFields:true, showTime:true}, 90);
   if (r.outcome === 'INVALID_TIME') return show({mode:'armed', esi:ctx.esi, key:newKey(), note:r.message, keepFields:true, showTime:true}, 60);
@@ -551,17 +585,18 @@ async function save(path, body, ctx) {
   show({mode:'error', title:'ยังไม่ยืนยันการบันทึก', detail:r.message || 'เกิดข้อผิดพลาด', retry, keepFields:true});
 }
 
-function saveCard(confirmed) {
-  const e = S.card.encounter;
+function saveCard(confirmed, thenSwitch) {
+  const e = S.card.encounter, card_level_ack = S.ack || null;
+  const ctx = {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime, thenSwitch};
   if (S.card.by_case) return save('/api/triage/record-case', {
-    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity,
+    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity, card_level_ack,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
-  }, {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime});
+  }, ctx);
   save('/api/triage/record', {
     workstation_id:WS, card_uid:S.card.card_uid, esi:S.esi, confirmed,
-    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null,
+    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null, card_level_ack,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
-  }, {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime});
+  }, ctx);
 }
 function saveNoCard() {
   save('/api/triage/record-no-card', {workstation_id:WS, esi:S.esi, bed_label:$('bed').value.trim() || null, triaged_at:backTime(), idempotency_key:S.key},
@@ -569,8 +604,8 @@ function saveNoCard() {
 }
 function saveLink(confirmed) {
   save('/api/triage/link-card', {workstation_id:WS, encounter_id:S.item.encounter_id, card_uid:S.card.card_uid,
-    expected_encounter_id:S.card.encounter ? S.card.encounter.id : null, confirmed, idempotency_key:S.key},
-    {item:S.item, card:S.card, key:S.key});
+    expected_encounter_id:S.card.encounter ? S.card.encounter.id : null, confirmed, card_level_ack:S.ack || null, idempotency_key:S.key},
+    {item:S.item, card:S.card, key:S.key, kind:S.kind});
 }
 
 // เปลี่ยนบัตร: เคสเดิม ESI และเวลาเดิม เปลี่ยนเฉพาะใบที่ผูกอยู่
@@ -598,11 +633,21 @@ async function startSwitch(reason) {
   }
   show({mode:'switch', card:base, reason}, 60);
 }
+// บันทึก ESI แล้วต่อด้วยเปลี่ยนใบให้ตรงสี ดึงเคสล่าสุดก่อนเสมอ
+async function switchAfter(r) {
+  success(r);
+  const at = S;
+  let c;
+  try { c = await fetch('/api/triage/case?id=' + encodeURIComponent(r.encounter_id)).then(x => x.json()); } catch { c = {ok:false}; }
+  if (S !== at) return;
+  if (!c.ok) { S.detail += '\nยังไม่ได้เปลี่ยนบัตร กด «จัดการ» ที่รายนี้เพื่อเปลี่ยน'; return render(); }
+  show({mode:'switch', card:c, reason:'swap', note:`บันทึก ESI ${r.esi} แล้ว เหลือแตะบัตร${COLOURS[r.esi]}ใบใหม่`}, 60);
+}
 async function saveSwitch() {
-  const {card, newCard, reason, key} = S;
+  const {card, newCard, reason, key, ack} = S;
   show({mode:'saving'});
   const r = await post('/api/triage/switch-card', {workstation_id:WS, encounter_id:card.encounter.id, card_uid:newCard.card_uid,
-    expected_card_id:card.card_id, reason, confirmed:true, idempotency_key:key});
+    expected_card_id:card.card_id, reason, confirmed:true, card_level_ack:ack || null, idempotency_key:key});
   if (r.ok) {
     show({mode:'done', title:`เปลี่ยนบัตรแล้ว: ใช้ ${r.card_label} แทน ${r.old_card_label}`,
       detail:`${acuityName(r.encounter.current_acuity) || 'ยังไม่คัดกรอง'} · เวลามาถึงและประวัติเดิมอยู่ครบ\n` + (r.old_card_disabled ? `ปิดใช้งาน ${r.old_card_label} แล้ว` : `${r.old_card_label} ว่างพร้อมใช้`)}, 20);
@@ -610,7 +655,8 @@ async function saveSwitch() {
   }
   if (['CARD_IN_USE','SAME_CARD','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'switch', card, reason, note:r.message}, 60);
   if (r.outcome === 'STALE') return show({mode:'card', card:r.card, note:r.message}, 90);
-  const retry = UNSURE.includes(r.outcome) ? () => { S = {mode:'confirm', kind:'switch', card, newCard, reason, key}; saveSwitch(); } : null;
+  if (r.outcome === 'CONFIRM_REQUIRED') return show({mode:'confirm', kind:'switch', card:{...card, encounter:{...card.encounter, current_acuity:'ESI-' + r.case_esi}}, reason, key, newCard:{...newCard, card_level:r.card_level}}, 60);
+  const retry = UNSURE.includes(r.outcome) ? () => { S = {mode:'confirm', kind:'switch', card, newCard, reason, key, ack}; saveSwitch(); } : null;
   show({mode:'error', title:'ยังไม่ยืนยันการเปลี่ยนบัตร', detail:r.message || 'เกิดข้อผิดพลาด', retry});
 }
 
@@ -632,10 +678,10 @@ function success(r) {
 function onTap(c) {
   if (S.mode === 'saving') return;              // ไม่สลับผู้ป่วยระหว่างรอผลบันทึก
   if (S.mode === 'error' && S.retry) return;    // ให้จัดการรายการที่ยังไม่ยืนยันก่อน
-  if (S.mode === 'link') {
+  if (S.mode === 'link' || (S.mode === 'confirm' && S.item && S.ack)) {
     const item = S.item;
     if (!c.ok) return show({mode:'link', item, note:c.message}, 60);
-    S.card = c; S.key = newKey();
+    S = {mode:'link', item, card:c, key:newKey()};
     return saveLink(false);
   }
   if (S.mode === 'switch' || (S.mode === 'confirm' && S.kind === 'switch')) {
@@ -646,19 +692,19 @@ function onTap(c) {
     return show({mode:'confirm', kind:'switch', card, reason, newCard:c, key:newKey()}, 60);
   }
   if (!c.ok) {
-    if (S.mode === 'armed') { S.note = c.message; return render(); }
+    if (S.mode === 'armed' || swapWait()) { S.note = c.message; return render(); }
     return show({mode:'error', title:'ใช้บัตรนี้ไม่ได้', detail:c.message});
   }
-  if (S.mode === 'armed') {
-    S.card = c; S.key = 'tap-' + c.tap_id;
-    return needsConfirm(c) ? confirmCard() : saveCard(false);
+  if (S.mode === 'armed' || (swapWait() && !c.encounter)) {
+    S.card = c; S.key = 'tap-' + c.tap_id; S.ack = null;
+    return needsConfirm(c) || clash(c, S.esi) ? confirmCard() : saveCard(false);
   }
   show({mode:'card', card:c}, 90);
 }
 
 // ออกจากหน้านี้ไปทำอย่างอื่น: ล้าง ESI ที่เลือกรอไว้ ไม่ให้ไปลงบัตรของคนถัดไป
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && ['armed','link','switch'].includes(S.mode)) show({mode:'idle', note:'ยกเลิกรายการ ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
+  if (document.hidden && (['armed','link','switch'].includes(S.mode) || (S.mode === 'confirm' && S.ack))) show({mode:'idle', note:'ยกเลิกรายการ ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
 });
 
 function listItem(x, link) {
@@ -684,7 +730,7 @@ async function loadLists() {
     $('waitBox').hidden = !wait.length;
     $('waiting').innerHTML = wait.map(x => listItem(x, true)).join('');
     $('openBox').hidden = !carded.length;
-    $('openList').innerHTML = carded.map(x => listItem({...x, reason:[x.card_active ? '' : 'บัตรถูกปิดใช้งาน', x.is_old ? 'เปิดค้างเกิน 12 ชม.' : ''].filter(Boolean).join(' · ')}, true)).join('');
+    $('openList').innerHTML = carded.map(x => listItem({...x, reason:[x.card_active ? '' : 'บัตรถูกปิดใช้งาน', clash(x, x.esi) ? `บัตร${COLOURS[x.card_level]}ไม่ตรงกับ ESI` : '', x.is_old ? 'เปิดค้างเกิน 12 ชม.' : ''].filter(Boolean).join(' · ')}, true)).join('');
   }
   $('recent').innerHTML = r.recent.map(x => listItem(x)).join('') || 'ยังไม่มีรายการคัดกรอง';
 }
