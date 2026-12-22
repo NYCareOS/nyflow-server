@@ -14,6 +14,7 @@ x-pg: &pg
 services:
   sample:
     build: ./install
+    image: nyflow-suite-sample:local
     profiles: [sample]
     restart: unless-stopped
     networks: [source]
@@ -33,6 +34,7 @@ services:
   server:
     <<: *app
     build: ./NYFlow-Server
+    image: nyflow-suite-server:local
     profiles: [server]
     networks: [source,insight]
     depends_on:
@@ -78,6 +80,7 @@ services:
     <<: *app
     profiles: [link]
     build: ./nyflow-link/app
+    image: nyflow-suite-link-app:local
     networks: [cards,link-web,source]
     depends_on:
       link-db: {condition: service_healthy}
@@ -85,6 +88,7 @@ services:
       DATABASE_URL: postgresql://nyflow:${LINK_PASSWORD}@link-db:5432/nyflow
       BRIDGE_TOKEN: ${BRIDGE_TOKEN}
       DEMO_MODE: ${LINK_DEMO_MODE:-false}
+      LINK_RETENTION_DAYS: ${LINK_RETENTION_DAYS:-90}
       LINK_CODE_ER: ${LINK_CODE_ER:-}
       LINK_CODE_REG: ${LINK_CODE_REG:-}
       LINK_ALLOWED_IPS: ${LINK_ALLOWED_IPS:-}
@@ -117,6 +121,7 @@ services:
     <<: *app
     profiles: [notify]
     build: ./nyflow-notify
+    image: nyflow-suite-notify:local
     networks: [alerts,insight]
     depends_on:
       notify-db: {condition: service_healthy}
@@ -124,6 +129,7 @@ services:
     environment:
       DATABASE_URL: postgresql://notify:${NOTIFY_PASSWORD}@notify-db:5432/notify
       NOTIFY_HOST: 0.0.0.0
+      NOTIFY_RETENTION_DAYS: ${NOTIFY_RETENTION_DAYS:-90}
       NOTIFY_ADMIN_TOKEN: ${NOTIFY_ADMIN_TOKEN}
       NYFLOW_SERVER_URL: http://server:8080
       NYFLOW_SERVER_PASSWORD: ${VIEW_PASSWORD}

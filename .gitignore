@@ -12,3 +12,6 @@ test/log-*.txt
 scan-queue.json
 scan-report.json
 backups/
+
+# ไฟล์ image สำหรับเครื่องไม่มีอินเทอร์เน็ต (offline-images.sh)
+nyflow-images-*

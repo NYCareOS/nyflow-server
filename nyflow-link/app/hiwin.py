@@ -113,6 +113,44 @@ def lookup_today_visits(normalized_hn: str) -> list[dict[str, Any]]:
     return visits
 
 
+def lookup_recent_er_visits(minutes: int = 120) -> dict[str, list[dict[str, Any]]]:
+    """ER visits opened in the last `minutes` on the HiWin replica, grouped by HN (Zero-PII)."""
+    minutes = max(15, min(int(minutes), 720))
+    sql = (
+        "SELECT vn, hn, vstdttm, cln "
+        "FROM ovst "
+        "WHERE cln = '20100' "
+        "  AND vstdttm >= NOW() - INTERVAL %s MINUTE "
+        "ORDER BY vstdttm DESC, vn DESC "
+        "LIMIT 40"
+    )
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, (minutes,))
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+
+    by_hn: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        vn = str(row.get("vn") or "").strip()
+        hn = "".join(ch for ch in str(row.get("hn") or "") if ch.isdigit())
+        if not vn or not hn or len(hn) > 12:
+            continue
+        service_point, visit_type = map_clinic(row.get("cln"))
+        by_hn.setdefault(hn, []).append(
+            {
+                "vn": vn,
+                "hn": hn,
+                "service_point": service_point,
+                "visit_type": visit_type,
+                "registered_at": _format_dt(row.get("vstdttm")),
+            }
+        )
+    return by_hn
+
+
 def sync_visits_to_pg(pg_conn, normalized_hn: str, visits: list[dict[str, Any]]) -> None:
     """Cache today's Zero-PII visit metadata in link-db so existing RPCs bind cleanly."""
     if not visits:

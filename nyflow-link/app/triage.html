@@ -129,6 +129,11 @@
           <input id="bindHn" type="text" autocomplete="off" placeholder="สแกนหรือพิมพ์ HN (รองรับแป้นไทยอัตโนมัติ)...">
           <button type="button" id="btnBindLookup" class="btn main small">ค้นหา HN</button>
         </div>
+        <div id="bindRecentBox" style="margin-top:8px">
+          <div class="muted" style="font-size:13px">หรือเลือกจาก Visit ER ที่เพิ่งเปิดใน 2 ชม. และยังไม่ผูกบัตร (เทียบ HN กับใบคิวหรือ HI7 ทุกครั้ง)
+            <button type="button" id="btnBindRecent" class="btn small" style="margin-left:6px">โหลดใหม่</button></div>
+          <div id="bindRecent"></div>
+        </div>
         <div id="bindVisits" style="margin-top:8px"></div>
         <div id="bindVerify" hidden style="margin-top:10px;padding-top:8px;border-top:1px dashed #cbd5e1">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:14px;font-weight:600">
@@ -251,6 +256,7 @@ function clearBindBox() {
   selectedDelay = null;
   clearDepartConfirm();
   $('bindHn').value = '';
+  $('bindRecent').innerHTML = '';
   $('bindVisits').innerHTML = '';
   $('bindVerify').hidden = true;
   $('bindChk').checked = false;
@@ -379,7 +385,7 @@ function render() {
   const showBind = m === 'card' && isTriaged && !isBound;
   const wasBindHidden = $('bindBox').hidden;
   $('bindBox').hidden = !showBind;
-  if (showBind && wasBindHidden) setTimeout(() => $('bindHn').focus(), 0);
+  if (showBind && wasBindHidden) { setTimeout(() => $('bindHn').focus(), 0); loadRecentVisits(); }
   const showDepart = m === 'card' && isTriaged && (isBound || !!S.showDepart || !!S.requireDelay);
   $('departBox').hidden = !showDepart;
   if (showDepart) {
@@ -617,6 +623,7 @@ async function doInlineLookup() {
     return;
   }
   bindState = {hn: r.hn, vn: null};
+  $('bindRecent').querySelectorAll('.visit.sel').forEach(x => x.classList.remove('sel'));
   let html = r.was_thai_converted ? `<div class="tag warn">แปลงแป้นไทย → HN ${esc(r.hn)}</div>` : '';
   if (r.zero_pii) {
     html += `<div class="tag ok" style="margin-top:4px">ฐานสำรอง HiWin (Zero-PII) · ยืนยันชื่อบน HI7</div>`;
@@ -652,6 +659,37 @@ $('bindVisits').onclick = e => {
   bindState.vn = el.dataset.vn;
   $('bindVisits').querySelectorAll('.visit').forEach(x => x.classList.toggle('sel', x === el));
 };
+const fmtTime = t => t ? new Date(t).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'}) : '-';
+let recentVisits = [];
+
+async function loadRecentVisits() {
+  let r;
+  try { r = await fetch('/api/triage/recent-visits').then(x => x.json()); } catch { r = {ok:false}; }
+  if (S.mode !== 'card' || $('bindBox').hidden) return;
+  if (!r.ok) { recentVisits = []; $('bindRecent').innerHTML = '<span class="muted">โหลดรายการไม่ได้ ใช้การสแกน HN แทน</span>'; return; }
+  recentVisits = r.visits || [];
+  let html = r.stale ? '<div class="tag warn" style="margin-top:4px">ติดต่อ HiWin ไม่ได้ชั่วคราว รายการอาจไม่ครบ</div>' : '';
+  html += recentVisits.map((v, i) => {
+    const sub = r.zero_pii ? 'ยืนยันชื่อบน HI7' : esc(v.display_name);
+    return `<div class="visit" data-recent="${i}"><b>HN ${esc(v.hn)}</b> · VN ${esc(v.vn)} · เปิด ${esc(fmtTime(v.registered_at))} น.` +
+      `<br><span class="muted">${sub}</span></div>`;
+  }).join('') || '<span class="muted">ไม่มี Visit ER ที่ยังไม่ผูกบัตรใน 2 ชม.</span>';
+  $('bindRecent').innerHTML = html;
+}
+
+$('bindRecent').onclick = e => {
+  const el = e.target.closest('.visit');
+  const v = el && recentVisits[Number(el.dataset.recent)];
+  if (!v || S.mode !== 'card') return;
+  bindState = {hn: v.hn, vn: v.vn};
+  $('bindHn').value = v.hn;
+  $('bindRecent').querySelectorAll('.visit').forEach(x => x.classList.toggle('sel', x === el));
+  $('bindVisits').innerHTML = `<div class="tag warn">เลือกจากรายการ: HN <b>${esc(v.hn)}</b> · VN ${esc(v.vn)} · ตรวจให้ตรงกับใบคิวหรือ HI7 ก่อนติ๊กยืนยัน</div>`;
+  $('bindVerify').hidden = false;
+  $('bindChk').checked = false;
+  $('bindMsg').innerHTML = '';
+};
+$('btnBindRecent').onclick = loadRecentVisits;
 $('btnBindLookup').onclick = doInlineLookup;
 $('bindHn').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); doInlineLookup(); } };
 

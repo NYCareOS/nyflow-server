@@ -4,6 +4,7 @@
 #   ./update.sh                 ดึงโค้ดล่าสุดจาก branch ปัจจุบัน (เช่น main) + migrate + rebuild
 #   ./update.sh v1.2.0          สลับไปยัง Git tag/branch ที่ระบุ + migrate + rebuild
 #   ./update.sh --skip-pull     ข้ามการดึง Git (รันเฉพาะ SQL migration + rebuild)
+#   ./update.sh --offline FILE  เครื่องไม่มีอินเทอร์เน็ต: โหลด image จากไฟล์ของ offline-images.sh แทนการ build
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,6 +12,7 @@ cd "$SCRIPT_DIR"
 
 SKIP_PULL=0
 TARGET_REF=""
+OFFLINE_FILE=""
 
 usage() {
   cat <<'EOF'
@@ -19,6 +21,7 @@ usage() {
   (ไม่ใส่พารามิเตอร์)   ดึงโค้ดล่าสุดจาก Git (fast-forward), รัน SQL migration ใหม่ และรีบิลด์บริการ
   <tag หรือ branch>     สลับไปยังรุ่น/สาขาที่ระบุ (เช่น v1.2.0 หรือ main) แล้วอัปเดต
   --skip-pull           ข้ามขั้นตอน git pull (ใช้กับเครื่องที่แตก ZIP หรือซิงก์ไฟล์เอง)
+  --offline <ไฟล์>      เครื่องไม่มีอินเทอร์เน็ต: ข้าม git pull และโหลด image จากไฟล์ nyflow-images-*.tar.gz
   -h, --help            แสดงข้อความนี้
 EOF
 }
@@ -28,6 +31,12 @@ while [[ $# -gt 0 ]]; do
     --skip-pull)
       SKIP_PULL=1
       shift
+      ;;
+    --offline)
+      OFFLINE_FILE="${2:-}"
+      [[ -n "$OFFLINE_FILE" && -f "$OFFLINE_FILE" ]] || { echo "ERROR: ไม่พบไฟล์ image '$OFFLINE_FILE'" >&2; exit 1; }
+      SKIP_PULL=1
+      shift 2
       ;;
     -h|--help)
       usage
@@ -68,6 +77,24 @@ if [[ ! -f ".env" ]]; then
   exit 1
 fi
 
+if [[ -n "$OFFLINE_FILE" ]]; then
+  echo "    ตรวจไฟล์ image $OFFLINE_FILE"
+  if [[ -f "$OFFLINE_FILE.sha256" ]]; then
+    (cd "$(dirname "$OFFLINE_FILE")" && sha256sum -c --quiet "$(basename "$OFFLINE_FILE").sha256") \
+      || { echo "ERROR: checksum ไม่ตรง ไฟล์ image เสียระหว่างคัดลอก" >&2; exit 1; }
+  else
+    echo "    ไม่มีไฟล์ .sha256 คู่กัน ตรวจแค่ว่าแตกไฟล์ได้"
+    gzip -t "$OFFLINE_FILE"
+  fi
+  SERVER_ARCH="$(docker version --format '{{.Server.Arch}}')"
+  if [[ "$OFFLINE_FILE" != *"-$SERVER_ARCH.tar.gz" ]]; then
+    echo "ERROR: ไฟล์ image ไม่ได้สร้างสำหรับเครื่องแบบ $SERVER_ARCH (ชื่อไฟล์ต้องลงท้าย -$SERVER_ARCH.tar.gz)" >&2
+    exit 1
+  fi
+  echo "    โหลด image (ใช้เวลาสักครู่) ..."
+  gzip -dc "$OFFLINE_FILE" | docker load | sed 's/^/    /'
+fi
+
 echo "==> [2/5] อัปเดตโค้ดจาก Git"
 if [[ "$SKIP_PULL" -eq 1 ]]; then
   echo "    ข้ามขั้นตอนนี้ (--skip-pull)"
@@ -106,29 +133,10 @@ fi
 SERVICES="$(docker compose config --services)"
 
 echo "==> [3/5] สำรองฐานข้อมูลก่อนอัปเดต"
-# ไฟล์สำรองมี HN/VN: เก็บในเครื่องนี้เท่านั้น สิทธิ์ 700 และเก็บไว้ 5 ชุดล่าสุด
-BACKUP_DIR="backups/pre-update-$(date +%Y%m%d-%H%M%S)"
-backup_db() {
-  local svc="$1" user="$2" db="$3"
-  if ! printf '%s\n' "$SERVICES" | grep -qx "$svc"; then
-    return 0
-  fi
-  if [[ -z "$(docker compose ps --status running -q "$svc" 2>/dev/null)" ]]; then
-    echo "    $svc ยังไม่ทำงาน (ติดตั้งครั้งแรก) ข้ามการสำรอง"
-    return 0
-  fi
-  mkdir -p "$BACKUP_DIR"
-  chmod 700 backups "$BACKUP_DIR"
-  if ! docker compose exec -T "$svc" pg_dump -U "$user" -d "$db" --no-owner | gzip > "$BACKUP_DIR/$svc.sql.gz"; then
-    echo "ERROR: สำรอง $svc ไม่สำเร็จ หยุดอัปเดตโดยยังไม่แตะฐานข้อมูล" >&2
-    exit 1
-  fi
-  echo "    $svc -> $BACKUP_DIR/$svc.sql.gz ($(du -h "$BACKUP_DIR/$svc.sql.gz" | cut -f1))"
-}
-backup_db link-db nyflow nyflow
-backup_db notify-db notify notify
-if [[ -d backups ]]; then
-  ls -1dt backups/pre-update-* 2>/dev/null | tail -n +6 | while read -r old; do rm -rf -- "$old"; done
+# ไฟล์สำรองมี HN/VN: เก็บในเครื่องนี้เท่านั้น สิทธิ์ 700 และเก็บไว้ 5 ชุดล่าสุด (ดู backup.sh)
+if ! ./backup.sh pre-update; then
+  echo "ERROR: สำรองไม่สำเร็จ หยุดอัปเดตโดยยังไม่แตะฐานข้อมูล" >&2
+  exit 1
 fi
 
 echo "==> [4/5] ตรวจสอบและรัน SQL Migration ของฐานข้อมูล"
@@ -232,7 +240,11 @@ else
 fi
 
 echo "==> [5/5] รีบิลด์และเริ่มบริการทั้งหมด (คงข้อมูลเดิมใน volume)"
-docker compose up -d --build
+if [[ -n "$OFFLINE_FILE" ]]; then
+  docker compose up -d --no-build --pull never
+else
+  docker compose up -d --build
+fi
 
 echo "    รอตรวจสอบสถานะบริการ ..."
 for _ in $(seq 1 30); do
@@ -250,8 +262,9 @@ if [[ -n "$UNHEALTHY" ]]; then
   echo "ERROR: อัปเดตแล้วแต่บริการต่อไปนี้ยังไม่พร้อมภายใน 60 วินาที:" >&2
   printf '    %s\n' "$UNHEALTHY" >&2
   echo "    ดูสาเหตุ: docker compose logs --tail 50 <ชื่อบริการ>" >&2
-  if [[ -d "$BACKUP_DIR" ]]; then
-    echo "    ฐานข้อมูลก่อนอัปเดตสำรองไว้ที่ $BACKUP_DIR" >&2
+  LAST_BACKUP="$(ls -1dt backups/pre-update-* 2>/dev/null | head -1 || true)"
+  if [[ -n "$LAST_BACKUP" ]]; then
+    echo "    ฐานข้อมูลก่อนอัปเดตสำรองไว้ที่ $LAST_BACKUP (กู้คืนด้วย ./restore.sh --apply $LAST_BACKUP)" >&2
   fi
   exit 1
 fi

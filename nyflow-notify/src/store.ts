@@ -73,12 +73,36 @@ export interface NotifyStore {
   listAuditLogs(): Promise<readonly AuditLogEntry[]>;
 
   /**
+   * Retention: deletes alert history older than `cutoffIso`, i.e. events created before it,
+   * their finished outbox rows and delivery logs, acknowledgements, and closed incidents left
+   * with no history. Rules, routes, templates, unfinished outbox rows and the admin audit log stay.
+   */
+  purgeHistoryBefore(cutoffIso: string): Promise<PurgeCounts>;
+
+  /**
    * Serializes concurrent evaluations for the same (rule_id, scope).
    */
   withScopeLock<T>(key: string, fn: () => Promise<T>): Promise<T>;
 }
 
 const ACTIVE_STATES = new Set(["PENDING", "OPEN", "ACKNOWLEDGED", "RECOVERY_PENDING"]);
+/** Outbox states the worker will not touch again; only these are eligible for retention. */
+const FINISHED_OUTBOX_STATES = ["ACCEPTED_BY_PROVIDER", "DEAD_LETTER", "CANCELLED", "UNKNOWN"] as const;
+
+export interface PurgeCounts {
+  readonly logs: number;
+  readonly outbox: number;
+  readonly events: number;
+  readonly acknowledgements: number;
+  readonly incidents: number;
+}
+
+function incidentLastActivityMs(inc: AlertIncident): number {
+  const times = [inc.breach_started_at, inc.opened_at, inc.acknowledged_at, inc.recovery_started_at, inc.resolved_at, inc.last_valid_observed_at, inc.last_notified_at]
+    .filter((t): t is string => t !== null)
+    .map((t) => Date.parse(t));
+  return times.length ? Math.max(...times) : Number.NEGATIVE_INFINITY;
+}
 
 /**
  * Deterministic in-memory store that enforces the same uniqueness and locking
@@ -303,6 +327,45 @@ export class InMemoryNotifyStore implements NotifyStore {
 
   async listAuditLogs(): Promise<readonly AuditLogEntry[]> {
     return [...this.auditLogs];
+  }
+
+  async purgeHistoryBefore(cutoffIso: string): Promise<PurgeCounts> {
+    const cutoff = Date.parse(cutoffIso);
+    const finished = new Set<string>(FINISHED_OUTBOX_STATES);
+    const oldEvents = new Set([...this.events.values()].filter((e) => Date.parse(e.created_at) < cutoff).map((e) => e.id));
+    const outboxGone = new Set(
+      [...this.outbox.values()].filter((o) => oldEvents.has(o.event_id) && finished.has(o.state)).map((o) => o.id),
+    );
+    const logsBefore = this.logs.length;
+    this.logs.splice(0, this.logs.length, ...this.logs.filter((l) => !outboxGone.has(l.outbox_id)));
+    for (const id of outboxGone) {
+      this.outboxIdempotencyKeys.delete(this.outbox.get(id)!.idempotency_key);
+      this.outbox.delete(id);
+    }
+    const stillReferenced = new Set([...this.outbox.values()].map((o) => o.event_id));
+    let events = 0;
+    for (const id of oldEvents) {
+      if (stillReferenced.has(id)) continue;
+      this.eventDedupKeys.delete(this.events.get(id)!.dedup_key);
+      this.events.delete(id);
+      events++;
+    }
+    const acksBefore = this.acks.length;
+    this.acks.splice(0, this.acks.length, ...this.acks.filter((a) => Date.parse(a.createdAt) >= cutoff));
+    const withHistory = new Set([...[...this.events.values()].map((e) => e.incident_id), ...this.acks.map((a) => a.incidentId)]);
+    let incidents = 0;
+    for (const inc of [...this.incidents.values()]) {
+      if (ACTIVE_STATES.has(inc.state) || withHistory.has(inc.id) || incidentLastActivityMs(inc) >= cutoff) continue;
+      this.incidents.delete(inc.id);
+      incidents++;
+    }
+    return {
+      logs: logsBefore - this.logs.length,
+      outbox: outboxGone.size,
+      events,
+      acknowledgements: acksBefore - this.acks.length,
+      incidents,
+    };
   }
 }
 
@@ -720,5 +783,41 @@ export class PostgresNotifyStore implements NotifyStore {
       "SELECT actor_id, actor_role, action, entity, redacted_before_after, created_at FROM notify.notify_audit_log ORDER BY created_at DESC LIMIT 200",
     );
     return res.rows;
+  }
+
+  async purgeHistoryBefore(cutoffIso: string): Promise<PurgeCounts> {
+    return this.withTx(async (client) => {
+      const finished = [...FINISHED_OUTBOX_STATES];
+      await client.query(
+        `CREATE TEMP TABLE purge_outbox ON COMMIT DROP AS
+           SELECT o.id FROM notify.notification_outbox o JOIN notify.alert_events e ON e.id = o.event_id
+            WHERE e.created_at < $1 AND o.state = ANY($2::text[])`,
+        [cutoffIso, finished],
+      );
+      const logs = await client.query("DELETE FROM notify.notification_logs WHERE outbox_id IN (SELECT id FROM purge_outbox)");
+      const outbox = await client.query("DELETE FROM notify.notification_outbox WHERE id IN (SELECT id FROM purge_outbox)");
+      const events = await client.query(
+        `DELETE FROM notify.alert_events e WHERE e.created_at < $1
+            AND NOT EXISTS (SELECT 1 FROM notify.notification_outbox o WHERE o.event_id = e.id)`,
+        [cutoffIso],
+      );
+      const acks = await client.query("DELETE FROM notify.alert_acknowledgements WHERE created_at < $1", [cutoffIso]);
+      const incidents = await client.query(
+        `DELETE FROM notify.alert_incidents i
+          WHERE i.state NOT IN ('PENDING', 'OPEN', 'ACKNOWLEDGED', 'RECOVERY_PENDING')
+            AND COALESCE(GREATEST(i.breach_started_at, i.opened_at, i.acknowledged_at, i.recovery_started_at,
+                                  i.resolved_at, i.last_valid_observed_at, i.last_notified_at), '-infinity') < $1
+            AND NOT EXISTS (SELECT 1 FROM notify.alert_events e WHERE e.incident_id = i.id)
+            AND NOT EXISTS (SELECT 1 FROM notify.alert_acknowledgements a WHERE a.incident_id = i.id)`,
+        [cutoffIso],
+      );
+      return {
+        logs: logs.rowCount ?? 0,
+        outbox: outbox.rowCount ?? 0,
+        events: events.rowCount ?? 0,
+        acknowledgements: acks.rowCount ?? 0,
+        incidents: incidents.rowCount ?? 0,
+      };
+    });
   }
 }

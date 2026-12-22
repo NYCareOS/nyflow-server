@@ -25,6 +25,35 @@ DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-0
 TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
 CARDS_ACTOR_ID = os.environ.get("CARDS_ACTOR_ID", "00000000-0000-4000-8000-000000000003")
 PORT = int(os.environ.get("PORT", "8787"))
+RETENTION_DAYS = int(os.environ.get("LINK_RETENTION_DAYS") or "90")  # 0 = ไม่ลบ
+RETENTION_INTERVAL_SEC = 6 * 3600
+RECENT_ER_MINUTES = 120
+RECENT_ER_SYNC_SEC = 30  # อ่าน HiWin ไม่ถี่กว่านี้ แม้หลายเครื่องเปิดหน้าพร้อมกัน
+_recent_er_lock = threading.Lock()
+_recent_er_synced_at = 0.0
+
+
+def er_recent_visits() -> dict:
+    """ER visits opened lately that no card is bound to. Refreshes the HiWin cache at most every 30s."""
+    global _recent_er_synced_at
+    stale = False
+    if hiwin.is_enabled():
+        with _recent_er_lock:
+            if time.monotonic() - _recent_er_synced_at >= RECENT_ER_SYNC_SEC:
+                try:
+                    by_hn = hiwin.lookup_recent_er_visits(RECENT_ER_MINUTES)
+                    with psycopg.connect(DATABASE_URL) as conn:
+                        for hn, visits in by_hn.items():
+                            hiwin.sync_visits_to_pg(conn, hn, visits)
+                    _recent_er_synced_at = time.monotonic()
+                except Exception as e:
+                    print(f"[hiwin] recent ER lookup failed: {e}", flush=True)
+                    stale = True
+    res = db_rpc("select app.er_recent_unbound_visits(%s)", (RECENT_ER_MINUTES,))
+    if isinstance(res, dict):
+        res["zero_pii"] = hiwin.is_enabled()
+        res["stale"] = stale
+    return res
 
 # Workstation-scoped SSE subscribers: {workstation_id: [Queue, ...]}
 sub_lock = threading.Lock()
@@ -741,7 +770,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._json(400, {"ok": False, "message": "รูปแบบวันที่ไม่ถูกต้อง (YYYY-MM-DD)"})
                     return
-            res = triage_rpc("select app.er_shift_summary(%s::date, %s)", (raw_date, shift))
+            res = triage_rpc("select app.er_summary(%s::date, %s)", (raw_date, shift))
             if not res.get("ok"):
                 self._json(503, res)
                 return
@@ -793,6 +822,12 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/triage/recent":
             res = triage_rpc("select app.triage_recent(%s)", (15,))
             self._json(200 if res["ok"] else 503, res)
+        elif parsed.path == "/api/triage/recent-visits":
+            try:
+                self._json(200, er_recent_visits())
+            except Exception as e:
+                print(f"[triage/recent-visits] error: {e}", flush=True)
+                self._json(503, {"ok": False, "message": "โหลดรายการ Visit ER ไม่ได้"})
         elif parsed.path == "/api/health":
             try:
                 db_ok = db_rpc("select 1", ()) == 1
@@ -1141,6 +1176,20 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"ok": False, "error": "not_found"})
 
 
+def retention_loop() -> None:
+    """ลบข้อมูลระบุตัวผู้ป่วยที่เกิน RETENTION_DAYS วัน (เก็บสรุปรายวันไม่มี HN ไว้) ทุก 6 ชั่วโมง"""
+    time.sleep(60)
+    while True:
+        try:
+            with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
+                row = conn.execute("select app_private.purge_expired(%s)", (RETENTION_DAYS,)).fetchone()
+                conn.commit()
+            print(f"[retention] {json.dumps(row[0], ensure_ascii=False, default=str)}", flush=True)
+        except psycopg.Error as e:
+            print(f"[retention] failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        time.sleep(RETENTION_INTERVAL_SEC)
+
+
 if __name__ == "__main__":
     if "--check-hiwin" in sys.argv[1:]:
         ok, lines = hiwin.check_hiwin()
@@ -1157,4 +1206,9 @@ if __name__ == "__main__":
     if not AUTH.enabled:
         print("WARNING: ยังไม่ได้ตั้งรหัสประจำจุด (LINK_CODE_ER/LINK_CODE_REG) ทุกเครื่องเปิดหน้า Link ได้ ใช้ได้เฉพาะโหมดสาธิต", flush=True)
     print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE}, HIWIN={hiwin_mode})", flush=True)
+    if RETENTION_DAYS > 0:
+        if RETENTION_DAYS < 30:
+            print("NYFlow Link ไม่เริ่มทำงาน: LINK_RETENTION_DAYS ต้องเป็น 0 (ไม่ลบ) หรืออย่างน้อย 30", file=sys.stderr, flush=True)
+            sys.exit(2)
+        threading.Thread(target=retention_loop, name="retention", daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

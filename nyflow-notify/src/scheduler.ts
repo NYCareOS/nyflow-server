@@ -31,6 +31,9 @@ export interface NotifySchedulerOptions {
   readonly dailyBriefHour?: number | undefined;
   readonly dailyBriefMinute?: number | undefined;
   readonly logger?: NotifyLogger | undefined;
+  /** Delete alert history older than this many days (0 = keep forever). */
+  readonly retentionDays?: number | undefined;
+  readonly retentionIntervalMs?: number | undefined;
 }
 
 /**
@@ -40,6 +43,7 @@ export interface NotifySchedulerOptions {
 export class NotifyScheduler {
   private collectTimer: NodeJS.Timeout | null = null;
   private workerTimer: NodeJS.Timeout | null = null;
+  private retentionTimer: NodeJS.Timeout | null = null;
   private state: SchedulerHealthState = {
     lastCollectAt: null,
     lastCollectSourceHealth: "idle",
@@ -149,6 +153,19 @@ export class NotifyScheduler {
     }
   }
 
+  async runRetentionOnce(nowIso = new Date().toISOString()): Promise<void> {
+    const logger = this.opts.logger ?? noopLogger;
+    const days = this.opts.retentionDays ?? 0;
+    if (!(days > 0)) return;
+    const cutoffIso = new Date(Date.parse(nowIso) - days * 86_400_000).toISOString();
+    try {
+      const counts = await this.opts.store.purgeHistoryBefore(cutoffIso);
+      logger.info("retention_purged", { days, cutoffIso, ...counts });
+    } catch (err) {
+      logger.error("retention_failed", { error: err instanceof Error ? err.message : "unknown_error" });
+    }
+  }
+
   start(): void {
     const collectMs = this.opts.collectIntervalMs ?? 60_000;
     const workerMs = this.opts.workerIntervalMs ?? 10_000;
@@ -163,6 +180,12 @@ export class NotifyScheduler {
     this.workerTimer = setInterval(() => {
       void this.runWorkerOnce();
     }, workerMs);
+    if ((this.opts.retentionDays ?? 0) > 0) {
+      void this.runRetentionOnce();
+      this.retentionTimer = setInterval(() => {
+        void this.runRetentionOnce();
+      }, this.opts.retentionIntervalMs ?? 6 * 3_600_000);
+    }
   }
 
   stop(): void {
@@ -173,6 +196,10 @@ export class NotifyScheduler {
     if (this.workerTimer) {
       clearInterval(this.workerTimer);
       this.workerTimer = null;
+    }
+    if (this.retentionTimer) {
+      clearInterval(this.retentionTimer);
+      this.retentionTimer = null;
     }
   }
 }
