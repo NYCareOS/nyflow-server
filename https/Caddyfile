@@ -36,8 +36,31 @@ https://{$HTTPS_HOST}:8443 {
 	}
 }
 
-https://{$HTTPS_HOST}:8444 {
-	import tls_{$HTTPS_TLS}
+# TLS checks possession of the client key. Server checks the exact certificate and dates.
+(tls_internal_device) {
+	tls {
+		issuer internal {
+			lifetime 30d
+		}
+		client_auth {
+			mode request
+		}
+	}
+}
+(tls_files_device) {
+	tls /etc/caddy/certs/cert.pem /etc/caddy/certs/key.pem {
+		client_auth {
+			mode request
+		}
+	}
+}
+
+https://{$DASHBOARD_HOST}:8444 {
+	import tls_{$HTTPS_TLS}{$DASHBOARD_TLS_SUFFIX}
 	header -Server
-	reverse_proxy server:8080
+	reverse_proxy server:8080 {
+		header_up X-NYFlow-Overview {env.DASHBOARD_GATEWAY_KEY}
+		header_up X-NYFlow-Client {http.request.tls.client.certificate_der_base64}
+		header_up X-NYFlow-Source {remote_host}
+	}
 }
