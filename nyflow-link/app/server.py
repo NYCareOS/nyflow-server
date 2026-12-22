@@ -151,6 +151,12 @@ def db_recent_events(limit: int = 10) -> list[dict]:
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+def db_error_code(e: Exception) -> str:
+    """Safe text for the log: Postgres messages can quote a whole row, including HN and VN."""
+    diag = getattr(e, "diag", None)
+    return " ".join(x for x in (type(e).__name__, getattr(e, "sqlstate", None), getattr(diag, "constraint_name", None)) if x)
+
+
 def triage_rpc(sql: str, params: tuple) -> dict:
     """Run a triage RPC; database details go to the server log, not to the screen."""
     try:
@@ -159,8 +165,14 @@ def triage_rpc(sql: str, params: tuple) -> dict:
         return {"ok": False, "outcome": "NOT_INSTALLED",
                 "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนคัดกรอง (รัน db/init/03_triage_esi.sql)"}
     except psycopg.Error as e:
-        print(f"[triage] database error: {e}", flush=True)
+        print(f"[triage] database error: {db_error_code(e)}", flush=True)
         return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
+
+
+# Paths that take an ESI, and paths that act on a case picked from the list instead of a tapped card.
+TRIAGE_ESI_PATHS = {"/api/triage/record", "/api/triage/record-no-card", "/api/triage/record-case"}
+TRIAGE_CASE_PATHS = {"/api/triage/link-card", "/api/triage/record-case", "/api/triage/switch-card",
+                     "/api/triage/depart-case", "/api/triage/undo-depart-case"}
 
 
 def triage_tap(ws: str, uid: str, reader: str) -> dict:
@@ -178,7 +190,7 @@ def cards_rpc(sql: str, params: tuple) -> dict:
         return {"ok": False, "outcome": "NOT_INSTALLED",
                 "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนจัดการบัตร (รัน db/init/04_nfc_card_management.sql)"}
     except psycopg.Error as e:
-        print(f"[cards] database error: {e}", flush=True)
+        print(f"[cards] database error: {db_error_code(e)}", flush=True)
         return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
 
 
@@ -686,14 +698,16 @@ class Handler(BaseHTTPRequestHandler):
             if not ws or not key:
                 raise ValueError("workstation_id and idempotency_key are required")
             esi = body.get("esi")
-            if path != "/api/triage/link-card" and (type(esi) is not int or not 1 <= esi <= 5):
+            if path in TRIAGE_ESI_PATHS and (type(esi) is not int or not 1 <= esi <= 5):
                 raise ValueError("esi must be 1-5")
-            if len(body.get("reason") or "") > 200 or len(body.get("bed_label") or "") > 40:
+            if any(len(body.get(k) or "") > n for k, n in (("reason", 200), ("note", 200), ("bed_label", 40))):
                 raise ValueError("text too long")
             triaged_at = parse_triaged_at(body.get("triaged_at"))
             expected = body.get("expected_encounter_id")
             expected = str(uuid.UUID(expected)) if expected else None
-            if path == "/api/triage/link-card":
+            card_id = body.get("expected_card_id")
+            card_id = str(uuid.UUID(card_id)) if card_id else None
+            if path in TRIAGE_CASE_PATHS:
                 encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
         except (ValueError, TypeError, AttributeError) as e:
             self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง", "error": str(e)})
@@ -715,11 +729,33 @@ class Handler(BaseHTTPRequestHandler):
                 "select app.triage_link_card(%s, %s::uuid, %s, %s::uuid, %s, %s)",
                 (ws, encounter_id, body.get("card_uid") or "", expected, body.get("confirmed") is True, key),
             )
+        elif path == "/api/triage/record-case":
+            res = triage_rpc(
+                "select app.triage_record_by_case(%s, %s::uuid, %s, %s, %s, %s, %s::timestamptz, %s)",
+                (ws, encounter_id, esi, body.get("expected_acuity"), body.get("confirmed") is True,
+                 body.get("reason"), triaged_at, key),
+            )
+        elif path == "/api/triage/switch-card":
+            res = triage_rpc(
+                "select app.er_switch_card(%s, %s::uuid, %s, %s::uuid, %s, %s, %s)",
+                (ws, encounter_id, body.get("card_uid") or "", card_id, body.get("reason"),
+                 body.get("confirmed") is True, key),
+            )
+        elif path == "/api/triage/depart-case":
+            res = triage_rpc(
+                "select app.er_depart_by_case(%s, %s::uuid, %s, %s::uuid, %s, %s, %s, %s)",
+                (ws, encounter_id, body.get("disposition"), card_id, body.get("card_result"),
+                 body.get("note"), key, body.get("delay_reason")),
+            )
+        elif path == "/api/triage/undo-depart-case":
+            res = triage_rpc("select app.er_undo_depart_case(%s, %s::uuid, %s)", (ws, encounter_id, key))
         else:
             self._json(404, {"ok": False, "error": "not_found"})
             return
         if res["ok"]:
             broadcast_triage_update()
+            if path not in TRIAGE_ESI_PATHS:
+                broadcast_cards_update()
         self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
 
     def do_GET(self):
@@ -822,6 +858,17 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/triage/recent":
             res = triage_rpc("select app.triage_recent(%s)", (15,))
             self._json(200 if res["ok"] else 503, res)
+        elif parsed.path == "/api/triage/open-cases":
+            res = triage_rpc("select app.er_open_cases()", ())
+            self._json(200 if res["ok"] else 503, res)
+        elif parsed.path == "/api/triage/case":
+            try:
+                encounter_id = str(uuid.UUID((qs.get("id") or [""])[0]))
+            except ValueError:
+                self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง"})
+                return
+            res = triage_rpc("select app.er_case_context(%s::uuid)", (encounter_id,))
+            self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
         elif parsed.path == "/api/triage/recent-visits":
             try:
                 self._json(200, er_recent_visits())
@@ -1167,7 +1214,7 @@ class Handler(BaseHTTPRequestHandler):
                     broadcast_triage_update()
                 self._json(200, res)
             except Exception as e:
-                print(f"[triage/bind] error: {e}", flush=True)
+                print(f"[triage/bind] error: {db_error_code(e)}", flush=True)
                 self._json(400, {"ok": False, "outcome": "ERROR", "message": str(e)})
 
         elif parsed.path.startswith("/api/triage/"):
