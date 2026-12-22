@@ -246,9 +246,17 @@ else
   docker compose up -d --build
 fi
 
+# แสดงบริการที่ยังไม่พร้อม: ต้อง running และ healthy เท่านั้น บริการที่ล้มแล้ววนเปิดใหม่จะเป็น running แบบไม่มีผล health ชั่วขณะ
+not_ready() {
+  local ps
+  ps="$(docker compose ps -a --format '{{.Service}} {{.State}} {{.Health}}' </dev/null 2>/dev/null || true)"
+  while read -r svc; do
+    awk -v s="$svc" '$1 == s { f=1; if ($0 != s " running healthy") print } END { if (!f) print s, "missing" }' <<<"$ps"
+  done <<<"$SERVICES"
+}
 echo "    รอตรวจสอบสถานะบริการ ..."
 for _ in $(seq 1 30); do
-  UNHEALTHY="$(docker compose ps --format '{{.Name}} {{.State}} {{.Health}}' 2>/dev/null | awk '$2 != "running" || ($3 != "" && $3 != "healthy")' || true)"
+  UNHEALTHY="$(not_ready)"
   if [[ -z "$UNHEALTHY" ]]; then
     break
   fi
@@ -256,7 +264,7 @@ for _ in $(seq 1 30); do
 done
 
 echo ""
-docker compose ps
+docker compose ps -a
 echo ""
 if [[ -n "$UNHEALTHY" ]]; then
   echo "ERROR: อัปเดตแล้วแต่บริการต่อไปนี้ยังไม่พร้อมภายใน 60 วินาที:" >&2
