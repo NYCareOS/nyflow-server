@@ -164,6 +164,11 @@
         <div id="departConfirm" class="depart-confirm" hidden>
           <div id="departConfirmText" style="font-size:14px;font-weight:700"></div>
           <div id="departConfirmWarn" class="warn-note" hidden></div>
+          <div id="cardResultBox" hidden style="margin-top:8px;font-size:14px;font-weight:600">บัตรใบเดิม
+            <label style="display:block;padding:8px 0"><input type="radio" name="cardResult" value="returned"> ได้บัตรคืนแล้ว ใช้ต่อได้</label>
+            <label style="display:block;padding:8px 0"><input type="radio" name="cardResult" value="lost"> บัตรหาย ปิดใช้งานบัตร</label>
+            <div id="cardResultErr" style="color:#b91c1c;font-size:13px"></div>
+          </div>
           <div class="bind-row" style="margin-top:8px">
             <button type="button" id="btnDepartYes" class="btn main small">ยืนยันจำหน่ายและคืนบัตร</button>
             <button type="button" id="btnDepartNo" class="btn small">ยกเลิก</button>
@@ -191,6 +196,8 @@
   </div>
   <div class="side">
     <section id="waitBox" class="panel" hidden><h2>รอเชื่อมบัตร</h2><div id="waiting"></div></section>
+    <section id="openBox" class="panel" hidden><h2>อยู่ใน ER ตอนนี้</h2>
+      <div class="muted" style="font-size:13px">บัตรหายหรือแตะไม่ได้ ให้กด «จัดการ» ที่รายนั้น</div><div id="openList"></div></section>
     <section class="panel"><h1>คัดกรองล่าสุด</h1><div id="recent" class="muted">กำลังโหลด</div></section>
   </div>
 </main>
@@ -239,11 +246,12 @@ $('delayChips').append(...DELAY_REASONS.map(([code, lbl]) => {
   return b;
 }));
 
-// S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | saving | done | error
+// S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | switch | saving | done | error
 let S = {mode:'idle'}, timer = null, timerTotal = 0, timerLeft = 0;
 let bindState = {hn:null, vn:null};
 let selectedDelay = null;
 let pendingDisp = null;
+let openCases = [];
 
 function clearDepartConfirm() {
   pendingDisp = null;
@@ -309,7 +317,8 @@ function show(next, seconds) {
 function cardDetail(c) {
   const e = c.encounter;
   if (!e) return 'บัตรว่าง ระบบจะเปิดรายการผู้ป่วยใหม่เมื่อเลือก ESI';
-  const L = [`มาถึง ${dhm(e.arrived_at)}${QUALITY[e.arrived_time_quality] ? ' (ประมาณการ)' : ''} · จุด ${LOCATIONS[e.current_location] || e.current_location}`];
+  const id = c.by_case ? [c.hn ? `HN ${c.hn}` : 'ยังไม่ผูก HN', c.vn ? `VN ${c.vn}` : '', e.bed_label || ''].filter(Boolean).join(' · ') : '';
+  const L = [...(id ? [id] : []), `มาถึง ${dhm(e.arrived_at)}${QUALITY[e.arrived_time_quality] ? ' (ประมาณการ)' : ''} · จุด ${LOCATIONS[e.current_location] || e.current_location}`];
   if (e.current_acuity) {
     const h = e.history[0];
     L.push(`ESI เดิม: ${acuityName(e.current_acuity)}` + (h ? ` เมื่อ ${dhm(h.triaged_at)}` : ' (ไม่มีเวลาบันทึกเดิม)'));
@@ -332,13 +341,23 @@ function render() {
     const e = S.card.encounter;
     const isTriaged = !!(e && e.current_acuity);
     const isBound = !!(e && e.registration_status === 'bound');
-    title = isTriaged && !isBound
+    const byCase = !!S.card.by_case;
+    title = byCase
+      ? `${S.card.card_label}: ตรวจว่าเป็นผู้ป่วยรายนี้ แล้วเลือกงาน`
+      : isTriaged && !isBound
       ? `${S.card.card_label}: สแกนใบคิว HN เพื่อผูก Visit`
       : isTriaged && isBound
         ? `${S.card.card_label}: จำหน่ายออกจาก ER และคืนบัตร`
         : `${S.card.card_label}: เลือกระดับ ESI`;
     detail = (S.note ? S.note + '\n' : '') + cardDetail(S.card);
-    if (isTriaged && !isBound && !S.showDepart) {
+    if (S.showSwitch) {
+      title = `${S.card.card_label}: เปลี่ยนบัตรเพราะอะไร`;
+      a.push(['บัตรหาย', () => startSwitch('lost')], ['บัตรชำรุด', () => startSwitch('damaged')], ['สลับใบ บัตรเดิมยังใช้ได้', () => startSwitch('swap')], cancel);
+    } else {
+    if (byCase && !S.card.has_card) a.push(['เชื่อมบัตร', () => show({mode:'link', item:caseItem(S.card)}, 60), 'main']);
+    if (e && (S.card.has_card || !byCase)) a.push([byCase ? 'บัตรหายหรือเปลี่ยนบัตร' : 'เปลี่ยนบัตร', () => { S.showSwitch = true; S.showDepart = S.showRetriage = false; render(); }]);
+    if (byCase && isTriaged && !S.showDepart) a.push(['จำหน่ายออกจาก ER', () => { S.showDepart = true; render(); }]);
+    if (!byCase && isTriaged && !isBound && !S.showDepart) {
       a.push(['จำหน่ายออกเลย (ไม่ผูก Visit)', () => { S.showDepart = true; render(); }]);
     }
     if (isTriaged && !S.showRetriage) {
@@ -346,18 +365,30 @@ function render() {
     }
     if (!S.showTime && (!isTriaged || S.showRetriage)) a.push(timeBtn);
     a.push(cancel);
+    }
   } else if (m === 'armed') {
     title = `เลือก ${levelName(S.esi)} แล้ว แตะบัตรได้เลย`;
     detail = S.note || 'ยังไม่บันทึกจนกว่าจะแตะบัตร หรือกดบันทึกโดยไม่ใช้บัตร';
+    if (openCases.some(x => !x.card_label)) detail += '\nถ้าเป็นผู้ป่วยเดิมที่ยังไม่มีบัตร ให้กด «จัดการ» ที่รายนั้นใน «รอเชื่อมบัตร» จะไม่เกิดรายการซ้ำ';
     a.push([S.esi === 1 ? 'บันทึกทันที ไม่รอบัตร' : 'บันทึกโดยไม่ใช้บัตร', saveNoCard, S.esi === 1 ? 'red' : 'main']);
     if (!S.showTime) a.push(timeBtn);
     a.push(cancel);
   } else if (m === 'confirm') {
     const merge = S.kind === 'merge', re = !merge && S.card.encounter?.current_acuity;
+    if (S.kind === 'switch') {
+      title = `เปลี่ยนบัตร ${S.card.card_label} เป็น ${S.newCard.card_label}?`;
+      detail = `ตรวจว่าเป็นผู้ป่วยรายเดียวกัน เวลามาถึงและ ESI เดิมจะไม่เปลี่ยน\n${SWITCH_NOTE[S.reason]}\n` + cardDetail(S.card);
+      a.push(['ยืนยันเปลี่ยนบัตร', saveSwitch, 'main'], cancel);
+    } else {
     title = merge ? `รวม ${S.item.temp_code} เข้ากับ ${S.card.card_label}?`
       : re ? `เปลี่ยน ${acuityName(re)} เป็น ${levelName(S.esi)}?` : `บันทึก ${levelName(S.esi)} ให้ ${S.card.card_label}?`;
     detail = (merge ? 'บัตรนี้จุดแรกรับเปิดรายการไว้แล้ว ตรวจว่าเป็นผู้ป่วยรายเดียวกัน\n' : 'ตรวจว่าเป็นผู้ป่วยรายเดียวกัน ประวัติเดิมจะยังอยู่ครบ\n') + cardDetail(S.card);
     a.push([merge ? 'ใช่ รายเดียวกัน' : `ยืนยัน ESI ${S.esi}`, () => merge ? saveLink(true) : saveCard(true), 'main'], cancel);
+    }
+  } else if (m === 'switch') {
+    title = `แตะบัตรใบใหม่ที่ว่าง แทน ${S.card.card_label}`;
+    detail = (S.note ? S.note + '\n' : '') + SWITCH_NOTE[S.reason] + '\n' + cardDetail(S.card);
+    a.push(cancel);
   } else if (m === 'link') {
     title = `แตะบัตรเพื่อเชื่อมกับ ${S.item.temp_code}`;
     detail = `${levelName(S.item.esi)} · คัดกรอง ${dhm(S.item.triaged_at)}${S.item.bed_label ? ' · ' + S.item.bed_label : ''}\nเวลาคัดกรองเดิมจะไม่เปลี่ยน`;
@@ -371,22 +402,23 @@ function render() {
   else if (m === 'error') {
     title = S.title; detail = S.detail;
     if (S.retry) a.push(['ลองบันทึกอีกครั้ง', S.retry, 'main']);
-    a.push(['เริ่มใหม่', () => show({mode:'idle'})]);
+    a.push(['เริ่มใหม่', resetAll]);
   }
-  $('status').className = 'panel ' + (m === 'link' ? 'armed' : m);
+  $('status').className = 'panel ' + (['link','switch'].includes(m) ? 'armed' : m);
   $('title').textContent = title;
   $('detail').textContent = detail;
   $('bedField').hidden = m !== 'armed';
-  $('reasonField').hidden = !(m === 'confirm' && S.kind !== 'merge' && S.card.encounter?.current_acuity);
+  $('reasonField').hidden = !(m === 'confirm' && !S.kind && S.card.encounter?.current_acuity);
   $('timeField').hidden = !(S.showTime && ['card','armed','confirm'].includes(m));
   const enc = m === 'card' ? S.card.encounter : null;
   const isTriaged = !!(enc && enc.current_acuity);
   const isBound = !!(enc && enc.registration_status === 'bound');
-  const showBind = m === 'card' && isTriaged && !isBound;
+  const byCase = !!(enc && S.card.by_case);
+  const showBind = m === 'card' && isTriaged && !isBound && !byCase && !S.showSwitch;
   const wasBindHidden = $('bindBox').hidden;
   $('bindBox').hidden = !showBind;
   if (showBind && wasBindHidden) { setTimeout(() => $('bindHn').focus(), 0); loadRecentVisits(); }
-  const showDepart = m === 'card' && isTriaged && (isBound || !!S.showDepart || !!S.requireDelay);
+  const showDepart = m === 'card' && isTriaged && !S.showSwitch && ((isBound && !byCase) || !!S.showDepart || !!S.requireDelay);
   $('departBox').hidden = !showDepart;
   if (showDepart) {
     const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
@@ -397,7 +429,7 @@ function render() {
       ? 'เลือกประเภทการจำหน่ายออกจาก ER (จะมีกล่องยืนยันก่อนคืนบัตร)'
       : 'จำหน่ายออกจาก ER โดยยังไม่ได้ผูก Visit (เช่น ส่งต่อด่วน)';
   }
-  const hideEsi = m === 'card' && isTriaged && !S.showRetriage;
+  const hideEsi = m === 'switch' || S.kind === 'switch' || (m === 'card' && (!!S.showSwitch || (isTriaged && !S.showRetriage)));
   $('esi').hidden = hideEsi;
   $('actions').replaceChildren(...a.map(([text, fn, cls]) => {
     const b = document.createElement('button');
@@ -405,7 +437,7 @@ function render() {
     return b;
   }));
   document.querySelectorAll('.esi').forEach(b => {
-    b.disabled = m === 'saving' || m === 'link' || S.kind === 'merge';
+    b.disabled = m === 'saving' || m === 'link' || m === 'switch' || !!S.kind;
     b.setAttribute('aria-pressed', String(['armed','confirm'].includes(m) && S.esi === +b.dataset.n));
   });
 }
@@ -423,7 +455,13 @@ $('status').addEventListener('input', extendTimer);
 $('status').addEventListener('click', extendTimer);
 $('btnExtend').onclick = extendTimer;
 
+// เครื่องสแกน HN พิมพ์ตัวเลขรัวเหมือนแป้นพิมพ์: เลขที่มาติดกันไม่ใช่การเลือก ESI และ Enter ท้ายรหัสไม่ใช่การยืนยัน
+const SCAN_GAP_MS = 120;
+let lastKeyAt = -1e9, keyPick = null;
 document.addEventListener('keydown', e => {
+  const burst = e.timeStamp - lastKeyAt < SCAN_GAP_MS || e.repeat;
+  lastKeyAt = e.timeStamp;
+  if (burst) clearTimeout(keyPick);
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   if (e.key === 'Escape') {
     if (!$('departConfirm').hidden) { clearDepartConfirm(); return; }
@@ -431,23 +469,28 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (['input','textarea','select'].includes(tag) || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (burst) { if (e.key === 'Enter') e.preventDefault(); return; }
   if (e.key === 'Enter' && S.mode === 'confirm') {
     e.preventDefault();
-    if (S.kind === 'merge') saveLink(true); else saveCard(true);
+    if (S.kind === 'switch') saveSwitch(); else if (S.kind === 'merge') saveLink(true); else saveCard(true);
     return;
   }
-  if (/^[1-5]$/.test(e.key) && !$('esi').hidden && !['saving','link'].includes(S.mode) && S.kind !== 'merge') {
+  if (/^[1-5]$/.test(e.key) && !$('esi').hidden && !['saving','link','switch'].includes(S.mode) && !S.kind) {
     e.preventDefault();
-    pick(+e.key);
+    const at = S;
+    keyPick = setTimeout(() => { if (S === at) pick(+e.key); }, SCAN_GAP_MS);
   }
 });
 
+let doneAt = -1e9;
 function pick(n) {
+  // กดเบิ้ล: ครั้งที่สองหลังบันทึกเสร็จต้องไม่กลายเป็น ESI ที่รอลงบัตรคนถัดไป
+  if (S.mode === 'done' && performance.now() - doneAt < 1000) return;
   if (S.mode === 'card') { S.esi = n; S.key = newKey(); needsConfirm(S.card) ? confirmCard() : saveCard(false); }
   else if (S.mode === 'confirm') { S.esi = n; S.key = newKey(); render(); }
   else show({mode:'armed', esi:n, key:newKey(), keepFields: S.mode === 'armed', showTime: S.mode === 'armed' && S.showTime}, 60);
 }
-const needsConfirm = c => c.encounter && (c.encounter.current_acuity || c.encounter.is_old || c.encounter.is_other_location);
+const needsConfirm = c => c.encounter && (c.by_case || (c.encounter.current_acuity || c.encounter.is_old || c.encounter.is_other_location));
 const confirmCard = () => show({mode:'confirm', card:S.card, esi:S.esi, key:S.key, keepFields:true, showTime:S.showTime}, 90);
 
 // เวลาที่พิมพ์ช้ากว่าปัจจุบันหมายถึงเมื่อวาน (เช่น ตี 1 บันทึกย้อนหลัง 23:40)
@@ -469,9 +512,15 @@ async function post(path, body) {
 }
 
 // คำขอเดิมส่งซ้ำด้วยรหัสเดิมเสมอ จึงไม่เกิดรายการซ้ำแม้เน็ตหลุดหลังบันทึก
+// เคสไม่มีบัตรไม่มีอะไรให้แตะเทียบ จึงจำคำขอไว้ในเครื่องจนกว่าจะได้คำตอบ เผื่อไฟดับหรือหน้าจอรีโหลดกลางทาง
+const PENDING = 'nyflow-pending-' + WS;
+function remember(v) { try { v ? localStorage.setItem(PENDING, JSON.stringify(v)) : localStorage.removeItem(PENDING); } catch {} }
+const resetAll = () => { remember(null); show({mode:'idle'}); };
 async function save(path, body, ctx) {
   show({mode:'saving', keepFields:true});
+  if (path === '/api/triage/record-no-card') remember({path, body, ctx, at:Date.now()});
   const r = await post(path, body);
+  if (!['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome)) remember(null);
   if (r.ok) return success(r);
   if (r.outcome === 'CONFIRM_REQUIRED') return show({...ctx, mode:'confirm', kind: r.confirm.includes('merge') ? 'merge' : '', card:{...ctx.card, ...r.card}, keepFields:true}, 90);
   if (r.outcome === 'STALE' && r.card) return show({mode:'card', card:r.card, note:r.message}, 90);
@@ -484,6 +533,10 @@ async function save(path, body, ctx) {
 
 function saveCard(confirmed) {
   const e = S.card.encounter;
+  if (S.card.by_case) return save('/api/triage/record-case', {
+    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity,
+    reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
+  }, {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime});
   save('/api/triage/record', {
     workstation_id:WS, card_uid:S.card.card_uid, esi:S.esi, confirmed,
     expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null,
@@ -500,6 +553,47 @@ function saveLink(confirmed) {
     {item:S.item, card:S.card, key:S.key});
 }
 
+// เปลี่ยนบัตร: เคสเดิม ESI และเวลาเดิม เปลี่ยนเฉพาะใบที่ผูกอยู่
+const SWITCH_NOTE = {lost:'ใบเดิมจะถูกปิดใช้งาน เพราะบัตรหาย', damaged:'ใบเดิมจะถูกปิดใช้งาน เพราะบัตรชำรุด', swap:'ใบเดิมจะว่างพร้อมใช้ เก็บคืนก่อนแตะใบใหม่'};
+const caseItem = c => ({encounter_id:c.encounter.id, temp_code:c.encounter.temp_code || c.card_label, esi:c.encounter.history[0]?.esi,
+  triaged_at:c.encounter.history[0]?.triaged_at, bed_label:c.encounter.bed_label});
+async function openCase(id, esi) {
+  let c;
+  try { c = await fetch('/api/triage/case?id=' + encodeURIComponent(id)).then(r => r.json()); } catch { c = {ok:false, message:'โหลดเคสไม่ได้'}; }
+  if (S.mode === 'saving' || (S.mode === 'error' && S.retry)) return;
+  if (!c.ok) { loadLists(); return show({mode:'error', title:'เปิดเคสนี้ไม่ได้', detail:c.message}); }
+  if (esi && S.mode === 'armed') { S.card = c; S.esi = esi; S.key = newKey(); confirmCard(); }
+  else show({mode:'card', card:c}, 90);
+  $('status').scrollIntoView({block:'nearest'});
+}
+async function startSwitch(reason) {
+  const base = S.card;
+  if (!base.by_case) {
+    // แตะบัตรเดิมมา: ดึงเคสล่าสุดเพื่อรู้ว่าใบไหนผูกอยู่จริง
+    let c;
+    try { c = await fetch('/api/triage/case?id=' + encodeURIComponent(base.encounter.id)).then(r => r.json()); } catch { c = {ok:false, message:'โหลดเคสไม่ได้'}; }
+    if (S.card !== base) return;
+    if (!c.ok) return show({mode:'error', title:'เปลี่ยนบัตรไม่ได้', detail:c.message});
+    return show({mode:'switch', card:c, reason}, 60);
+  }
+  show({mode:'switch', card:base, reason}, 60);
+}
+async function saveSwitch() {
+  const {card, newCard, reason, key} = S;
+  show({mode:'saving'});
+  const r = await post('/api/triage/switch-card', {workstation_id:WS, encounter_id:card.encounter.id, card_uid:newCard.card_uid,
+    expected_card_id:card.card_id, reason, confirmed:true, idempotency_key:key});
+  if (r.ok) {
+    show({mode:'done', title:`เปลี่ยนบัตรแล้ว: ใช้ ${r.card_label} แทน ${r.old_card_label}`,
+      detail:`${acuityName(r.encounter.current_acuity) || 'ยังไม่คัดกรอง'} · เวลามาถึงและประวัติเดิมอยู่ครบ\n` + (r.old_card_disabled ? `ปิดใช้งาน ${r.old_card_label} แล้ว` : `${r.old_card_label} ว่างพร้อมใช้`)}, 20);
+    return loadLists();
+  }
+  if (['CARD_IN_USE','SAME_CARD','UNKNOWN_CARD','INACTIVE_CARD','CLOSED_VISIT'].includes(r.outcome)) return show({mode:'switch', card, reason, note:r.message}, 60);
+  if (r.outcome === 'STALE') return show({mode:'card', card:r.card, note:r.message}, 90);
+  const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome) ? () => { S = {mode:'confirm', kind:'switch', card, newCard, reason, key}; saveSwitch(); } : null;
+  show({mode:'error', title:'ยังไม่ยืนยันการเปลี่ยนบัตร', detail:r.message || 'เกิดข้อผิดพลาด', retry});
+}
+
 function success(r) {
   const who = r.card_label || r.encounter.temp_code, q = QUALITY[r.time_quality];
   const when = `เวลาคัดกรอง ${dhm(r.triaged_at)}${q ? ` (${q})` : ''}`;
@@ -511,6 +605,7 @@ function success(r) {
     CARD_MERGED: ['เชื่อมบัตรแล้ว', `รวมเข้ารายการของบัตร ${r.card_label} · ${when}`]
   }[r.outcome];
   show({mode:'done', title:`${D[0]}: ${levelName(r.esi)} · ${who}`, detail:D[1]}, 20);
+  doneAt = performance.now();
   loadLists();
 }
 
@@ -522,6 +617,13 @@ function onTap(c) {
     if (!c.ok) return show({mode:'link', item, note:c.message}, 60);
     S.card = c; S.key = newKey();
     return saveLink(false);
+  }
+  if (S.mode === 'switch' || (S.mode === 'confirm' && S.kind === 'switch')) {
+    const {card, reason} = S;
+    const bad = !c.ok ? c.message : c.encounter && c.encounter.id === card.encounter.id ? 'นี่คือบัตรใบเดิม แตะบัตรใบใหม่ที่ว่าง'
+      : c.encounter ? `${c.card_label} ใช้กับผู้ป่วยรายอื่นอยู่ แตะใบที่ว่าง` : '';
+    if (bad) return show({mode:'switch', card, reason, note:bad}, 60);
+    return show({mode:'confirm', kind:'switch', card, reason, newCard:c, key:newKey()}, 60);
   }
   if (!c.ok) {
     if (S.mode === 'armed') { S.note = c.message; return render(); }
@@ -536,7 +638,7 @@ function onTap(c) {
 
 // ออกจากหน้านี้ไปทำอย่างอื่น: ล้าง ESI ที่เลือกรอไว้ ไม่ให้ไปลงบัตรของคนถัดไป
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && ['armed','link'].includes(S.mode)) show({mode:'idle', note:'ยกเลิก ESI ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
+  if (document.hidden && ['armed','link','switch'].includes(S.mode)) show({mode:'idle', note:'ยกเลิกรายการ ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
 });
 
 function listItem(x, link) {
@@ -545,23 +647,32 @@ function listItem(x, link) {
   const reg = x.status === 'closed' && x.disposition
     ? `ออก ER (${DISP_LABEL[x.disposition] || x.disposition})`
     : x.card_label ? {temporary:'รอห้องบัตร', pending_vn:'รอ VN', bound:'ผูก VN แล้ว'}[x.registration_status] : 'ยังไม่มีบัตร';
-  return `<div class="item"><span class="chip e${x.esi}" aria-label="ESI ${x.esi}">${x.esi}</span><div><b>${esc(x.card_label || x.temp_code)}</b> · ${dhm(x.triaged_at)}` +
+  return `<div class="item"><span class="chip e${x.esi || 5}" aria-label="${x.esi ? 'ESI ' + x.esi : 'ยังไม่คัดกรอง'}">${x.esi || '-'}</span><div><b>${esc(x.card_label || x.temp_code || 'ไม่มีบัตร')}</b> · ${dhm(x.triaged_at || x.arrived_at)}` +
     `<br><span class="muted">${esc([x.bed_label, reg].filter(Boolean).join(' · '))}${tags ? '<br>' + tags : ''}</span></div>` +
-    (link ? `<button type="button" class="btn small" data-link="${esc(x.encounter_id)}">เชื่อมบัตร</button>` : '') + '</div>';
+    (link ? `<div style="flex:none;display:grid;gap:6px">${x.card_label ? '' : `<button type="button" class="btn small" data-link="${esc(x.encounter_id)}">เชื่อมบัตร</button>`}` +
+      `<button type="button" class="btn small" data-case="${esc(x.encounter_id)}">จัดการ</button></div>` : '') + '</div>';
 }
-let waiting = [];
 async function loadLists() {
   let r;
   try { r = await fetch('/api/triage/recent').then(x => x.json()); } catch { r = {ok:false, message:'โหลดรายการไม่ได้'}; }
   if (!r.ok) { $('recent').textContent = r.message; return; }
-  waiting = r.waiting_card;
-  $('waitBox').hidden = !waiting.length;
-  $('waiting').innerHTML = waiting.map(x => listItem(x, true)).join('');
+  let o;
+  try { o = await fetch('/api/triage/open-cases').then(x => x.json()); } catch { o = {ok:false}; }
+  if (o.ok) {
+    openCases = o.cases;
+    const wait = openCases.filter(x => !x.card_label), carded = openCases.filter(x => x.card_label);
+    $('waitBox').hidden = !wait.length;
+    $('waiting').innerHTML = wait.map(x => listItem(x, true)).join('');
+    $('openBox').hidden = !carded.length;
+    $('openList').innerHTML = carded.map(x => listItem({...x, reason:[x.card_active ? '' : 'บัตรถูกปิดใช้งาน', x.is_old ? 'เปิดค้างเกิน 12 ชม.' : ''].filter(Boolean).join(' · ')}, true)).join('');
+  }
   $('recent').innerHTML = r.recent.map(x => listItem(x)).join('') || 'ยังไม่มีรายการคัดกรอง';
 }
-$('waiting').onclick = e => {
-  const id = e.target.dataset.link, item = waiting.find(x => x.encounter_id === id);
-  if (!item || S.mode === 'saving') return;
+$('waiting').onclick = $('openList').onclick = e => {
+  if (S.mode === 'saving' || (S.mode === 'error' && S.retry)) return;
+  if (e.target.dataset.case) return openCase(e.target.dataset.case, S.mode === 'armed' ? S.esi : null);
+  const id = e.target.dataset.link, item = openCases.find(x => x.encounter_id === id);
+  if (!item) return;
   show({mode:'link', item}, 60);
   $('status').scrollIntoView({block:'nearest'});
 };
@@ -721,13 +832,13 @@ async function doInlineBind(pending) {
 $('btnBindConfirm').onclick = () => doInlineBind(false);
 $('btnBindPending').onclick = () => doInlineBind(true);
 
-async function submitDepart(card, disp, delayReason, delayNote, key) {
+async function submitDepart(card, disp, delayReason, delayNote, key, cardResult) {
   const enc = card.encounter;
   const idem = key || ('er-depart-' + newKey());
   show({mode:'saving', keepFields:true});
-  const r = await post('/api/triage/depart', {
+  const r = await post(card.by_case ? '/api/triage/depart-case' : '/api/triage/depart', {
     workstation_id: WS,
-    card_uid: card.card_uid,
+    ...(card.by_case ? {encounter_id: enc.id, expected_card_id: card.card_id, card_result: cardResult} : {card_uid: card.card_uid}),
     disposition: disp,
     expected_encounter_id: enc.id,
     delay_reason: delayReason,
@@ -739,8 +850,8 @@ async function submitDepart(card, disp, delayReason, delayNote, key) {
     show({
       mode:'done',
       title:`ออกจาก ER แล้ว: ${card.card_label} (${DISP_LABEL[r.disposition] || r.disposition})`,
-      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที${delayTxt} · คืนบัตร ${card.card_label} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`,
-      undoDepart: {encounter_id: r.encounter_id || enc.id, card_uid: card.card_uid, card_label: card.card_label}
+      detail:`เวลาอยู่ใน ER ${r.er_los_minutes} นาที${delayTxt}` + ({none:'', lost:` · ปิดใช้งานบัตร ${card.card_label} ที่หายแล้ว`}[r.card_result] ?? ` · คืนบัตร ${card.card_label} เป็น «ว่างพร้อมใช้» เรียบร้อยแล้ว`),
+      undoDepart: {encounter_id: r.encounter_id || enc.id, card_uid: card.by_case ? r.card_uid : card.card_uid, card_label: card.card_label}
     }, 15);
     loadLists();
   } else if (r.outcome === 'DELAY_REASON_REQUIRED') {
@@ -748,7 +859,7 @@ async function submitDepart(card, disp, delayReason, delayNote, key) {
     $('delayErr').textContent = r.message || 'กรุณาเลือกสาเหตุที่อยู่ใน ER เกิน 2 ชม.';
   } else {
     const retry = ['NETWORK','ERROR','NOT_INSTALLED'].includes(r.outcome)
-      ? () => submitDepart(card, disp, delayReason, delayNote, idem)
+      ? () => submitDepart(card, disp, delayReason, delayNote, idem, cardResult)
       : null;
     show({mode:'error', title:'จำหน่ายออกจาก ER ไม่สำเร็จ', detail:r.message || r.error || 'ติดต่อระบบไม่ได้ จึงยังไม่ยืนยันว่าบันทึกสำเร็จ', retry, keepFields:true});
   }
@@ -756,7 +867,7 @@ async function submitDepart(card, disp, delayReason, delayNote, key) {
 
 async function undoDepart(info) {
   show({mode:'saving'});
-  const r = await post('/api/triage/undo-depart', {
+  const r = await post(info.card_uid ? '/api/triage/undo-depart' : '/api/triage/undo-depart-case', {
     workstation_id: WS,
     encounter_id: info.encounter_id,
     card_uid: info.card_uid,
@@ -766,7 +877,7 @@ async function undoDepart(info) {
     show({
       mode:'done',
       title:`ยกเลิกการจำหน่ายแล้ว: ${r.card_label || info.card_label}`,
-      detail:'ดึงเคสกลับเข้าสู่ ER และคืนสิทธิ์บัตรให้ผู้ป่วยรายเดิมเรียบร้อยแล้ว'
+      detail: info.card_uid ? 'ดึงเคสกลับเข้าสู่ ER และคืนสิทธิ์บัตรให้ผู้ป่วยรายเดิมเรียบร้อยแล้ว' : 'ดึงเคสกลับเข้าสู่ ER แล้ว ยังไม่มีบัตร เชื่อมได้ที่รายการ «รอเชื่อมบัตร»'
     }, 12);
     loadLists();
   } else {
@@ -793,10 +904,14 @@ $('departBox').onclick = e => {
   }
   pendingDisp = disp;
   $('departBox').querySelectorAll('button[data-disp]').forEach(x => x.classList.toggle('sel', x === btn));
-  $('departConfirmText').textContent = `ยืนยันจำหน่าย: ${DISP_LABEL[disp] || disp} และคืนบัตร ${S.card.card_label}?`;
+  $('departConfirmText').textContent = `ยืนยันจำหน่าย: ${DISP_LABEL[disp] || disp} ${S.card.by_case ? S.card.card_label : `และคืนบัตร ${S.card.card_label}`}?`;
+  $('cardResultBox').hidden = !(S.card.by_case && S.card.has_card);
+  $('btnDepartYes').textContent = S.card.by_case ? 'ยืนยันจำหน่าย' : 'ยืนยันจำหน่ายและคืนบัตร';
+  document.querySelectorAll('[name=cardResult]').forEach(x => { x.checked = false; });
+  $('cardResultErr').textContent = '';
   const unbound = enc.registration_status !== 'bound';
   $('departConfirmWarn').hidden = !unbound;
-  if (unbound) $('departConfirmWarn').textContent = 'หมายเหตุ: เคสนี้ยังไม่ได้ผูก Visit (VN) หากยืนยันจะปิดเคสและคืนบัตรว่างทันที';
+  if (unbound) $('departConfirmWarn').textContent = 'หมายเหตุ: เคสนี้ยังไม่ได้ผูก Visit (VN) หากยืนยันจะปิดเคสทันที';
   $('departConfirm').hidden = false;
   $('btnDepartYes').focus();
 };
@@ -808,10 +923,17 @@ $('btnDepartYes').onclick = () => {
   const card = S.card;
   const delayReason = selectedDelay;
   const delayNote = $('delayNote').value.trim() || null;
-  submitDepart(card, disp, delayReason, delayNote);
+  const cardResult = document.querySelector('[name=cardResult]:checked')?.value || null;
+  if (!$('cardResultBox').hidden && !cardResult) { $('cardResultErr').textContent = 'เลือกก่อนว่าได้บัตรคืน หรือบัตรหาย'; return; }
+  submitDepart(card, disp, delayReason, delayNote, null, cardResult);
 };
 
 show({mode:'idle'});
+try {
+  const p = JSON.parse(localStorage.getItem(PENDING) || 'null');
+  if (p) show({mode:'error', title:'มีรายการที่ยังไม่ยืนยันก่อนหน้าจอปิด', retry:() => save(p.path, p.body, p.ctx),
+    detail:`${levelName(p.body.esi)} ไม่ใช้บัตร${p.body.bed_label ? ' · ' + p.body.bed_label : ''} · กดไว้ ${dhm(p.at)}\nกดลองบันทึกอีกครั้ง ถ้าเคยบันทึกไปแล้วจะไม่เกิดรายการซ้ำ`});
+} catch {}
 health(); setInterval(health, 15000);
 </script>
 </body>
