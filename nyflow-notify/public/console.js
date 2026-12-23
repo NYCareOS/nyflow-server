@@ -742,7 +742,7 @@
       ["บริการ Notify", h.status === "ok" ? "ทำงาน" : String(h.status), h.status === "ok" ? "ok" : "crit"],
       ["ตัวส่งข้อความ", h.adapter_mode === "mock" ? "จำลอง (ไม่ส่งจริง)" : String(h.adapter_mode || "-").toUpperCase(), "info"],
       ["ดึงข้อมูลล่าสุด", sch.lastCollectAt ? thaiTime(sch.lastCollectAt) + " · " + ago(sch.lastCollectAt) : "ยังไม่ได้ดึง", "info"],
-      ["แหล่งข้อมูล NYFlow-Server", srcText, src && src !== "ok" ? "crit" : "ok"],
+      ["แหล่งข้อมูล NYFlow Insight", srcText, src && src !== "ok" ? "crit" : "ok"],
       ["ดึงพลาดติดกัน", String(sch.consecutiveCollectErrors ?? 0) + " ครั้ง", (sch.consecutiveCollectErrors || 0) > 0 ? "warn" : "ok"],
       ["การส่งข้อความ", h.sending_paused ? "หยุดส่งทั้งหมดอยู่" : "เปิด", h.sending_paused ? "warn" : "ok"],
       ["ส่งไม่ถึงหรือไม่ทราบผล", String(h.undelivered ?? 0) + " รายการ", (h.undelivered || 0) > 0 ? "crit" : "ok"],

@@ -47,7 +47,7 @@ function draw() {
   const bad = data.boxes.filter(b => b.clash || stateOf(b)[0] === "bad").length;
   $("sum").textContent = !data.boxes.length ? "ยังไม่มีกล่อง" : bad ? `ต้องดู ${bad} จาก ${data.boxes.length} กล่อง` : `${data.boxes.length} กล่อง`;
   const on = data.boxes.filter(b => b.on), quiet = on.filter(b => b.silent);
-  document.title = (bad ? `(${bad}) ต้องดูกล่องสแกน` : "กล่องสแกน") + " | NYFlow"; // เห็นจากแท็บแม้เปิดหน้าอื่นอยู่
+  document.title = (bad ? `(${bad}) ต้องดูกล่องสแกน` : "กล่องสแกน") + " | NYFlow Insight"; // เห็นจากแท็บแม้เปิดหน้าอื่นอยู่
   const text = !quiet.length ? "" : quiet.length > 1 && quiet.length === on.length ? "ทุกกล่องไม่ตอบพร้อมกัน น่าจะเป็นเครือข่ายหรือ Wi-Fi ไม่ใช่กล่องเสีย" + (data.admin ? "" : " ให้แจ้ง IT")
     : "กล่องไม่ตอบเกิน 2 นาที: " + quiet.map(b => b.name).join(", ");
   if ($("alert").textContent !== text) $("alert").replaceChildren(...(text ? [el("div", text, { className: "msg bad" })] : [])); // เปลี่ยนเมื่อข้อความเปลี่ยน โปรแกรมอ่านจอจึงไม่พูดซ้ำ

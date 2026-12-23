@@ -30,7 +30,7 @@ const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด
 });
 const words = wordsFor(wards);
 
-// ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง ใช้บัญชีฐานแยกจากบัญชียอดรวมเสมอ
+// ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
 const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
 const scanRooms = Object.fromEntries(ROOMS.map((r, i) => { const p = ["RX", "ER"][i]; return [r, { key: env[p + "_SCANNER_KEY"], ips: ips(p + "_ALLOWED_IP"), screens: ips(p + "_SCREEN_IP"), p }]; }).filter(([, x]) => {
   if (!x.ips.length && (x.key || x.screens.length)) stop(`ใส่ ${x.p}_ALLOWED_IP (IP ของกล่อง) ด้วย`);
@@ -42,14 +42,15 @@ const scanOn = people.on || Object.keys(scanRooms).length > 0; // ใส่ SCAN
 // ใน Docker คำขอจากเครื่องตัวเองมาเป็น IP gateway ของ Docker ไม่ใช่ 127.0.0.1 ค่านี้จึงไม่ตรงกับกล่องจริงเลย
 for (const x of Object.values(scanRooms)) if (x.ips.some(ip => ip.startsWith("127."))) console.warn(`คำเตือน: ${x.p}_ALLOWED_IP เป็น 127.x กล่องสแกนจะถูกปฏิเสธทุกครั้ง ให้ใส่ IP จริงของกล่อง`);
 const pendingHours = num("SCAN_PENDING_HOURS", 24, 1);
+const scanUser = env.SCAN_DB_USER || env.DB_USER;
+const scanPass = (env.SCAN_DB_USER && env.SCAN_DB_USER !== env.DB_USER) ? env.SCAN_DB_PASSWORD : (env.SCAN_DB_PASSWORD || env.DB_PASSWORD);
 if (scanOn) {
-  for (const k of ["SCAN_DB_USER", "SCAN_DB_PASSWORD"]) if (!env[k]) stop(`เปิดรับสแกนแล้ว แต่ยังไม่ได้ใส่ ${k}`);
-  if (env.SCAN_DB_USER === env.DB_USER) stop("SCAN_DB_USER ต้องเป็นคนละบัญชีกับ DB_USER");
+  if (!scanUser || !scanPass) stop("เปิดรับสแกนแล้ว แต่ยังไม่ได้ใส่ชื่อหรือรหัสผ่านบัญชีฐานข้อมูล (SCAN_DB_USER/SCAN_DB_PASSWORD หรือ DB_USER/DB_PASSWORD)");
   if (pendingHours > 72) stop("SCAN_PENDING_HOURS ต้องไม่เกิน 72");
   const all = Object.values(scanRooms), box = all.flatMap(x => x.ips), keys = all.map(x => x.key).filter(Boolean);
   if (new Set(box).size < box.length || new Set(keys).size < keys.length) stop("แต่ละห้องต้องใช้ IP กล่องและรหัสกล่องคนละค่า");
 }
-const scanDb = { ...db, user: env.SCAN_DB_USER, password: env.SCAN_DB_PASSWORD };
+const scanDb = { ...db, user: scanUser, password: scanPass };
 
 const problem = e => e.code === "WRITABLE" ? "writable" : e.code === "PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED" ? "key" : /ACCESS_DENIED|DBACCESS/.test(e.code) ? "login"
   : /^E(TIMEDOUT|CONN|HOST|NET|NOTFOUND|AI_)|PROTOCOL_/.test(e.code || "") ? "network" : "other";

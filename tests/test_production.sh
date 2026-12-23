@@ -23,9 +23,9 @@ echo "== ติดตั้งใหม่"
 not_ "ไม่เลือกแบบติดตั้ง = ไม่สร้าง .env" python3 setup.py
 yes_ "สร้าง .env แบบ production" python3 setup.py --production
 not_ "ยังไม่กรอก = ตรวจไม่ผ่าน" python3 setup.py
-is "มี 7 ค่าให้กรอก" "$(tr ',' '\n' </tmp/out | grep -c '[A-Z]_\|WARDS')" 7
-put COMPOSE_PROJECT_NAME $P; put DB_HOST $P-hiwin; put DB_NAME synthetic; put DB_USER reader; put SCAN_DB_USER scanro
-put DB_PASSWORD abc123; put SCAN_DB_PASSWORD def456; put WARDS "'02:DEMO A:40'"; put HTTPS_HOST nyflow.test
+is "มี 6 ค่าให้กรอก" "$(tr ',' '\n' </tmp/out | grep -c '[A-Z]_\|WARDS')" 6
+put COMPOSE_PROJECT_NAME $P; put DB_HOST $P-hiwin; put DB_NAME synthetic; put DB_USER reader
+put DB_PASSWORD abc123; put WARDS "'02:DEMO A:40'"; put HTTPS_HOST nyflow.test
 put LINK_ALLOWED_IPS 10.213.0.10; put HTTPS_BIND 127.0.0.1
 for kv in WEB_PORT=18181 SCAN_PORT=18182 LINK_PORT=18183 NOTIFY_PORT=18184 HTTPS_LINK_PORT=18443 HTTPS_SERVER_PORT=18444; do put "${kv%=*}" "${kv#*=}"; done
 yes_ "กรอกครบ = ตรวจผ่าน" python3 setup.py
@@ -47,7 +47,9 @@ is "มีบัญชีผู้บันทึกของห้องบั�
 dc restart server >/dev/null 2>&1; sleep 8
 # stale = อ่านได้ แต่ข้อมูลสมมติของวันนี้หยุดเดินแล้ว
 is "Server อ่าน HiWin จำลองที่อยู่นอกชุดได้" "$(dc exec -T server node -e 'fetch("http://127.0.0.1:8080/health").then(r=>r.json()).then(j=>console.log(["ok","stale"].includes(j.data)))')" true
-yes_ "Link อ่าน HiWin จำลองด้วยค่าที่กรอกครั้งเดียว" dc run --rm --no-deps -T link-app --check-hiwin
+yes_ "Link อ่าน HiWin จำลองด้วยบัญชีเดียวที่กรอกครั้งเดียว" dc run --rm --no-deps -T link-app --check-hiwin
+not_ "Link ปฏิเสธบัญชีที่มีสิทธิ์เขียน (root)" dc run --rm --no-deps -T -e LINK_HIWIN_USER=root -e LINK_HIWIN_PASSWORD=x link-app --check-hiwin
+yes_ "ตัวรับสแกนใช้บัญชีเดียวกับ Insight ได้" dc run --rm --no-deps -T -e SCAN_ADMINS="admin:testpassword123" server --check-scan
 
 echo "== HTTPS และล็อกอิน"
 dc cp https:/data/caddy/pki/authorities/local/root.crt /tmp/root.crt >/dev/null 2>&1

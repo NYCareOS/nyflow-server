@@ -1,5 +1,5 @@
 // สุ่มข้อมูลสมมติ แล้วลองคำนวณช่อง <5 ย้อนกลับจากทุกเลขที่หน้าเว็บได้รับ (วัดด้วย rank ไม่ใช้วิธีเดียวกับโปรแกรม)
-import { buildReport, addDays } from "../NYFlow-Server/app/report.mjs";
+import { buildReport, addDays } from "../nyflow-insight/app/report.mjs";
 let seed = 7; const R = n => (seed = (seed * 48271) % 2147483647) % n, P = 1000003;
 const inv = a => { let r = 1, e = P - 2; a = ((a % P) + P) % P; while (e) { if (e & 1) r = r * a % P; a = a * a % P; e >>= 1; } return r; };
 const rank = A => { A = A.map(r => [...r]); let k = 0; const w = A[0]?.length ?? 0;

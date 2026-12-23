@@ -189,6 +189,38 @@ def sync_visits_to_pg(pg_conn, normalized_hn: str, visits: list[dict[str, Any]])
     pg_conn.commit()
 
 
+SAFE_GRANTS = {
+    "USAGE",
+    "SELECT",
+    "SHOW VIEW",
+    "REPLICATION CLIENT",
+    "BINLOG MONITOR",
+    "SLAVE MONITOR",
+    "REPLICA MONITOR",
+}
+
+
+def _unsafe_grants(lines: list[str]) -> list[str]:
+    import re
+
+    bad: set[str] = set()
+    for raw in lines:
+        s = str(raw or "").strip()
+        if not s or re.match(r"^REVOKE\s+", s, re.I):
+            continue
+        cleaned = re.sub(r"\([^)]*\)", "", s)
+        m = re.match(r"^GRANT\s+(.+?)\s+ON\s+", cleaned, re.I)
+        if not m:
+            bad.add("ROLE")
+            continue
+        for priv in (p.strip().upper() for p in m.group(1).split(",")):
+            if priv not in SAFE_GRANTS:
+                bad.add(priv if re.match(r"^[A-Z_ ]+$", priv) else "ROLE")
+        if re.search(r"WITH\s+GRANT\s+OPTION", s, re.I):
+            bad.add("GRANT OPTION")
+    return sorted(bad)
+
+
 def check_hiwin() -> tuple[bool, list[str]]:
     """Run CLI diagnostics for IT before enabling live HiWin ovst lookup."""
     lines: list[str] = []
@@ -201,10 +233,16 @@ def check_hiwin() -> tuple[bool, list[str]]:
 
     try:
         with conn.cursor() as cur:
+            cur.execute("SHOW GRANTS FOR CURRENT_USER")
+            grant_lines = [str(next(iter(r.values()))) for r in cur.fetchall() if r]
+            bad = _unsafe_grants(grant_lines)
+            if bad:
+                return False, [f"บัญชีนี้มีสิทธิ์เกินอ่านอย่างเดียว ({', '.join(bad)}) กรุณาจำกัดเหลือเฉพาะ SELECT"]
+
             cur.execute("SELECT @@read_only AS ro")
             ro_row = cur.fetchone() or {}
             is_ro = bool(int(ro_row.get("ro") or 0))
-            lines.append(f"บัญชีอ่านอย่างเดียว (LINK_HIWIN): ผ่าน")
+            lines.append("บัญชีอ่านอย่างเดียว (LINK_HIWIN): ผ่าน (ตรวจ SHOW GRANTS แล้ว)")
             lines.append(f"ฐานตั้งเป็น read_only: {'ใช่' if is_ro else 'ไม่ใช่ (โปรดยืนยันว่าเป็นฐานสำรอง)'}")
 
             cur.execute("SELECT vn, hn, vstdttm, cln FROM ovst LIMIT 1")
