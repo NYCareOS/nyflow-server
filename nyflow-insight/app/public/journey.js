@@ -139,25 +139,50 @@ function covBadge(x) {
   return lowCov(x) ? `<span class="pill bad">${passTxt(x)} ⚠</span>` : x?.pct == null ? `<span class="mut">${passTxt(x)}</span>` : passTxt(x);
 }
 
+/* ไอคอนจาก Lucide (lucide.dev) ฝังไว้ในหน้า ไม่ต้องต่อเน็ต
+ISC License. Copyright (c) 2026 Lucide Icons and Contributors
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+provided that the above copyright notice and this permission notice appear in all copies.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. */
+const ICON = {
+  hx: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>', // clipboard-list
+  dr: '<path d="M11 2v2"/><path d="M5 2v2"/><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/>', // stethoscope
+  lab: '<path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/>', // flask-conical
+  xr: '<path d="M17 10c.7-.7 1.69 0 2.5 0a2.5 2.5 0 1 0 0-5 .5.5 0 0 1-.5-.5 2.5 2.5 0 1 0-5 0c0 .81.7 1.8 0 2.5l-7 7c-.7.7-1.69 0-2.5 0a2.5 2.5 0 0 0 0 5c.28 0 .5.22.5.5a2.5 2.5 0 1 0 5 0c0-.81-.7-1.8 0-2.5Z"/>', // bone
+  rx: '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7"/><path d="m8.5 8.5 7 7"/>', // pill
+  got: '<path d="M2 21a8 8 0 0 1 13.292-6"/><circle cx="10" cy="8" r="5"/><path d="m16 19 2 2 4-4"/>', // user-round-check
+};
+// ชื่อช่วงอยู่ข้างไอคอนเสมอ โปรแกรมอ่านหน้าจอจึงข้ามไอคอนได้
+const icons = keys => `<span class="ics" aria-hidden="true">${keys.map(k => `<svg viewBox="0 0 24 24">${ICON[k]}</svg>`).join("")}</span>`;
+
 // แยก "แต่ละช่วง" ออกจาก "นับรวมจากลงทะเบียน" ให้เห็นว่าเป็นเวลาคนละแบบ บวกกันไม่ได้
 function stepsHTML(c) {
   const o = c.overall, bn = c.bottlenecks || {}, recv = recvOf();
-  const { stepHot, sumHot, postLabSlow } = bnFlags(c), top = c.erRetrospective ? null : longestOf(c)?.[0];
+  const { stepHot, sumHot, labSlow, postLabSlow } = bnFlags(c), top = c.erRetrospective ? null : longestOf(c)?.[0];
   const post = bn.postLabMed != null ? { med: bn.postLabMed, p80: bn.postLabP80 } : null;
-  const max = axMax([o.regToHx, o.hxToDr, post, o.regToDr, o.regToRx, recv]);
+  const only = id => c.routes?.find(r => r.id === id), postXr = only("xr_only")?.dxAtToDr;
+  const er = c.erRetrospective, lab = c.lab.geFive, xr = c.xr.stats, fast = c.lab.zeroToFour;
+  const max = axMax([o.regToHx, o.hxToDr, lab, xr, ...(er ? [] : [post, postXr]), o.regToDr, o.regToRx, recv]);
   const mark = (name, hot, extra = "") => [top === name ? '<span class="pill navy">นานสุด</span>' : "", hot ? '<span class="pill bad">จุดติดตาม</span>' : "", extra].filter(Boolean).join(" ");
-  const row = (name, st, opt, note, none = noStat(c.n)) => `<tr><th scope="row">${name}</th><td>${st?.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(st, max, opt)}</td><td data-l="8 ใน 10 ไม่เกิน">${st?.p80 != null ? mins(st.p80) : "—"}</td><td class="l">${note}</td></tr>`;
+  const row = (ic, name, st, opt, note, none = noStat(c.n)) => `<tr><th scope="row"><span class="step">${icons(ic)}<span>${name}</span></span></th><td>${st?.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(st, max, opt)}</td><td data-l="8 ใน 10 ไม่เกิน">${st?.p80 != null ? mins(st.p80) : "—"}</td><td class="l">${note}</td></tr>`;
   const cls = c.erRetrospective ? "grey" : "";
   const S1 = "ลงทะเบียน → ซักประวัติ", S2 = "ซักประวัติ → พบแพทย์";
   return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอรายช่วง ${c.label}"><table class="waits"><thead><tr><th scope="col">ช่วง</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col" class="l">หมายเหตุ</th></tr></thead>
     <tbody><tr class="grp"><th colspan="5" scope="rowgroup">รอแต่ละช่วง</th></tr>
-    ${row(S1, o.regToHx, { line: false, cls }, mark(S1, false))}
-    ${row(S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot))}
-    ${c.erRetrospective ? "" : row("ผลแล็บออก → พบแพทย์", post, { line: false, cls: postLabSlow ? "hot" : "" }, mark("", postLabSlow, "เฉพาะคนตรวจแล็บ"), "รอข้อมูล")}
+    ${row(["hx"], S1, o.regToHx, { line: false, cls }, mark(S1, false))}
+    ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot))}
+    </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">เฉพาะคนส่งตรวจ <small>ซ้อนกับช่วงด้านบนได้ จึงไม่ควรเอามาบวกกัน</small></th></tr>
+    ${row(["lab"], "รับสิ่งส่งตรวจ → ผลแล็บออก", lab, { line: false, cls: cls || (labSlow ? "hot" : "") }, mark("", labSlow, fast?.pct ? `ไม่นับรายการที่ไม่ถึง 5 นาที (${passTxt(fast)})` : "นับเฉพาะ 5 นาทีขึ้นไป"), noStat(c.lab.total))}
+    ${er ? "" : row(["lab", "dr"], "ผลแล็บออก → พบแพทย์", post, { line: false, cls: postLabSlow ? "hot" : "" }, mark("", postLabSlow, "คนสั่งแล็บอย่างเดียว"), noStat(only("lab_only")?.n))}
+    ${row(["xr"], "สั่งเอกซเรย์ → ถ่ายภาพ", xr, { line: false, cls }, "รวมรอคิวเอกซเรย์", noStat(c.xr.total))}
+    ${er ? "" : row(["xr", "dr"], "ถ่ายภาพ → พบแพทย์", postXr, { line: false }, "คนสั่งเอกซเรย์อย่างเดียว", noStat(only("xr_only")?.n))}
     </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">นับรวมตั้งแต่ลงทะเบียน</th></tr>
-    ${row("ถึงพบแพทย์", o.regToDr, { cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot))}
-    ${row("ถึงห้องยา", o.regToRx, { cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", noStat(c.flow.rxTotal))}
-    ${row("ถึงรับยาจริง", recv, {}, recv ? `ทั้ง รพ. จากสแกน ${cnt(recv.n)}` : `ทั้ง รพ. · ${recvWhy()}`, recv ? "ซ่อน" : recvTxt(null))}
+    ${row(["dr"], "ถึงพบแพทย์", o.regToDr, { cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot))}
+    ${row(["rx"], "ถึงห้องยา", o.regToRx, { cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", noStat(c.flow.rxTotal))}
+    ${c.part ? "" : row(["got"], "ถึงรับยาจริง", recv, {}, recv ? `ทั้ง รพ. จากสแกน ${cnt(recv.n)}` : `ทั้ง รพ. · ${recvWhy()}`, recv ? "ซ่อน" : recvTxt(null))}
     </tbody></table></div>${AX_KEY}`;
 }
 
@@ -398,11 +423,52 @@ function tvBoard(J, span) {
   </div>`;
 }
 
+// OPD เลือกดูแยก walk-in กับมาตามนัด (ฝั่งเซิร์ฟเวอร์ส่งเฉพาะจำนวน สัดส่วน และค่าเวลา เพื่อไม่ให้ต้องซ่อนกลุ่มเล็กมากเกินไป)
+const TYPES = {
+  all: ["ทั้งหมด", ""],
+  walkin: ["Walk-in", "คนที่ไม่มีนัดใน HiWin ของวันนั้น ถ้านัดไว้แต่ไม่ได้ลงระบบ จะนับอยู่ในกลุ่มนี้"],
+  appt: ["มาตามนัด", "คนที่มีนัดใน HiWin ของวันนั้น ไม่ว่านัดไว้กับคลินิกใด"],
+};
+const typeSeg = c => c.split
+  ? `<div class="type-pick"><div class="seg" id="typeSeg" role="group" aria-label="เลือกประเภทผู้มารับบริการ">${Object.entries(TYPES).map(([id, [t]]) => `<button type="button" data-type="${id}" aria-pressed="${id === visitType}">${t}</button>`).join("")}</div><span class="mut">${TYPES[visitType][1]}</span></div>`
+  : '<p class="mut type-pick">ยังแยก Walk-in กับมาตามนัดไม่ได้ เพราะรอบนี้อ่านข้อมูลนัดจาก HiWin ไม่ได้</p>';
+
+/** มุมมองแยกในรูปเดียวกับคลินิก ตารางรอแต่ละช่วงจึงใช้ชุดเดียวกัน */
+function typeOf(c, type) {
+  const x = c.split[type], n = x.n === 0 ? 0 : -1;
+  return {
+    id: c.id, label: `${c.label} · ${TYPES[type][0]}`, n: x.n, part: true, erRetrospective: false,
+    overall: { regToHx: x.regToHx, hxToDr: x.hxToDr, regToDr: x.regToDr, regToRx: x.regToRx, rx120: x.rx120 },
+    lab: { total: n, geFive: x.lab }, xr: { total: n, stats: x.xr }, flow: { rxTotal: n }, bottlenecks: { postLabMed: x.labToDr.med, postLabP80: x.labToDr.p80 },
+    routes: [{ id: "lab_only", n, dxAtToDr: x.labToDr }, { id: "xr_only", n, dxAtToDr: x.xrToDr }],
+  };
+}
+
+function typeView(c, whole) {
+  const pass = c.overall.rx120, rx = c.overall.regToRx, top = longestOf(c), none = noStat(c.flow.rxTotal);
+  return `
+    ${typeSeg(whole)}
+    <div class="kpis lead">
+      <div class="kpi navy"><span>ช่วงที่รอนานสุด</span><b>${top ? mins(top[1]) : none}</b><small>${top ? `${top[0]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
+      <div class="kpi ${rxClsOf(pass)}"><span>ถึงห้องยาใน 120 นาที</span><b>${passTxt(pass)}</b><small>OPD ทั้งหมด ${passTxt(whole.overall.rx120)}<br>ยังไม่รวมรอรับยา</small></div>
+      <div class="kpi"><span>ลงทะเบียนถึงห้องยา</span><b>${rx.med != null ? mins(rx.med) : none}</b><small>${rx.p80 != null ? `8 ใน 10 ไม่เกิน ${mins(rx.p80)}<br>` : ""}OPD ทั้งหมด ${whole.overall.regToRx.med != null ? mins(whole.overall.regToRx.med) : "—"}</small></div>
+      <div class="kpi"><span>${TYPES[visitType][0]}</span><b>${cnt(c.n)}</b><small>OPD ทั้งหมด ${cnt(whole.n)}</small></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>รอนานที่ช่วงไหน (${c.label})</h2></div>
+      ${stepsHTML(c)}
+      ${labNote(c)}
+      <p class="mut">สองกลุ่มอาจมาคนละช่วงเวลาของวัน ถ้าเวลาต่างกันจึงยังสรุปไม่ได้ว่าเป็นเพราะการนัด · ตารางแยกช่วงเวลาที่มาและ 4 เส้นทาง ดูที่ "ทั้งหมด"</p>
+    </div>`;
+}
+
 function unitView(c, span) {
+  if (c.split && visitType !== "all") return typeView(typeOf(c, visitType), c);
   const pass = c.overall.rx120, over = pass?.over, rx = c.overall.regToRx, top = longestOf(c);
   const b08 = c.bands.find(b => b.id === "before08");
 
   return `
+    ${c.id === "10100" ? typeSeg(c) : ""}
     <div class="kpis lead">
       <div class="kpi navy"><span>ช่วงที่รอนานสุด</span><b>${top ? mins(top[1]) : noStat(c.n)}</b><small>${top ? `${top[0]} (ค่ากลาง)` : span}</small></div>
       <div class="kpi ${rxClsOf(pass)}"><span>ถึงห้องยาใน 120 นาที</span><b>${passTxt(pass)}</b><small>มีใบยา ${f(c.flow.rxTotal)} จาก ${cnt(c.n)}${over > 0 || pass?.bound === 1 ? ` (เกิน 120 นาที ${f(over)})` : ""}<br>ยังไม่รวมรอรับยา</small></div>
@@ -446,7 +512,7 @@ function unitView(c, span) {
     </div>`;
 }
 
-let D = null, SCAN = null, live = true, view = "hosp", flowClinic = "10100", flowMode = "stations", offline = false, scanLost = false;
+let D = null, SCAN = null, live = true, view = "hosp", flowClinic = "10100", flowMode = "stations", visitType = "all", offline = false, scanLost = false;
 
 function readHash() {
   const h = (location.hash || "").replace(/^#/, "");
@@ -649,6 +715,13 @@ function draw() {
       btn.addEventListener("click", () => { flowClinic = btn.dataset.clin; draw(); });
     });
   }
+  $("typeSeg")?.querySelectorAll("button[data-type]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      visitType = btn.dataset.type;
+      draw();
+      $("typeSeg")?.querySelector('[aria-pressed="true"]')?.focus(); // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่เดิม
+    });
+  });
   const modeSeg = $("flowModeSeg");
   if (modeSeg) {
     modeSeg.querySelectorAll("button[data-mode]").forEach(btn => {

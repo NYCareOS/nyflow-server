@@ -90,7 +90,7 @@ if (checkMode) {
   }
 }
 
-const RULES = 3; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
+const RULES = 4; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
 let state = { rules: RULES, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
 try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = old; } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
 

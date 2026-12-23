@@ -188,3 +188,11 @@ test("buildJourney rethrows fatal database connection errors", async () => {
   const fatalQ = async () => { throw Object.assign(new Error("lost connection"), { fatal: true, code: "PROTOCOL_CONNECTION_LOST" }); };
   await assert.rejects(() => buildJourney(fatalQ, "2026-12-23", "2026-12-24"), { fatal: true });
 });
+
+test("buildJourney ใช้นิยามนัดเดียวกับหน้า /details และไม่แตะตารางนัดเมื่อหน้านั้นอ่านไม่ได้", async () => {
+  const seen = [], q = async sql => { seen.push(sql); return []; };
+  await buildJourney(q, "2026-12-23", "2026-12-24");
+  assert.match(seen[0], /EXISTS\(SELECT 1 FROM oapp a WHERE a\.hn=o\.hn AND a\.fudate=DATE\(o\.vstdttm\) AND a\.vstdate<a\.fudate\) AS is_appt/);
+  await buildJourney(q, "2026-12-23", "2026-12-24", () => {}, { days: ["2026-12-23"], clin: [], out: null, lab: null, xr: null, rx: null, appt: null, total: {} }).catch(() => {});
+  assert.doesNotMatch(seen[1], /oapp|is_appt/);
+});

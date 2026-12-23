@@ -246,6 +246,7 @@ export function rowToMetrics(r) {
     route,
     hasRx: rxPrtMin !== null,
     outStatus: outcomeOf(r.ovstost),
+    appt: r.is_appt === undefined || r.is_appt === null ? null : Number(r.is_appt) > 0, // null = ไม่รู้ว่ามีนัดหรือไม่
     regToHx,
     hxToDr,
     regToDr,
@@ -329,6 +330,43 @@ function addClinic(S, id, items, known) {
   S.share(k("lab04p"), k("lab04"), k("lab5"), 2);
 }
 
+// OPD แยกคนมาตามนัดกับ walk-in: "มาตามนัด" = มีนัดในวันนั้น (คลินิกใดก็ได้) นอกนั้นนับเป็น walk-in
+const SPLIT = "10100", VISIT_TYPES = [["walkin", x => !x.appt], ["appt", x => x.appt]];
+const canSplit = items => items.every(x => x.appt !== null);
+
+/** ยอดแยก walk-in / มาตามนัด: สองฝั่งบวกกันได้ยอด OPD ทุกช่อง จึงต้องซ่อนพร้อมกับยอด OPD และยอดนัดที่หน้า /details แสดง
+ *  pri ต่ำ: ถ้าต้องซ่อนเพิ่ม ให้ซ่อนในมุมมองแยกก่อนหน้าหลัก */
+function addSplit(S, items, known) {
+  const k = x => `${SPLIT}.${x}`, opd = items.filter(x => x.clinic === SPLIT), rest = items.filter(x => x.clinic !== SPLIT);
+  const labOk = x => x.labAttempted && x.labMin !== null, atRx = has("regToRx");
+  for (const [t, is] of VISIT_TYPES) {
+    const arr = opd.filter(is), T = x => k(`${t}.${x}`), put = (key, test, opt) => S.cell(T(key), count(arr, test), opt);
+    put("n", () => true, { pri: 1 });
+    put("pass", x => atRx(x) && x.regToRx <= PASS_MAX); put("over", x => atRx(x) && x.regToRx > PASS_MAX);
+    S.share(T("p120"), T("pass"), T("over"), 1);
+    // ช่องที่หน้าเว็บแสดงค่ากลาง คนดูจึงรู้ว่าถึง 5 ครั้งหรือไม่
+    for (const [key, test] of [["hx.yes", has("regToHx")], ["dr.yes", has("regToDr")], ["rxt", atRx], ["lab5", x => labOk(x) && x.labMin >= 5], ["xrOk.yes", x => x.xrAttempted && x.xrMin !== null]]) {
+      put(key, test, { size: true }); put(`-${key}`, x => !test(x), { free: true });
+      S.line(T("n"), [T(key), T(`-${key}`)]);
+    }
+    S.line(T("rxt"), [T("pass"), T("over")]);
+  }
+  for (const x of ["n", "pass", "over", "hx.yes", "dr.yes", "rxt", "lab5", "xrOk.yes"]) S.line(k(x), VISIT_TYPES.map(([t]) => k(`${t}.${x}`)));
+  if (!known?.appt) return;
+  // หน้า /details แสดงยอดนัดทั้ง รพ. รายวันและรวมทุกวัน ลบ OPD ออกจะเหลือยอดนัดของหน่วยอื่น จึงต้องปกป้องด้วย
+  VISIT_TYPES.forEach(([t, is]) => S.cell(`rest.${t}`, count(rest, is)));
+  S.cell("rest.n", rest.length, { free: true });
+  S.line("all.n", [k("n"), "rest.n"]); S.line("rest.n", ["rest.walkin", "rest.appt"]);
+  S.cell("d.appt", count(items, x => x.appt), { known: known.apptTotal });
+  S.line("d.appt", [k("appt.n"), "rest.appt"]);
+  known.appt.forEach((codes, i) => {
+    const on = items.filter(x => known.days.indexOf(x.day) === i);
+    VISIT_TYPES.forEach(([t, is]) => S.cell(`d.${t}.${i}`, count(on, is), { known: codes[t === "appt" ? 1 : 2] }));
+    S.line(`d.all.day.${i}`, VISIT_TYPES.map(([t]) => `d.${t}.${i}`));
+  });
+  S.line("d.appt", known.appt.map((_, i) => `d.appt.${i}`));
+}
+
 /** ยอดที่ข้ามคลินิก และยอดที่หน้า /details แสดงแล้วซึ่งต่อกับ Journey ได้ */
 function addShared(S, items, known) {
   S.cell("all.n", items.length, known?.clin?.all ? { known: known.clin.all.n } : { pri: 7 });
@@ -366,6 +404,7 @@ const knownOf = report => report && {
   days: report.days,
   clin: Object.fromEntries(report.clin.map(c => [c.id, c])),
   out: report.out, lab: report.lab ? report.lab.v : null, xr: report.xr ? report.xr.v : null, rx: report.rx ? report.rx.t : null,
+  appt: report.appt, apptTotal: report.total?.appt,
 };
 
 /** ค่าเวลา: ไม่บอกจำนวน เพราะเอาไปลบกับยอดอื่นหากลุ่มเล็กได้ ค่าว่าง = มีเวลาไม่ถึง 5 ครั้ง (รวมไม่มีเลย) */
@@ -373,6 +412,17 @@ const timing = (items, key) => {
   const { n, ...st } = statsOf(items.map(x => x[key]));
   return st;
 };
+
+/** มุมมองแยก: จำนวนครั้ง สัดส่วนใน 120 นาที และค่าเวลาแต่ละช่วงเท่านั้น ยิ่งแยกหลายยอดยิ่งต้องซ่อนมาก */
+const summarizeSplit = (S, items) => Object.fromEntries(VISIT_TYPES.map(([t, is]) => {
+  const arr = items.filter(is), route = r => arr.filter(x => x.route === r);
+  return [t, {
+    n: S.out(`${SPLIT}.${t}.n`), rx120: S.out(`${SPLIT}.${t}.p120`),
+    regToHx: timing(arr, "regToHx"), hxToDr: timing(arr, "hxToDr"), regToDr: timing(arr, "regToDr"), regToRx: timing(arr, "regToRx"),
+    lab: timing(arr.filter(x => x.labMin >= 5), "labMin"), labToDr: timing(route("lab_only"), "dxAtToDr"),
+    xr: timing(arr.filter(x => x.xrAttempted), "xrMin"), xrToDr: timing(route("xr_only"), "dxAtToDr"),
+  }];
+}));
 
 function summarizeClinic(S, id, label, items) {
   const get = x => S.out(`${id}.${x}`);
@@ -447,6 +497,7 @@ function summarizeClinic(S, id, label, items) {
     xr: { total: get("xr"), cov: get("xrOk"), stats: timing(items.filter(x => x.xrAttempted), "xrMin") },
     heatmap,
     bands,
+    split: S.cells.has(`${id}.appt.n`) ? summarizeSplit(S, items) : null, // null = หน่วยนี้ไม่แยก หรืออ่านข้อมูลนัดไม่ได้
   };
 }
 
@@ -455,6 +506,7 @@ export function secureJourney(items, report) {
   const S = new Suppressor(), known = knownOf(report);
   UNITS.forEach(u => addClinic(S, u, items.filter(x => x.clinic === u), known));
   addShared(S, items, known);
+  if (canSplit(items)) addSplit(S, items, known);
   return S.secure();
 }
 
@@ -475,8 +527,12 @@ export async function aggregateJourney(rawRows, { from, until, capabilities, rep
   };
 }
 
+// มีนัดในวันที่มา: นิยามเดียวกับยอดนัดในหน้า /details (report.mjs)
+const APPT = `
+  EXISTS(SELECT 1 FROM oapp a WHERE a.hn=o.hn AND a.fudate=DATE(o.vstdttm) AND a.vstdate<a.fudate) AS is_appt,`;
+
 // คิวรีแบบเต็ม (เมื่อบัญชี nyflow มีสิทธิ์คอลัมน์ Journey ครบ)
-const SQL_FULL = `SELECT
+const SQL_FULL = appt => `SELECT${appt}
   DATE_FORMAT(o.vstdttm,'%Y-%m-%d %H:%i') AS vstdttm,
   ${CLN_EXPR} AS cln,
   COALESCE(o.ovstost,0) AS ovstost,
@@ -498,7 +554,7 @@ FROM ovst o
 WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 
 // คิวรีแบบพื้นฐาน (ใช้ได้ทันทีกับสิทธิ์ v1.1.0 เดิม ไม่ต้องรอเพิ่มสิทธิ์ 4 บรรทัด)
-const SQL_BASE = `SELECT
+const SQL_BASE = appt => `SELECT${appt}
   DATE_FORMAT(o.vstdttm,'%Y-%m-%d %H:%i') AS vstdttm,
   ${CLN_EXPR} AS cln,
   COALESCE(o.ovstost,0) AS ovstost,
@@ -516,13 +572,14 @@ const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FI
 /** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 4 บรรทัด */
 export async function buildJourney(q, from, to, onSkip = () => {}, report = null) {
   const until = new Date(Date.parse(to + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
+  const appt = report?.appt === null ? "" : APPT; // หน้า /details อ่านตารางนัดไม่ได้ในรอบนี้ Journey จึงไม่แยก แต่ส่วนอื่นยังทำงาน
   try {
-    const rows = await q(SQL_FULL, [from, to]);
+    const rows = await q(SQL_FULL(appt), [from, to]);
     return aggregateJourney(rows, { from, until, report, capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true } });
   } catch (e) {
     if (e.fatal || !isPermOrFieldErr(e)) throw e;
     onSkip("journey_full", e);
-    const rows = await q(SQL_BASE, [from, to]);
+    const rows = await q(SQL_BASE(appt), [from, to]);
     return aggregateJourney(rows, { from, until, report, capabilities: { hasTimeCols: false, hasLabDates: false, hasXrReq: false } });
   }
 }

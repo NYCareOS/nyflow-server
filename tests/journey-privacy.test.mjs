@@ -21,14 +21,14 @@ function rng(a) {
 const pad = x => String(x).padStart(2, "0"), hm = m => Math.floor(m / 60) * 100 + (m % 60), clock = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 
 function visits(seed, n, days = 1) {
-  const r = rng(seed);
+  const r = rng(seed), ra = rng(seed + 9e6); // สุ่มนัดแยกชุด
   return range(n).map(() => {
     const u = r(), cln = u < 0.4 ? "10100" : u < 0.65 ? "c0100" : u < 0.85 ? "20100" : UNITS[Math.floor(r() * 10)];
     const m = Math.min(1380, Math.floor(cln === "20100" ? r() * 1380 : 390 + Math.abs(r() + r() - 0.7) * 400));
     const d = addDays(TODAY, -Math.floor(r() * days)), hx = m + 5 + Math.floor(r() * 30), dr = hx + 10 + Math.floor(r() * r() * 160);
     const lab = r() < 0.4, xr = r() < 0.15, ok = x => x < 1439 && r() < 0.95;
     return {
-      vstdttm: `${d} ${clock(m)}`, cln, ovstost: r() < 0.8 ? 1 : [0, 3, 4, 2][Math.floor(r() * 4)],
+      vstdttm: `${d} ${clock(m)}`, cln, is_appt: +(ra() < (cln === "c0100" ? 0.8 : [0.05, 0.35, 0.6, 0.95][seed % 4])), ovstost: r() < 0.8 ? 1 : [0, 3, 4, 2][Math.floor(r() * 4)],
       nrxtime: ok(hx) ? hm(hx) : null, drxtime: ok(dr) ? hm(dr) : null, has_lab: +lab, has_xr: +xr,
       lab_srvtime: lab && ok(hx) ? hm(hx) : null, lab_approvetime: lab && ok(dr) ? String(hm(r() < 0.4 ? hx + 2 : dr)) : null,
       xr_rqttime: xr ? hm(hx) : null, xr_xrytime: xr && ok(dr) ? hm(dr) : null,
@@ -48,6 +48,7 @@ function details(rows, days) {
   const q = async sql => {
     if (/DATE_FORMAT\(o.vstdttm,'%Y-%m-%d'\) d, HOUR/.test(sql)) return group(x => ({ d: x.vstdttm.slice(0, 10), h: Number(x.vstdttm.slice(11, 13)), c: x.cln }));
     if (/THEN 'OPD'/.test(sql)) return group(x => ({ g: x.cln === "10100" ? "OPD" : x.cln === "20100" ? "ER" : "OTHER", s: x.ovstost }));
+    if (/FROM oapp/.test(sql)) return group(x => ({ d: x.vstdttm.slice(0, 10) })).map(x => ({ ...x, a: rows.filter(y => y.is_appt && y.vstdttm.startsWith(x.d)).length }));
     if (/JOIN lbbk/.test(sql)) return [{ v: has("has_lab"), r: has("has_lab"), t: has("has_lab") }];
     if (/JOIN xryrqt/.test(sql)) return [{ v: has("has_xr"), r: has("has_xr") }];
     if (/JOIN prsc/.test(sql)) return [{ v: rows.length, r: rows.length, t: has("rx_prtdttm") }];
@@ -60,10 +61,10 @@ const journey = (rows, report) => aggregateJourney(rows, { from: TODAY, until: T
 
 // ---- คนดูที่พยายามย้อนหา: เขียนแยกจากโค้ดจริง เห็นเฉพาะ JSON ที่ส่งออก ----
 const BANDS = { before08: h => h < 8, "08_10": h => h >= 8 && h < 10, "10_12": h => h >= 10 && h < 12, after12: h => h >= 12 };
-const ROUTES = ["no_dx", "lab_only", "xr_only", "lab_xr"], OUT = ["home", "admit", "refer", "open", "other"];
+const ROUTES = ["no_dx", "lab_only", "xr_only", "lab_xr"], TYPES = ["walkin", "appt"], OUT = ["home", "admit", "refer", "open", "other"];
 
 /** ช่วงที่เป็นไปได้ของแต่ละยอดจากรหัสที่แสดง แล้วบีบช่วงด้วยยอดรวมจนไม่ขยับ */
-function attack(res) {
+function attack(res, rep) {
   const R = new Map(), lines = [], masked = [];
   const put = (k, code) => { R.set(k, code === undefined || code === -2 ? [0, 1e6] : code === -1 ? [1, 4] : [code, code]); if (code === -1) masked.push(k); return k; };
   const units = res.clinics.filter(c => c.id !== "all");
@@ -84,6 +85,19 @@ function attack(res) {
       const fit = range(n[0] + 1).filter(y => { const p = (100 * y) / n[0]; return s.bound === 1 ? p >= s.pct : s.bound === -1 ? p <= s.pct : Math.abs(p - s.pct) <= (s.bound === 2 ? 5 : 1); });
       R.set(k(key), [Math.min(...fit), Math.max(...fit)]);
       if (s.bound === 0 && s.pct > 0 && s.pct < 100) masked.push(k(`${key}.no`));
+    }
+  }
+  const { split } = units.find(c => c.id === "10100");
+  if (split) {
+    const k = x => `10100.${x}`;
+    for (const t of TYPES) put(k(`${t}.n`), split[t].n);
+    lines.push([k("n"), TYPES.map(t => k(`${t}.n`))]);
+    // /details บอกยอดนัดทั้ง รพ.: ส่วนที่ไม่ใช่ OPD ก็เป็นกลุ่มที่ลบหาได้
+    if (rep) {
+      put("rest", undefined); put("rest.appt", undefined); put("rest.walkin", undefined); put("d.appt", rep.total.appt);
+      lines.push(["all.n", [k("n"), "rest"]], ["rest", ["rest.appt", "rest.walkin"]], ["d.appt", [k("appt.n"), "rest.appt"]]);
+      rep.appt.forEach(([n, a, w], i) => { put(`day${i}`, n); put(`day${i}.a`, a); put(`day${i}.w`, w); lines.push([`day${i}`, [`day${i}.a`, `day${i}.w`]]); });
+      lines.push(["d.appt", rep.appt.map((_, i) => `day${i}.a`)], ["all.n", rep.appt.map((_, i) => `day${i}`)]);
     }
   }
   lines.push(["all.n", units.map(c => `${c.id}.n`)]);
@@ -135,6 +149,13 @@ function assertFits(res, at, note) {
       assert.ok(at(k(`${b.id}.rxt`)) <= at(k(`${b.id}.n`)));
     }
     for (const x of ["pass", "over", "rxt"]) add(x, Object.keys(BANDS).map(b => `${b}.${x}`));
+    if (!c.split) continue;
+    for (const t of TYPES) {
+      const s = c.split[t];
+      fits(k(`${t}.n`), s.n); add(`${t}.rxt`, [`${t}.pass`, `${t}.over`]); ratio(s.rx120, k(`${t}.pass`), k(`${t}.over`));
+      for (const [st, key] of [[s.regToHx, "hx.yes"], [s.regToDr, "dr.yes"], [s.regToRx, "rxt"], [s.lab, "lab5"], [s.xr, "xrOk.yes"]]) { timed(st, k(`${t}.${key}`)); assert.ok(at(k(`${t}.${key}`)) <= at(k(`${t}.n`))); }
+    }
+    for (const x of ["n", "pass", "over", "rxt", "hx.yes", "dr.yes", "lab5", "xrOk.yes"]) add(x, TYPES.map(t => `${t}.${x}`));
   }
 }
 
@@ -216,6 +237,9 @@ for (const [n, days] of [[30, 1], [80, 1], [200, 1], [560, 7]]) test(`Journey ne
     assert.ok(shown === -2 || shown === (small(real) ? -1 : real), `other ${shown} จริง ${real}`);
 
     const S = await secureJourney(rows.map(rowToMetrics), rep);
+    const split = res.clinics.find(x => x.id === "10100").split;
+    assert.ok(split);
+    assert.deepEqual(attack(res, rep).filter(k => /\.(walkin|appt)\.n$/.test(k)), []);
     groups += S.list.length;
     for (const c of S.list.filter(c => c.proof)) for (const [cell, d] of c.proof.d) if (cell.known !== undefined && cell.known !== null) {
       const v = cell.v + d; // โลกอื่นต้องตรงกับหน้า /details ด้วย
@@ -236,4 +260,31 @@ test("hiding work gives the server time to answer other requests", async () => {
   await journey(rows, rep);
   clearInterval(tick);
   assert.ok(gap < 2000, `ค้าง ${Math.round(gap)} ms`);
+});
+
+test("OPD แยก walk-in กับมาตามนัด: สองฝั่งรวมกันได้ทั้งหมด และกลุ่มเล็กลบหาไม่ได้", async () => {
+  const at = (n, is_appt, late = 0) => range(n).map(i => ({ vstdttm: `${TODAY} 08:00`, cln: "10100", ovstost: 1, is_appt, nrxtime: 810, drxtime: is_appt ? 830 : 900, has_lab: 0, has_xr: 0, rx_prtdttm: `${TODAY} ${i < late ? "10:30" : "09:00"}` }));
+  const opd = async (rows, rep) => (await journey(rows, rep)).clinics.find(c => c.id === "10100");
+  const both = await opd([...at(20, 0, 8), ...at(12, 1, 6)]);
+  assert.deepEqual([both.n, both.split.walkin.n, both.split.appt.n], [32, 20, 12]);
+  assert.deepEqual([both.split.walkin.hxToDr.med, both.split.appt.hxToDr.med], [50, 20]);
+  assert.deepEqual([both.split.walkin.rx120.pct, both.split.appt.rx120.pct], [60, 50]);
+  // 32 - 29 = 3 ต้องหาไม่ได้
+  const few = await opd([...at(29, 0), ...at(3, 1)]);
+  assert.equal(few.split.appt.n, -1);
+  assert.ok([few.n, few.split.walkin.n].includes(-2));
+  assert.equal(few.split.appt.hxToDr.med, null);
+  // หน่วยอื่นไม่แยก และเมื่ออ่านข้อมูลนัดไม่ได้ต้องไม่เดาว่าเป็น walk-in ทั้งหมด
+  assert.equal((await journey(at(20, 0))).clinics.find(c => c.id === "c0100").split, null);
+  assert.equal((await opd(at(20, undefined))).split, null);
+  // ไม่มีใครมีนัดเลย: แสดงเลขศูนย์ได้
+  assert.equal((await opd(at(20, 0))).split.appt.n, 0);
+});
+
+test("ยอดนัดในหน้า /details ลบกับ OPD แล้วต้องไม่บอกกลุ่มนัดเล็กของหน่วยอื่น", async () => {
+  const at = (n, cln, is_appt) => range(n).map(() => ({ vstdttm: `${TODAY} 08:00`, cln, ovstost: 1, is_appt, nrxtime: 810, drxtime: 830, has_lab: 0, has_xr: 0, rx_prtdttm: `${TODAY} 09:00` }));
+  const rows = [...at(30, "10100", 0), ...at(20, "10100", 1), ...at(3, "c0100", 1), ...at(25, "c0100", 0)];
+  const rep = await details(rows, 1), { split } = (await journey(rows, rep)).clinics.find(c => c.id === "10100");
+  assert.equal(rep.total.appt, 23);
+  assert.equal(split.appt.n, -2); // 23 - 20 = 3 คนของ NCD
 });

@@ -298,6 +298,9 @@ select {
 /* แกนเวลา 0-120 นาที (หน้า Journey) */
 .waits th[scope="row"] { font-size: 14px; color: var(--ink); background: none; text-align: left; }
 .waits th small { display: block; font-weight: 400; }
+.waits .step { display: flex; align-items: center; gap: 8px; }
+.waits .ics { display: inline-flex; flex: none; gap: 3px; width: 39px; color: var(--mut); }
+.waits .ics svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .waits th a, .head > a { color: var(--brand); }
 .waits .grp th { text-align: left; color: var(--ink); font-weight: 700; padding-top: 14px; background: none; }
 .waits .l { text-align: left; }
@@ -362,6 +365,8 @@ select {
   border-radius: 7px;
   cursor: pointer;
 }
+.type-pick { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 0 0 12px; }
+.type-pick .seg { background: #dde6eb; }
 .seg button[aria-pressed="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 2px rgba(16, 46, 66, 0.12); }
 
 /* Station Flow Cards */
