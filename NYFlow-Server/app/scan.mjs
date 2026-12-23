@@ -45,12 +45,12 @@ export function assertScanReport(r) {
   }
 }
 
-function writeSafe(file, data) {
+export function writeSafe(file, data) {
   const tmp = file + ".tmp", fd = fs.openSync(tmp, "w", 0o600);
   try { fs.writeSync(fd, JSON.stringify(data)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); } // ลงดิสก์จริงก่อนตอบกล่อง
   fs.renameSync(tmp, file);
 }
-const readJson = (file, empty) => {
+export const readJson = (file, empty) => {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code === "ENOENT") return empty; throw e; } // ไฟล์เสียต้องหยุด ไม่ใช่เริ่มใหม่ทับ
 };
 
@@ -154,26 +154,29 @@ function createFeed(room, now) {
   let last = 0, events = [], fault = {};
   const boot = randomUUID();
   return {
-    add(status) {
-      if (COLOR[status] === "red") { if (now() - (fault[status] ?? -Infinity) < MIN) return; fault[status] = now(); }
-      events = [...events, { id: ++last, color: COLOR[status], sound: room === "er" && status === "saved" ? "er_saved" : status }].slice(-50);
+    add(status, box = null) {
+      const f = status + (box ?? "");
+      if (COLOR[status] === "red") { if (now() - (fault[f] ?? -Infinity) < MIN) return; fault[f] = now(); }
+      events = [...events, { id: ++last, color: COLOR[status], sound: room === "er" && status === "saved" ? "er_saved" : status, box }].slice(-50);
     },
-    since: id => ({ boot_id: boot, room, last_id: last, events: events.filter(e => e.id > id) }),
+    // only = จอนี้ผูกกับกล่องไหนบ้าง (ไม่ใส่ = ทั้งห้อง)
+    since: (id, only) => ({ boot_id: boot, room, last_id: last, events: events.filter(e => e.id > id && (!only || only.has(e.box))).map(({ box, ...e }) => e) }),
   };
 }
 
 export const goodKey = k => /^[\x21-\x7e]{16,128}$/.test(k || "");
 const digest = s => createHash("sha256").update(String(s || "")).digest();
-const readBody = req => new Promise((ok, fail) => {
+export const readBody = req => new Promise((ok, fail) => {
   const parts = []; let size = 0;
   req.on("data", c => { size += c.length; if (size > 16384) { fail(new Error("too large")); req.pause(); } else parts.push(c); });
   req.on("end", () => { try { ok(JSON.parse(Buffer.concat(parts).toString("utf8"))); } catch { ok(null); } });
   req.on("error", fail); req.on("aborted", () => fail(new Error("aborted")));
 });
 
-/** rooms: {pharmacy:{key, ips:[], screens:[]}, er:{...}} ห้องมาจาก IP ของกล่อง ไม่เชื่อชื่อจุดที่กล่องส่งมา */
-export function createScanServer({ rooms, store, log = () => {}, degraded = () => false, now = Date.now }) {
-  const feeds = Object.fromEntries(Object.keys(rooms).map(r => [r, createFeed(r, now)]));
+/** boxes = ทะเบียนกล่อง (boxes.mjs) ตรวจก่อน ถ้ารหัสไม่อยู่ในทะเบียนจึงใช้ค่า RX_ และ ER_ จาก .env
+ *  rooms: {pharmacy:{key, ips:[], screens:[]}, er:{...}} ห้องมาจาก IP ของกล่อง ไม่เชื่อชื่อจุดที่กล่องส่งมา */
+export function createScanServer({ rooms, boxes = null, store, log = () => {}, degraded = () => false, now = Date.now }) {
+  const feeds = Object.fromEntries(ROOMS.map(r => [r, createFeed(r, now)]));
   const warned = new Map(); // ห้อง -> เวลาที่เตือนเรื่อง IP ล่าสุด
   const server = http.createServer(async (req, res) => {
     const send = (code, body) => {
@@ -184,20 +187,28 @@ export function createScanServer({ rooms, store, log = () => {}, degraded = () =
     };
     const ip = (req.socket.remoteAddress || "").replace(/^::ffff:/, ""), url = new URL(req.url, "http://x"), route = `${req.method} ${url.pathname}`;
     if (route === "GET /api/notify") {
-      const mine = Object.keys(rooms).filter(r => rooms[r].screens.includes(ip)), want = url.searchParams.get("room"), room = want ? mine.find(r => r === want) : mine[0];
+      const own = boxes?.screen(ip), mine = own ? own.rooms : Object.keys(rooms).filter(r => rooms[r].screens.includes(ip)), want = url.searchParams.get("room"), room = want ? mine.find(r => r === want) : mine[0];
       if (!room) return send(403, { ok: false });
-      return send(200, feeds[room].since(Math.max(0, Number(url.searchParams.get("since")) || 0)));
+      return send(200, feeds[room].since(Math.max(0, Number(url.searchParams.get("since")) || 0), own?.ids));
     }
-    const room = Object.keys(rooms).find(r => rooms[r].ips.includes(ip));
-    if (!room && route === "POST /api/dispense") {
-      // กล่องทิ้งสแกนเมื่อได้ 403 แต่เก็บไว้ส่งใหม่เมื่อได้ 401 กล่องที่ IP เปลี่ยนจึงต้องได้ 401 (ไม่บันทึกและไม่บอกว่ารหัสถูกไหม)
-      const owner = Object.keys(rooms).find(r => goodKey(rooms[r].key) && timingSafeEqual(digest(req.headers["x-scanner-key"]), digest(rooms[r].key))) ?? null;
-      if (owner) feeds[owner].add("key_rejected"); // รหัสถูกแต่ IP ไม่ตรง: เตือนที่จอของห้องนั้น
-      if (now() - (warned.get(owner) ?? -Infinity) >= MIN) { warned.set(owner, now()); log("scan_ip_rejected", { ip, room: owner }); }
+    const sent = req.headers["x-scanner-key"], hit = sent ? boxes?.match(ip, sent) : null, envRoom = Object.keys(rooms).find(r => rooms[r].ips.includes(ip));
+    const box = hit?.box ?? boxes?.at(ip), scanning = route === "POST /api/dispense";
+    if (hit?.deny) boxes.fault(box, hit.deny, ip);
+    if (!hit && !envRoom) {
+      if (!box) boxes?.stranger(ip);
+      else if (sent) boxes.fault(box, "key");
+    }
+    // กล่องทิ้งสแกนเมื่อได้ 403 แต่เก็บไว้ส่งใหม่เมื่อได้ 401 กล่องที่ยังไม่ผ่านทะเบียนจึงต้องได้ 401
+    if (scanning && (hit ? hit.deny : !envRoom)) {
+      const owner = box ? null : Object.keys(rooms).find(r => goodKey(rooms[r].key) && timingSafeEqual(digest(sent), digest(rooms[r].key))) ?? null;
+      if (box) feeds[box.room].add("key_rejected", box.id);
+      else if (owner) feeds[owner].add("key_rejected"); // กล่องใน .env ที่รหัสถูกแต่ IP เปลี่ยน
+      if (!box && now() - (warned.get(owner) ?? -Infinity) >= MIN) { warned.set(owner, now()); log("scan_ip_rejected", { ip, room: owner }); }
       return send(401, { ok: false, reason: "scanner_key_rejected" });
     }
-    if (!room) return send(403, { ok: false, error: "IP นี้ไม่ได้รับอนุญาต" });
-    const { key } = rooms[room], keyOk = goodKey(key) && timingSafeEqual(digest(req.headers["x-scanner-key"]), digest(key));
+    if (hit ? hit.deny === "ip" : !envRoom && !box) return send(403, { ok: false, error: "IP นี้ไม่ได้รับอนุญาต" });
+    const room = hit ? box.room : envRoom ?? box.room, key = hit || !envRoom ? sent || "x".repeat(16) : rooms[envRoom].key;
+    const keyOk = hit ? !hit.deny : Boolean(envRoom) && goodKey(key) && timingSafeEqual(digest(sent), digest(key));
     if (route === "GET /health") return send(200, { mode: "scan_only", status: degraded() ? "degraded" : "ok" });
     if (route === "POST /api/scanner/check") {
       const reply = (code, result) => send(code, { check: "rx1", result });
@@ -206,18 +217,20 @@ export function createScanServer({ rooms, store, log = () => {}, degraded = () =
       try { store.check(); } catch { return reply(503, "not_ready"); }
       return reply(200, "ready");
     }
-    if (route !== "POST /api/dispense") return send(404, { ok: false });
+    if (!scanning) return send(404, { ok: false });
     if (!keyOk) {
       feeds[room].add("key_rejected");
       return goodKey(key) ? send(401, { ok: false, reason: "scanner_key_rejected" }) : send(503, { ok: false, reason: "scanner_key_not_set" });
     }
     try {
       const r = store.record(room, await readBody(req));
-      if (!r.retry) feeds[room].add(r.payload.status);
+      if (!r.retry) feeds[room].add(r.payload.status, hit && box.id);
+      if (hit) boxes.ok(box);
       send(r.http, r.payload);
     } catch (e) { // ตอบ 503 ให้กล่องเก็บไว้แล้วส่งใหม่เอง
       log("scan_save_failed", { room, code: e.code || "UNKNOWN" });
-      feeds[room].add("error");
+      feeds[room].add("error", hit && box.id);
+      if (hit) boxes.fault(box, "save");
       send(503, { ok: false, status: "error", saved: 0 });
     }
   });

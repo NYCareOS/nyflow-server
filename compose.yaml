@@ -68,6 +68,8 @@ services:
       ER_ALLOWED_IP: ${ER_ALLOWED_IP:-}
       ER_SCREEN_IP: ${ER_SCREEN_IP:-}
       ER_SCANNER_KEY: ${ER_SCANNER_KEY:-}
+      SCAN_ADMINS: ${SCAN_ADMINS:-}
+      SCAN_VIEWERS: ${SCAN_VIEWERS:-}
   link-db:
     <<: *pg
     profiles: [link]

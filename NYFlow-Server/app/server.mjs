@@ -4,7 +4,8 @@ import fs from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { withReadOnly } from "./db.mjs";
 import { buildReport, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
-import { ROOMS, goodKey, createStore, createScanServer, scanView } from "./scan.mjs";
+import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView } from "./scan.mjs";
+import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
 import { thai, minsSince, replicaLag, statusOf, healthWord } from "./health.mjs";
 
@@ -35,7 +36,9 @@ const scanRooms = Object.fromEntries(ROOMS.map((r, i) => { const p = ["RX", "ER"
   if (!x.ips.length && (x.key || x.screens.length)) stop(`ใส่ ${x.p}_ALLOWED_IP (IP ของกล่อง) ด้วย`);
   return x.ips.length;
 }));
-const scanOn = Object.keys(scanRooms).length > 0;
+let people;
+try { people = createPeople(env.SCAN_ADMINS, env.SCAN_VIEWERS, env.VIEW_PASSWORD); } catch (e) { stop(e.message); }
+const scanOn = people.on || Object.keys(scanRooms).length > 0; // ใส่ SCAN_ADMINS อย่างเดียวก็เปิดได้ แล้วเพิ่มกล่องจากหน้าเว็บ
 // ใน Docker คำขอจากเครื่องตัวเองมาเป็น IP gateway ของ Docker ไม่ใช่ 127.0.0.1 ค่านี้จึงไม่ตรงกับกล่องจริงเลย
 for (const x of Object.values(scanRooms)) if (x.ips.some(ip => ip.startsWith("127."))) console.warn(`คำเตือน: ${x.p}_ALLOWED_IP เป็น 127.x กล่องสแกนจะถูกปฏิเสธทุกครั้ง ให้ใส่ IP จริงของกล่อง`);
 const pendingHours = num("SCAN_PENDING_HOURS", 24, 1);
@@ -118,9 +121,11 @@ let scan = null, scanFailed = false;
 if (scanOn) try { // ตัวรับสแกนมีปัญหาต้องไม่พาหน้าเว็บยอดรวมล้ม
   const store = createStore({ dir: "/data", pendingHours });
   const matching = startMatching({ store, log, withDb: work => withReadOnly(scanDb, work) });
-  createScanServer({ rooms: scanRooms, store, log, degraded: matching.failing })
+  const boxes = createBoxes({ dir: "/data", log, envIps: Object.values(scanRooms).flatMap(x => x.ips) });
+  if (people.on) { const look = () => boxes.probe().catch(() => {}).finally(() => setTimeout(look, 3e4)); look(); }
+  createScanServer({ rooms: scanRooms, boxes, store, log, degraded: matching.failing })
     .on("error", e => { scanFailed = true; log("scan_listen_failed", { code: e.code || "UNKNOWN" }); }).listen(8090, () => log("scan_started", { rooms: Object.keys(scanRooms) }));
-  scan = { store, matching };
+  scan = { store, matching, boxes };
 } catch (e) { scanFailed = true; log("scan_start_failed", { code: e.code || "UNKNOWN" }); }
 const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.failing() ? "degraded" : "ok";
 
@@ -131,9 +136,32 @@ const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "te
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
+// /boxes.css คือ app.css เดิม แต่เปิดด้วยรหัสของหน้านี้ เพราะคนที่ใช้อาจไม่มีรหัสดู Dashboard
+const boxFiles = { "/boxes": ["boxes.html", "text/html"], "/boxes.js": ["boxes.js", "text/javascript"], "/boxes.css": ["app.css", "text/css"] };
+// หน้าจัดการกล่อง: สิทธิ์แยกจากรหัสดูหน้าเว็บ ปิดสนิทเมื่อไม่ได้ตั้ง SCAN_ADMINS
+function boxPages(req, path, send) {
+  const json = (code, x) => send(code, "application/json", JSON.stringify(x));
+  if (!people.on) return send(404, "text/plain", "ไม่พบหน้า");
+  const who = people.who(req.headers.authorization);
+  if (who === false) return send(429, "text/plain", "ใส่รหัสผิดหลายครั้ง รอ 1 นาทีแล้วลองใหม่", { "Retry-After": "60" });
+  if (!who) return send(401, "text/plain", "หน้านี้ใช้ชื่อและรหัสของหน้าจัดการกล่อง", { "WWW-Authenticate": 'Basic realm="NYFlow boxes", charset="UTF-8"' });
+  if (!scan) return json(503, { error: "ตัวรับสแกนยังไม่ทำงาน ดู log ของระบบ" });
+  if (boxFiles[path]) return req.method === "GET" ? send(200, boxFiles[path][1], fs.readFileSync(new URL(boxFiles[path][0], PUB))) : send(405, "text/plain", "GET only");
+  if (req.method === "GET") return json(200, { who: who.name, admin: who.admin, now: Date.now(), ...scan.boxes.view(who.admin) });
+  if (!who.admin) return json(403, { error: "บัญชีนี้ดูได้อย่างเดียว ถ้าต้องแก้ให้แจ้ง IT" });
+  // หัวนี้เว็บอื่นส่งแทนผู้ดูแลไม่ได้ (เบราว์เซอร์ต้องขออนุญาตก่อน และระบบไม่อนุญาต)
+  if (req.method !== "POST" || req.headers["x-nyflow-boxes"] !== "1") return json(405, { error: "คำขอไม่ถูกต้อง" });
+  readBody(req).then(body => {
+    const r = scan.boxes.change(who.name, body);
+    log("box_changed", { who: who.name, action: body.action, id: r.id });
+    json(200, r);
+  }).catch(e => { if (!(e instanceof BoxError)) log("box_change_failed", { code: e.code || "UNKNOWN" }); json(e instanceof BoxError ? 400 : 503, { error: e instanceof BoxError ? e.message : "บันทึกไม่ได้ ยังไม่มีอะไรเปลี่ยน" }); });
+}
+
 http.createServer((req, res) => {
   const send = (code, type, body, extra) => { res.writeHead(code, { ...head, "Content-Type": type + "; charset=utf-8", ...extra }); res.end(body); };
   const path = req.url.split("?")[0];
+  if (boxFiles[path] || path === "/api/boxes") return boxPages(req, path, send);
   if (req.method !== "GET") return send(405, "text/plain", "GET only");
   if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: healthWord(s, state.today), fetchedAt: s.fetchedAt, scan: scanHealth() })); }
   if (path === "/" || path === "/overview.js" || path === "/api/overview") {
@@ -145,7 +173,7 @@ http.createServer((req, res) => {
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
-  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), Object.keys(scanRooms), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}) }));
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}) }));
   if (Object.hasOwn(files, path)) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
   send(404, "text/plain", "ไม่พบหน้า");
 }).listen(8080, () => { log("started"); fetchAll(); });
