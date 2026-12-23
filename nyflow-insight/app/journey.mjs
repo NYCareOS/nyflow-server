@@ -124,14 +124,25 @@ export function statsOf(values) {
   return { n, med, p25, p75, iqr: p75 - p25, p80 };
 }
 
-/** คำนวณสัดส่วนผ่านเป้า สธ. ≤120 นาที พร้อมซ่อนกลุ่มเล็ก n < 5 */
+/**
+ * สัดส่วนผ่านเป้า สธ. ≤120 นาที เป็นจำนวนเต็มเสมอ (assertAggregate ไม่รับทศนิยม)
+ * bound: 0 = ค่าจริงปัดเศษ, 1 = "อย่างน้อย pct", -1 = "ไม่เกิน pct"
+ * เมื่อฝั่งเกินหรือฝั่งผ่านมี 1-4 ราย pct คิดจาก n อย่างเดียว จึงคำนวณย้อนหาจำนวนจริงไม่ได้
+ * over: -1 = มี 1-4 ราย, -2 = ซ่อนเพิ่ม เพราะ n - over จะบอกจำนวนฝั่งผ่านที่มี 1-4 ราย
+ */
 export function pass120Of(values) {
   const clean = values.filter(v => Number.isFinite(v) && v >= 0 && v < 1e5);
-  if (clean.length === 0) return { pct: null, over: 0 };
-  if (clean.length < 5) return { pct: null, over: -1 };
-  const over = clean.filter(v => v > 120).length;
-  const pass = clean.length - over;
-  return { pct: Math.round((1000 * pass) / clean.length) / 10, over: mask(over) };
+  const n = clean.length;
+  if (n === 0) return { pct: null, bound: 0, over: 0 };
+  if (n < 5) return { pct: null, bound: 0, over: -1 };
+  const over = clean.filter(v => v > 120).length, pass = n - over;
+  if (over === 0) return { pct: 100, bound: 0, over };
+  if (pass === 0) return { pct: 0, bound: 0, over };
+  if (n < 9) return { pct: null, bound: 0, over: -2 }; // กลุ่ม 5-8 ราย ขอบเขตแคบจนเดาจำนวนได้
+  if (over < 5) return { pct: Math.floor((100 * (n - 4)) / n), bound: 1, over: -1 };
+  if (pass < 5) return { pct: Math.ceil(400 / n), bound: -1, over: -2 };
+  // ปัดเศษแล้วต้องไม่กลายเป็น 0% หรือ 100% ทั้งที่มีทั้งสองฝั่ง
+  return { pct: Math.min(99, Math.max(1, Math.round((100 * pass) / n))), bound: 0, over };
 }
 
 export function bandOfHour(hour) {

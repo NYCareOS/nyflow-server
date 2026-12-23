@@ -3,9 +3,12 @@ const $ = i => document.getElementById(i);
 const f = n => n === null || n === undefined ? "—" : n === -2 ? "ซ่อน" : n < 0 ? "&lt;5" : n.toLocaleString("en-US");
 const p = (a, b) => a === null || b === null || a < 0 || b < 0 ? "ซ่อน" : b ? Math.round(100 * a / b) + "%" : "—";
 const covPct = (v, a) => v === null || a === null || v < 0 || a < 0 || !a ? null : Math.round((1000 * v) / a) / 10;
-const pctCol = pct => pct == null ? "#94a3b8" : pct >= 80 ? "#146c3a" : pct >= 50 ? "#b45309" : "#9f1f17";
-const passClsOf = pct => pct == null ? "" : pct >= 80 ? "good" : pct < 50 ? "bad" : "warn";
-const passBar = pct => pct == null ? '<span class="mut">—</span>' : `<span class="bar-wrap"><span class="bar-bg"><span class="bar-fill" style="width:${Math.min(100, pct)}%;background:${pctCol(pct)}"></span></span><b>${pct}%</b></span>`;
+// สัดส่วนผ่านเป้า: bound 1 = อย่างน้อย, -1 = ไม่เกิน (กลุ่มย่อย 1-4 ครั้งไม่บอกค่าตรง)
+const passTxt = x => x?.pct == null ? "—" : `${x.bound > 0 ? "≥" : x.bound < 0 ? "≤" : ""}${x.pct}%`;
+// ให้สีเฉพาะเมื่อขอบเขตที่รู้พอจะตัดสินได้ เช่น "≥43%" อาจดีหรือแย่ก็ได้
+const passClsOf = x => x?.pct == null ? "" : x.bound > 0 ? (x.pct >= 80 ? "good" : "") : x.bound < 0 ? (x.pct < 50 ? "bad" : "") : x.pct >= 80 ? "good" : x.pct < 50 ? "bad" : "warn";
+const passCol = x => ({ good: "#146c3a", warn: "#b45309", bad: "#9f1f17" })[passClsOf(x)] || "#94a3b8";
+const passBar = x => x?.pct == null ? '<span class="mut">—</span>' : `<span class="bar-wrap"><span class="bar-bg"><span class="bar-fill" style="width:${Math.min(100, x.pct)}%;background:${passCol(x)}"></span></span><b>${passTxt(x)}</b></span>`;
 
 function bnFlags(c) {
   const drHot = (c.overall.hxToDr.med ?? 0) >= 50 || (c.overall.regToDr.med ?? 0) >= 90;
@@ -82,7 +85,7 @@ function stepperHTML(c) {
   const regDr = c.overall.regToDr;
   const labGe5 = c.lab.geFive;
   const postLab = c.bottlenecks?.postLabMed;
-  const passPct = c.overall.pass120?.pct;
+  const pass = c.overall.pass120;
   const { drHot, labHot, labCause } = bnFlags(c);
   const v = st => st && st.med !== null ? f(st.med) : (st && st.n < 0 ? "&lt;5" : "—");
   const p80 = st => st && st.p80 !== null ? `P80 ${f(st.p80)} น.` : "รอข้อมูล ≥5";
@@ -92,7 +95,7 @@ function stepperHTML(c) {
     <div class="step-arrow">→</div>
     <div class="step-item"><div class="step-circle ${drHot ? "hot" : ""}">${drHot ? '<span class="step-badge">จุดติดตาม</span>' : ""}<b>${v(hxDr)}</b><span>นาที</span></div><div class="step-name">ซักประวัติ → พบแพทย์</div><div class="step-meta">${p80(hxDr)}</div></div>
     <div class="step-arrow">=</div>
-    <div class="step-item"><div class="step-circle total"><b>${v(regDr)}</b><span>นาที</span></div><div class="step-name">ลงทะเบียน → พบแพทย์</div><div class="step-meta">${passPct != null ? `≤120 น. ${passPct}%` : p80(regDr)}</div></div>
+    <div class="step-item"><div class="step-circle total"><b>${v(regDr)}</b><span>นาที</span></div><div class="step-name">ลงทะเบียน → พบแพทย์</div><div class="step-meta">${pass?.pct != null ? `≤120 น.: ${passTxt(pass)}` : p80(regDr)}</div></div>
     <div class="step-arrow">→</div>
     <div class="step-item"><div class="step-circle scan"><b>Scan</b><span>ห้องยา</span></div><div class="step-name">รับยาจริง (HiwinScan)</div><div class="step-meta">แยกจากยอดถึงแพทย์</div></div>
   </div>
@@ -160,7 +163,7 @@ function drawSankey(c) {
 
 function drawStations(c) {
   const { drHot, labHot, labCause } = bnFlags(c);
-  const passPct = c.overall.pass120?.pct;
+  const pass = c.overall.pass120;
   const drCov = covPct(c.overall.regToDr.n, c.n);
   const noDxN = c.flow.routes?.no_dx ?? 0;
   const labN = c.lab.total ?? 0;
@@ -188,7 +191,7 @@ function drawStations(c) {
     </g>`;
   };
 
-  const regSub = passPct != null ? `ถึงแพทย์ ≤120 น. ${passPct}%` : "ยอดรวม Zero-PII";
+  const regSub = pass?.pct != null ? `ถึงแพทย์ ≤120 น.: ${passTxt(pass)}` : "ยอดรวม Zero-PII";
   const hxMain = c.overall.regToHx.med != null ? `P50 ${f(c.overall.regToHx.med)} น.` : (c.overall.regToHx.n < 0 ? "&lt;5" : "—");
   const hxSub = c.overall.regToHx.p80 != null ? `P80 ${f(c.overall.regToHx.p80)} น.` : "รอข้อมูล ≥5";
   const labMain = c.lab.geFive.med != null ? `P50 ${f(c.lab.geFive.med)} น.` : (c.lab.geFive.n < 0 ? "&lt;5" : "—");
@@ -255,12 +258,12 @@ function buildRules(J) {
   for (const c of J.clinics) {
     if (c.id === "all" || c.erRetrospective) continue;
     const b08 = c.bands.find(b => b.id === "before08");
-    if (b08 && b08.pass120?.pct != null && b08.pass120.pct < 50) {
+    if (b08 && passClsOf(b08.pass120) === "bad") {
       rules.push({
         sev: "high",
         badge: "เร่งด่วน",
         title: `${c.label} มาก่อน 08:00 น. กระจุกหนัก`,
-        desc: `ผ่านเป้า ≤120 น. เพียง ${b08.pass120.pct}% (P50 ${f(b08.regToDr.med)} น., n=${f(b08.n)}) · แนะนำเหลื่อมเวลานัดและเจาะเลือดล่วงหน้า`,
+        desc: `ผ่านเป้า ≤120 น. เพียง ${passTxt(b08.pass120)} (P50 ${f(b08.regToDr.med)} น., n=${f(b08.n)}) · แนะนำเหลื่อมเวลานัดและเจาะเลือดล่วงหน้า`,
       });
     }
     if (c.bottlenecks?.labDeltaHx != null && c.bottlenecks.labDeltaHx >= 25) {
@@ -299,7 +302,7 @@ function buildRules(J) {
 }
 
 function unitView(c, span) {
-  const pass = c.overall.pass120?.pct;
+  const pass = c.overall.pass120;
   const over = c.overall.pass120?.over;
   const passCls = passClsOf(pass);
   const b08 = c.bands.find(b => b.id === "before08");
@@ -308,9 +311,9 @@ function unitView(c, span) {
 
   return `
     <div class="kpis">
-      <div class="kpi ${passCls}"><span>พบแพทย์ใน 120 น. (ยังไม่รวมรับยา)</span><b>${pass != null ? pass + "%" : "—"}</b><small>ทั้งหมด ${f(c.n)} ครั้ง${over > 0 ? ` (เกิน 120 น. ${f(over)})` : ""}</small></div>
+      <div class="kpi ${passCls}"><span>พบแพทย์ใน 120 น. (ยังไม่รวมรับยา)</span><b>${passTxt(pass)}</b><small>ทั้งหมด ${f(c.n)} ครั้ง${over > 0 || pass?.bound > 0 ? ` (เกิน 120 น. ${f(over)})` : ""}</small></div>
       <div class="kpi teal"><span>ลงทะเบียน → พบแพทย์</span><b>${c.overall.regToDr.med != null ? f(c.overall.regToDr.med) + " น." : (c.overall.regToDr.n < 0 ? "&lt;5" : "—")}</b><small>${c.overall.regToDr.p80 != null ? `P25–P75: ${f(c.overall.regToDr.p25)}–${f(c.overall.regToDr.p75)} · P80: ${f(c.overall.regToDr.p80)} น.` : span}</small></div>
-      <div class="kpi"><span>มาก่อน 08:00 น.</span><b>${b08?.regToDr?.med != null ? f(b08.regToDr.med) + " น." : (b08?.n < 0 ? "&lt;5" : "—")}</b><small>${b08?.pass120?.pct != null ? `พบแพทย์ ≤120 น. ${b08.pass120.pct}% (n=${f(b08.n)})` : `n=${f(b08?.n ?? 0)}`}</small></div>
+      <div class="kpi"><span>มาก่อน 08:00 น.</span><b>${b08?.regToDr?.med != null ? f(b08.regToDr.med) + " น." : (b08?.n < 0 ? "&lt;5" : "—")}</b><small>${b08?.pass120?.pct != null ? `พบแพทย์ ≤120 น.: ${passTxt(b08.pass120)} (n=${f(b08.n)})` : `n=${f(b08?.n ?? 0)}`}</small></div>
       <div class="kpi"><span>ภาระเมื่อสั่งแล็บ</span><b>${fmtDelta(bn.labDeltaHx)}</b><small>${bn.postLabMed != null ? `หลังผลออกรอแพทย์ต่อ ${f(bn.postLabMed)} น.` : "รอข้อมูล ≥5 ครั้งต่อเส้นทาง"}</small></div>
     </div>
 
@@ -328,7 +331,7 @@ function unitView(c, span) {
             `<strong>${BAND_LABEL[b.id]}</strong>`,
             f(b.n),
             fmtStat(b.regToDr),
-            passBar(b.pass120?.pct),
+            passBar(b.pass120),
           ])
         )}
       </div>
@@ -365,14 +368,15 @@ function syncNav(J) {
   const opd = J?.clinics?.find(x => x.id === "10100");
   const ncd = J?.clinics?.find(x => x.id === "c0100");
   const tagOpd = $("tagOpd"), tagNcd = $("tagNcd");
-  const setTag = (el, pct) => {
+  const setTag = (el, pass) => {
     if (!el) return;
-    el.textContent = pct != null ? `${pct}%` : "";
-    el.className = "sb-tag" + (pct == null ? "" : pct >= 80 ? " ok" : pct < 50 ? " warn" : "");
-    el.title = pct != null ? "สัดส่วนพบแพทย์ภายใน 120 นาที (ยังไม่รวมรับยา)" : "";
+    const cls = passClsOf(pass);
+    el.textContent = pass?.pct != null ? passTxt(pass) : "";
+    el.className = "sb-tag" + (cls === "good" ? " ok" : cls === "bad" ? " warn" : "");
+    el.title = pass?.pct != null ? "สัดส่วนพบแพทย์ภายใน 120 นาที (ยังไม่รวมรับยา)" : "";
   };
-  setTag(tagOpd, opd?.overall?.pass120?.pct);
-  setTag(tagNcd, ncd?.overall?.pass120?.pct);
+  setTag(tagOpd, opd?.overall?.pass120);
+  setTag(tagNcd, ncd?.overall?.pass120);
 }
 
 function draw() {
@@ -396,15 +400,15 @@ function draw() {
   let html = "";
 
   if (view === "hosp") {
-    const opdPass = opd?.overall?.pass120?.pct;
-    const ncdPass = ncd?.overall?.pass120?.pct;
+    const opdPass = opd?.overall?.pass120;
+    const ncdPass = ncd?.overall?.pass120;
     const rules = buildRules(J);
     html = `
       ${capBanner}
       <div class="kpis">
         <div class="kpi teal"><span>รับบริการทั้งหมด (${live ? "วันนี้" : "7 วัน"})</span><b>${f(all.n)} ครั้ง</b><small>${span} · Zero-PII</small></div>
-        <div class="kpi ${passClsOf(opdPass)}"><span>OPD พบแพทย์ใน 120 น.</span><b>${opdPass != null ? opdPass + "%" : "—"}</b><small>${opd?.overall?.regToDr?.med != null ? `P50 ${f(opd.overall.regToDr.med)} น. · P80 ${f(opd.overall.regToDr.p80)} น.` : `ทั้งหมด ${f(opd?.n ?? 0)} ครั้ง`}</small></div>
-        <div class="kpi ${passClsOf(ncdPass)}"><span>NCD พบแพทย์ใน 120 น.</span><b>${ncdPass != null ? ncdPass + "%" : "—"}</b><small>${ncd?.overall?.regToDr?.med != null ? `P50 ${f(ncd.overall.regToDr.med)} น. · P80 ${f(ncd.overall.regToDr.p80)} น.` : `ทั้งหมด ${f(ncd?.n ?? 0)} ครั้ง`}</small></div>
+        <div class="kpi ${passClsOf(opdPass)}"><span>OPD พบแพทย์ใน 120 น.</span><b>${passTxt(opdPass)}</b><small>${opd?.overall?.regToDr?.med != null ? `P50 ${f(opd.overall.regToDr.med)} น. · P80 ${f(opd.overall.regToDr.p80)} น.` : `ทั้งหมด ${f(opd?.n ?? 0)} ครั้ง`}</small></div>
+        <div class="kpi ${passClsOf(ncdPass)}"><span>NCD พบแพทย์ใน 120 น.</span><b>${passTxt(ncdPass)}</b><small>${ncd?.overall?.regToDr?.med != null ? `P50 ${f(ncd.overall.regToDr.med)} น. · P80 ${f(ncd.overall.regToDr.p80)} น.` : `ทั้งหมด ${f(ncd?.n ?? 0)} ครั้ง`}</small></div>
         <div class="kpi"><span>ฉุกเฉิน ER</span><b>${f(er?.n ?? 0)} ครั้ง</b><small>แยกวิธีคิดจาก OPD (กดเมนู ER)</small></div>
       </div>
       <div class="card">
@@ -419,7 +423,7 @@ function draw() {
               x.overall.hxToDr.med != null ? `${f(x.overall.hxToDr.med)} น.` : "—",
               x.overall.regToDr.med != null ? `<strong>${f(x.overall.regToDr.med)} น.</strong>` : "—",
               x.overall.regToDr.p80 != null ? `${f(x.overall.regToDr.p80)} น.` : "—",
-              x.erRetrospective ? '<span class="mut">ดู ER Mode</span>' : passBar(x.overall.pass120?.pct),
+              x.erRetrospective ? '<span class="mut">ดู ER Mode</span>' : passBar(x.overall.pass120),
               covBadge(lb),
             ];
           })

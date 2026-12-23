@@ -170,11 +170,50 @@ test("buildJourney falls back gracefully to v1.1.0 base SQL on column permission
   assert.equal(opd.overall.regToRx.med, 80);
 });
 
-test("pass120Of enforces n<5 suppression and computes pass % and masked over-120 count", () => {
-  assert.deepEqual(pass120Of([]), { pct: null, over: 0 });
-  assert.deepEqual(pass120Of([30, 60, 150, 200]), { pct: null, over: -1 });
-  assert.deepEqual(pass120Of([30, 60, 90, 120, 150, 180]), { pct: 66.7, over: -1 });
-  assert.deepEqual(pass120Of([30, 60, 130, 140, 150, 160, 170]), { pct: 28.6, over: 5 });
+const mins = (pass, over) => [...Array(pass).fill(60), ...Array(over).fill(150)];
+
+test("pass120Of enforces n<5 suppression, whole-number percent and 1-4 bounds", () => {
+  assert.deepEqual(pass120Of([]), { pct: null, bound: 0, over: 0 });
+  assert.deepEqual(pass120Of(mins(2, 2)), { pct: null, bound: 0, over: -1 });
+  assert.deepEqual(pass120Of(mins(60, 0)), { pct: 100, bound: 0, over: 0 });
+  assert.deepEqual(pass120Of(mins(0, 6)), { pct: 0, bound: 0, over: 6 });
+  assert.deepEqual(pass120Of(mins(59, 1)), { pct: 93, bound: 1, over: -1 }); // เดิมส่ง 98.3
+  assert.deepEqual(pass120Of(mins(2, 38)), { pct: 10, bound: -1, over: -2 });
+  assert.deepEqual(pass120Of(mins(5, 1)), { pct: null, bound: 0, over: -2 });
+  assert.deepEqual(pass120Of(mins(10, 5)), { pct: 67, bound: 0, over: 5 });
+  assert.deepEqual(pass120Of([...mins(10, 0), 120, ...mins(0, 5)]), { pct: 69, bound: 0, over: 5 });
+  assert.equal(pass120Of(mins(1995, 5)).pct, 99); // ไม่ปัดเป็น 100% ทั้งที่มีคนเกิน
+  assert.equal(pass120Of(mins(5, 1995)).pct, 1);
+});
+
+test("pass120Of output never tells which 1-4 count is hidden, and always passes the privacy gate", () => {
+  for (let n = 5; n <= 400; n++) {
+    const seen = new Map();
+    for (let over = 0; over <= n; over++) {
+      const out = pass120Of(mins(n - over, over));
+      assert.doesNotThrow(() => assertAggregate(out, new Set()), `n=${n} over=${over}`);
+      if (out.bound > 0) assert.ok((n - over) / n >= out.pct / 100);
+      if (out.bound < 0) assert.ok((n - over) / n <= out.pct / 100);
+      const k = JSON.stringify(out);
+      seen.set(k, [...(seen.get(k) || []), over]);
+    }
+    for (const overs of seen.values()) {
+      const small = overs.some(o => (o > 0 && o < 5) || (n - o > 0 && n - o < 5));
+      if (small) assert.ok(overs.length >= 4, `n=${n} เดาได้: ${overs}`);
+    }
+  }
+});
+
+test("a full Journey report with uneven pass rates passes the privacy gate", () => {
+  const allowed = new Set([...wordsFor([]), ...JOURNEY_WORDS]);
+  for (const late of [1, 2, 4, 5, 7, 30, 56, 58]) {
+    const rows = Array.from({ length: 59 }, (_, i) => ({
+      vstdttm: "2026-12-23 08:00", cln: ["10100", "c0100", "20100"][i % 3], ovstost: 1,
+      nrxtime: 820, drxtime: i < late ? 1030 : 900, has_lab: i % 2, has_xr: 0,
+    }));
+    const res = aggregateJourney(rows, { from: "2026-12-23", until: "2026-12-23", capabilities: { hasTimeCols: true } });
+    assert.doesNotThrow(() => assertAggregate(res, allowed), `late=${late}`);
+  }
 });
 
 test("buildJourney rethrows fatal database connection errors", async () => {
