@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { statusOf, healthWord, replicaLag, complete } from "../NYFlow-Server/app/health.mjs";
-import { buildReport } from "../NYFlow-Server/app/report.mjs";
-import { unsafeGrants } from "../NYFlow-Server/app/db.mjs";
+import { statusOf, healthWord, replicaLag, complete } from "../nyflow-insight/app/health.mjs";
+import { buildReport } from "../nyflow-insight/app/report.mjs";
+import { unsafeGrants } from "../nyflow-insight/app/db.mjs";
 
 const now = Date.parse("2026-12-22T11:00:00+07:00");
 const opt = { error: null, now, every: 5, staleDay: 30, staleNight: 120, lagMax: 15 };

@@ -2,7 +2,7 @@
 import base64,json,os,random,re,secrets,shutil,subprocess as sp,sys,tempfile,time,urllib.request,urllib.error,pathlib
 from collections import Counter
 from datetime import datetime,timedelta,timezone
-img=sys.argv[1];PKG=pathlib.Path(__file__).resolve().parent.parent/'NYFlow-Server'
+img=sys.argv[1];PKG=pathlib.Path(__file__).resolve().parent.parent/'nyflow-insight'
 root=secrets.token_hex(16);ro=secrets.token_hex(8)+"$x#Y z$HOME";rw=secrets.token_hex(16);view=secrets.token_hex(10)+'$a#'
 tag=re.sub(r'\W','',img)+secrets.token_hex(3);E=dict(os.environ,MYSQL_ROOT_PASSWORD=root);R=random.Random(7)
 def run(*a,inp=None,ok=True,cwd=None):
@@ -80,7 +80,7 @@ try:
     shutil.copytree(PKG,app,ignore=shutil.ignore_patterns('node_modules','.env'))
     y=app/'docker-compose.yml';y.write_text(y.read_text().replace('nyflow-insight:1.1-scan',os.environ.get('NYFLOW_TEST_IMAGE','nyflow-insight:1.1-scan')))
     import socket;s=socket.socket();s.bind(('127.0.0.1',0));web=s.getsockname()[1];s.close()
-    def conf(user='nyflow_ro',pw=ro,host=HOST,key=True):
+    def conf(user='nyflow',pw=ro,host=HOST,key=True):
         (app/'.env').write_text(f"DB_HOST={host}\nDB_PORT={port}\nDB_NAME=hisim\nDB_USER={user}\nDB_PASSWORD='{pw}'\nDB_PUBLIC_KEY='{pub if key else ''}'\nVIEW_PASSWORD='{view}'\nWEB_PORT={web}\nWARDS='02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:'\n")
     def get(path,pw=view,raw=False):
         r=urllib.request.Request(f'http://127.0.0.1:{web}{path}',headers={'Authorization':'Basic '+base64.b64encode(f'nyflow:{pw}'.encode()).decode()} if pw else {})
@@ -125,8 +125,8 @@ try:
         try: get(path,pw,True);c=200
         except urllib.error.HTTPError as x: c=x.code
         ok(c==code,f'http {path} {code}',c)
-    ok('ERROR 1143' in cli('SELECT pname FROM hisim.ovst LIMIT 1','nyflow_ro',ro,False).stderr,'account cannot read names')
-    ok(cli("UPDATE hisim.ovst SET cln='x'",'nyflow_ro',ro,False).returncode!=0,'account cannot write')
+    ok('ERROR 1143' in cli('SELECT pname FROM hisim.ovst LIMIT 1','nyflow',ro,False).stderr,'account cannot read names')
+    ok(cli("UPDATE hisim.ovst SET cln='x'",'nyflow',ro,False).returncode!=0,'account cannot write')
     r=dc('run','--rm','--no-deps','nyflow','--check',d['week']['from'],d['week']['until']).stdout
     ok(f"รับบริการทั้งหมด: {exp['week']['all']}\n" in r and 'ยอดกระทบกัน: ตรง' in r,'check command',r)
     if '--keep-for-browser' in sys.argv:

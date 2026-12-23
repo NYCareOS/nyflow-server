@@ -18,12 +18,11 @@ KEY = re.compile(r"^([A-Z][A-Z0-9_]*)=")
 
 # The whole .env of a production machine. Everything left out has a default in compose.yaml; .env.example lists it all.
 PRODUCTION = """\
-# ===== 1. IT กรอก 7 ค่า =====
-# ฐานสำรอง HiWin (บัญชีอ่านอย่างเดียว) รหัสผ่านใส่ระหว่างเครื่องหมาย ' '
+# ===== 1. IT กรอก 6 ค่า =====
+# ฐานสำรอง HiWin (บัญชีอ่านอย่างเดียว nyflow ใช้ร่วมกันทั้ง Insight, ตัวรับสแกน และ Link) รหัสผ่านใส่ระหว่างเครื่องหมาย ' '
 DB_HOST=
 DB_NAME=
 DB_PASSWORD=''
-SCAN_DB_PASSWORD=''
 # รหัสหอ:ชื่อ:จำนวนเตียง คั่นด้วย , เช่น '02:อายุรกรรม:40,03:ศัลยกรรม:40'
 WARDS=''
 # ชื่อหรือ IP ของเครื่องนี้ ที่เครื่องหน้างานใช้เปิด (ไม่ใส่ https://)
@@ -34,8 +33,7 @@ LINK_ALLOWED_IPS=
 # ===== 2. ตั้งไว้ให้แล้ว แก้เมื่อไม่ตรงกับหน้างาน (ค่าอื่นที่เพิ่มได้ดูใน .env.example) =====
 COMPOSE_PROJECT_NAME=nyflow-suite
 COMPOSE_PROFILES=server,link,notify,https
-DB_USER=nyflow_ro
-SCAN_DB_USER=nyflow_scan_ro
+DB_USER=nyflow
 LINK_HIWIN_HOST=${DB_HOST}
 LINK_DEMO_MODE=false
 LINK_STAFF_LOGIN=true
@@ -44,7 +42,7 @@ HTTPS_BIND=0.0.0.0
 
 # ===== 3. ระบบสุ่มให้ ห้ามแก้หรือส่งต่อ (รหัสประจำจุด LINK_CODE_* แจ้งเฉพาะหัวหน้าจุด) =====
 """
-REQUIRED = ("DB_HOST", "DB_NAME", "DB_PASSWORD", "SCAN_DB_PASSWORD", "WARDS", "HTTPS_HOST", "LINK_ALLOWED_IPS")
+REQUIRED = ("DB_HOST", "DB_NAME", "DB_PASSWORD", "WARDS", "HTTPS_HOST", "LINK_ALLOWED_IPS")
 
 
 def settings(text: str) -> dict:
@@ -96,4 +94,4 @@ else:
         template = [PRODUCTION] + [l for l in template if ("@generate@" in l or "@pin@" in l) and not l.startswith("SAMPLE_")]
     with os.fdopen(fd, "w", encoding="utf8") as f:
         f.write("".join(fill(line) for line in template))
-    print("สร้าง .env แล้ว กรอก 7 ค่าในส่วนที่ 1 แล้วรัน python3 setup.py อีกครั้งเพื่อตรวจ" if production else "Created .env for local demo")
+    print("สร้าง .env แล้ว กรอก 6 ค่าในส่วนที่ 1 แล้วรัน python3 setup.py อีกครั้งเพื่อตรวจ" if production else "Created .env for local demo")

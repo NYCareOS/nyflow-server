@@ -17,7 +17,7 @@ function clean({ name, room, ip, screens }) {
   screens = [...new Set((Array.isArray(screens) ? screens : String(screens ?? "").split(",")).map(s => String(s).trim()).filter(Boolean))];
   if (!name || name.length > 40 || /[\x00-\x1f]/.test(name)) no("ใส่ชื่อกล่อง ไม่เกิน 40 ตัว");
   if (!ROOMS.includes(room)) no("เลือกห้อง");
-  if (!isIPv4(ip) || ip.startsWith("127.")) no("IP กล่องไม่ถูกต้อง เช่น 192.168.30.149");
+  if (!isIPv4(ip) || ip.startsWith("127.")) no("IP กล่องไม่ถูกต้อง เช่น 192.0.2.149");
   if (screens.length > 10 || screens.some(s => !isIPv4(s))) no("IP จอไม่ถูกต้อง ถ้ามีหลายจอให้คั่นด้วย ,");
   return { name, room, ip, screens };
 }

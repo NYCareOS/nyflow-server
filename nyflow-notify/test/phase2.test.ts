@@ -132,7 +132,7 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
   });
 });
 
-describe("Phase 2 — NYFlow-Server Collector Mapper", () => {
+describe("Phase 2 — NYFlow Insight Collector Mapper", () => {
   it("maps valid /health and /api/data into bed_occupancy_pct, monitor health, and daily brief", () => {
     const bundle = mapNyflowServerToSnapshots({
       health: { web: "ok", data: "ok", fetchedAt: "2026-12-21 08:00", scan: "ok" },

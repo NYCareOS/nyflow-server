@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http"; import net from "node:net";
-import { createBoxes, createPeople } from "../NYFlow-Server/app/boxes.mjs";
-import { createStore, createScanServer } from "../NYFlow-Server/app/scan.mjs";
+import { createBoxes, createPeople } from "../nyflow-insight/app/boxes.mjs";
+import { createStore, createScanServer } from "../nyflow-insight/app/scan.mjs";
 
 const dirs = []; test.after(() => dirs.forEach(d => fs.rmSync(d, { recursive: true, force: true })));
 const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "boxes-")); dirs.push(d); return d; };

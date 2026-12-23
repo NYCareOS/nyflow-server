@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { overview, overviewAccess } from "../NYFlow-Server/app/overview.mjs";
+import { overview, overviewAccess } from "../nyflow-insight/app/overview.mjs";
 
 const key = "b".repeat(48);
 const source = "10.1.2.3";

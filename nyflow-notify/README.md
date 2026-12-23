@@ -13,7 +13,7 @@
 - `src/qualityGate.ts` & `src/privacy.ts` — Data Quality Gate, Small-cell suppression (`n < 5`), PHI/UID/Research blocker
 - `src/templates.ts` — เทมเพลตภาษาไทย plain-text (Daily Brief 08:00, Alert, Recovery) + variable allowlist
 - `src/ruleEngine.ts` — State machine (`NORMAL → PENDING → OPEN → ACKNOWLEDGED → RECOVERY_PENDING → RESOLVED`), hysteresis, cooldown, `STALE ≠ RECOVERY`, Daily Brief dedup (`Asia/Bangkok`)
-- `src/collectors.ts` & `src/scheduler.ts` — ตัวดึงยอดรวมจาก `NYFlow-Server` (`/health`, `/api/data`) + ตัวตั้งเวลาและ worker loop
+- `src/collectors.ts` & `src/scheduler.ts` — ตัวดึงยอดรวมจาก `NYFlow Insight` (`/health`, `/api/data`) + ตัวตั้งเวลาและ worker loop
 - `src/outboxWorker.ts` & `src/sandboxAdapter.ts` — Atomic lease (`FOR UPDATE SKIP LOCKED`), exponential backoff + `Retry-After`, `UNKNOWN` timeout handling, Sandbox adapter
 - `src/rbac.ts`, `src/api.ts`, `src/httpServer.ts` — Internal REST API (`/api/v1/notify/*`), `/health`, RBAC ฝั่งเซิร์ฟเวอร์
 - `public/` — **NYFlow Notify Console** (`/`) และ **Shared Alert Strip** (`/alert-strip.js`) สำหรับฝังในหน้า Insight/Journey

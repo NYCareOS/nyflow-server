@@ -1,8 +1,8 @@
 // ข้อมูลสมมติทั้งหมด: node scan-unit.mjs
 import assert from "node:assert/strict";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http";
-import { createStore, createScanServer, summarize, scanView, assertScanReport, parseThai, thaiSec } from "../NYFlow-Server/app/scan.mjs";
-import { matchOnce } from "../NYFlow-Server/app/match.mjs";
+import { createStore, createScanServer, summarize, scanView, assertScanReport, parseThai, thaiSec } from "../nyflow-insight/app/scan.mjs";
+import { matchOnce } from "../nyflow-insight/app/match.mjs";
 const MIN = 6e4, tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "nyscan")), T0 = parseThai("2026-12-20 10:00:00");
 let n = 0; const ok = async (name, f) => { await f(); n++; console.log("ok  " + name); };
 const body = (hn, id, extra) => ({ code_type: "hn", code_value: hn, station: "OPD-RX-1", client_scan_id: id, ...extra });

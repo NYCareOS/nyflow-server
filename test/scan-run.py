@@ -1,7 +1,7 @@
 """ทดสอบรับสแกนครบวงจรใน Docker ด้วยข้อมูลสมมติ: python3 scan-run.py <db image> <เลขวงเครือข่าย 1-250>"""
 import json,os,re,secrets,shutil,socket,subprocess as sp,sys,tempfile,time,urllib.request,base64,pathlib,math
 from datetime import datetime,timedelta,timezone
-img,sub=sys.argv[1],int(sys.argv[2]);PKG=pathlib.Path(__file__).resolve().parent.parent/'NYFlow-Server';IMG=os.environ.get('NYFLOW_TEST_IMAGE','nyflow-insight:1.1-scan')
+img,sub=sys.argv[1],int(sys.argv[2]);PKG=pathlib.Path(__file__).resolve().parent.parent/'nyflow-insight';IMG=os.environ.get('NYFLOW_TEST_IMAGE','nyflow-insight:1.1-scan')
 S=lambda n=16:secrets.token_hex(n);root,ro,sro,view,rxk,erk=S(),S(8)+'$x#Y z',S(8)+'$s#',S(10),S(),S();tag=S(4);P='nysc'+tag;NET='nysc-net-'+tag;ip=lambda n:f'10.213.{sub}.{n}'
 E=dict(os.environ,MYSQL_ROOT_PASSWORD=root);done=[]
 def run(*a,inp=None,ok=True,cwd=None):
@@ -37,8 +37,8 @@ try:
     shutil.copytree(PKG,app,ignore=shutil.ignore_patterns('node_modules','.env'))
     y=app/'docker-compose.yml';y.write_text(y.read_text().replace('nyflow-insight:1.1-scan',IMG))
     (app/'test.yml').write_text(f"services:\n  nyflow:\n    networks:\n      default: {{ipv4_address: {ip(10)}}}\nnetworks:\n  default: {{external: true, name: {NET}}}\n")
-    def conf(extra='',on=True,user='nyflow_scan_ro',pub=''):
-        (app/'.env').write_text(f"DB_HOST={ip(5)}\nDB_NAME=hisim\nDB_USER=nyflow_ro\nDB_PASSWORD='{ro}'\nDB_PUBLIC_KEY='{pub}'\nVIEW_PASSWORD='{view}'\nWEB_PORT=127.0.0.1:{web}\n"+(f"COMPOSE_FILE=docker-compose.yml:docker-compose.scan.yml:test.yml\nSCAN_PORT=127.0.0.1:{scan}\nSCAN_DB_USER={user}\nSCAN_DB_PASSWORD='{sro}'\nRX_ALLOWED_IP={ip(21)}\nRX_SCANNER_KEY='{rxk}'\nRX_SCREEN_IP={ip(31)}\nER_ALLOWED_IP={ip(22)}\nER_SCANNER_KEY='{erk}'\nER_SCREEN_IP={ip(31)}\n" if on else "COMPOSE_FILE=docker-compose.yml:test.yml\n")+extra)
+    def conf(extra='',on=True,user='nyflow_scan_ro',spw=sro,pub=''):
+        (app/'.env').write_text(f"DB_HOST={ip(5)}\nDB_NAME=hisim\nDB_USER=nyflow\nDB_PASSWORD='{ro}'\nDB_PUBLIC_KEY='{pub}'\nVIEW_PASSWORD='{view}'\nWEB_PORT=127.0.0.1:{web}\n"+(f"COMPOSE_FILE=docker-compose.yml:docker-compose.scan.yml:test.yml\nSCAN_PORT=127.0.0.1:{scan}\nSCAN_DB_USER={user}\nSCAN_DB_PASSWORD='{spw}'\nRX_ALLOWED_IP={ip(21)}\nRX_SCANNER_KEY='{rxk}'\nRX_SCREEN_IP={ip(31)}\nER_ALLOWED_IP={ip(22)}\nER_SCANNER_KEY='{erk}'\nER_SCREEN_IP={ip(31)}\n" if on else "COMPOSE_FILE=docker-compose.yml:test.yml\n")+extra)
     pub=cli("SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'").stdout.split('\t',1)[1].replace('\\n','').strip() if '8.0' in img else ''
     web_get=lambda p,auth=True:json.loads(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{web}{p}',headers={'Authorization':'Basic '+base64.b64encode(f'nyflow:{view}'.encode()).decode()} if auth else {}),timeout=10).read())
     def wait(fn,sec=90):
@@ -52,7 +52,7 @@ try:
     # ปิดตัวรับสแกน: Insight ต้องทำงานเหมือนเดิมและไม่เปิดพอร์ต
     conf(on=False,pub=pub);dc('up','-d','--no-build');h=wait(lambda:(lambda h:h['data']!='starting' and h)(web_get('/health',False)));ok(h['scan']=='off' and web_get('/api/data')['scan']==dict(state='off',updatedAt=None,rooms=[],days=[]),'scan off by default',h)
     ok('8090/tcp ->' not in run('docker','port',dc('ps','-q').stdout.strip()).stdout,'scan port closed when off')
-    dc('down');conf(user='nyflow_ro',pub=pub);ok('คนละบัญชี' in dc('run','--rm','--no-deps','nyflow','--check-scan',ok=False).stderr,'same account refused')
+    dc('down');conf(user='nyflow',spw=ro,pub=pub);ok('บัญชีจับคู่สแกน: ผ่าน' in dc('run','--rm','--no-deps','nyflow','--check-scan').stdout,'single unified account accepted')
     conf(pub=pub);r=dc('run','--rm','--no-deps','nyflow','--check-scan').stdout;ok('บัญชีจับคู่สแกน: ผ่าน' in r and 'ovst: มี' in r and r.count('พร้อม')==2,'check-scan',r)
     dc('up','-d','--no-build','--force-recreate');wait(lambda:web_get('/health',False)['scan']=='ok');app_id=dc('ps','-q').stdout.strip()
     # กล่องและจอจำลอง แต่ละตัวมี IP ของตัวเอง

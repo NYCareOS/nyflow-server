@@ -37,7 +37,7 @@ queue=lambda:[x['hn'] for x in json.loads(d('exec',S,'cat','/data/scan-queue.jso
 B=lambda i:next(b for b in api()['boxes'] if b['id']==i)
 try:
     (tmp/'old').mkdir();sp.run(f'git -C "{ROOT}" archive v1.0.4 NYFlow-Server | tar x -C "{tmp}/old"',shell=True,check=True)
-    d('build','-q','-t',*((NEW,str(ROOT/'NYFlow-Server')) if part=='new' else (OLD,str(tmp/'old'/'NYFlow-Server'))));d('network','create','--subnet',f'10.214.{sub}.0/24',NET)
+    d('build','-q','-t',*((NEW,str(ROOT/'nyflow-insight')) if part=='new' else (OLD,str(tmp/'old'/'NYFlow-Server'))));d('network','create','--subnet',f'10.214.{sub}.0/24',NET)
     # ---- แบบเดิม: .env ----
     if part=='old':
         k1,k2=secrets.token_hex(12),secrets.token_hex(12);old=lambda k,ips:dict(RX_SCANNER_KEY=k,RX_ALLOWED_IP=','.join(map(ip,ips)))

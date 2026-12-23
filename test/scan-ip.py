@@ -15,9 +15,14 @@ def server(allowed):
         time.sleep(.1)
     raise SystemExit(d('logs',S))
 try:
-    src=ROOT
-    if ref: sp.run(f'git -C "{ROOT}" archive {ref} NYFlow-Server | tar x -C "{tmp}"',shell=True,check=True);src=tmp
-    d('build','-q','-t',IMG,str(src/'NYFlow-Server'));d('network','create','--subnet',f'10.215.{sub}.0/24',NET)
+    src=ROOT/'nyflow-insight'
+    if ref:
+        paths=sp.check_output(['git','-C',str(ROOT),'ls-tree','--name-only',ref],text=True).splitlines()
+        module='nyflow-insight' if 'nyflow-insight' in paths else 'NYFlow-Server'
+        archive=sp.check_output(['git','-C',str(ROOT),'archive',ref,module])
+        sp.run(['tar','x','-C',str(tmp)],input=archive,check=True)
+        src=tmp/module
+    d('build','-q','-t',IMG,str(src));d('network','create','--subnet',f'10.215.{sub}.0/24',NET)
     server(21) # .env ยังเป็น IP เดิม แต่กล่องได้ IP ใหม่ .29
     d('run','-d','--name',C,'--network',NET,'--ip',ip(29),'-v',f'{ROOT}/test/box-sim.mjs:/b.mjs:ro','-e',f'URL_=http://{ip(10)}:8090','-e','KEY='+key,'-e','FIRST=101000','-e','COUNT=20','-e','EVERY=300','node:22-alpine','node','/b.mjs')
     time.sleep(12);log=d('logs',S);server(29);t=time.time() # IT แก้ .env แล้วเริ่มใหม่ กล่องยังเปิดอยู่

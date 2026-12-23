@@ -2,7 +2,7 @@ import type { MetricSnapshotInput, QualityStatus } from "./types.js";
 import type { DailyBriefInput } from "./templates.js";
 
 /**
- * Mirrors NYFlow-Server's /health and /api/data JSON structures (read-only aggregate only).
+ * Mirrors NYFlow Insight's /health and /api/data JSON structures (read-only aggregate only).
  */
 export interface NyflowServerHealth {
   readonly web?: string;
@@ -50,7 +50,7 @@ function parseThaiTimestampToIso(thai: string | null | undefined): string | null
 }
 
 /**
- * Pure mapper from NYFlow-Server /health + /api/data into validated-ready MetricSnapshotInputs.
+ * Pure mapper from NYFlow Insight /health + /api/data into validated-ready MetricSnapshotInputs.
  * - Never invents 0 for missing or small-cell suppressed (-1/-2) values.
  * - Flags STALE/UNAVAILABLE when upstream reports stale, stopped, or missing denominator.
  */
@@ -217,7 +217,7 @@ export interface NyflowServerCollectorConfig {
 }
 
 /**
- * Pulls aggregate JSON from NYFlow-Server (/health + /api/data) over hospital LAN.
+ * Pulls aggregate JSON from NYFlow Insight (/health + /api/data) over hospital LAN.
  * Never throws on upstream outage — returns UNAVAILABLE + MON-001 alert snapshot instead.
  */
 export class NyflowServerCollector {

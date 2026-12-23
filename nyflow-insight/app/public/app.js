@@ -72,7 +72,7 @@ ${card("บริการร่วม", true, () => table(["บริการ"
 
 function banner() {
   const s = D?.status, m = [], keep = s?.fetchedAt ? ` ตัวเลขที่เห็นดึงเมื่อ ${when(s.fetchedAt)}` : "";
-  if (offline) m.push(["bad", `ติดต่อเครื่องกลาง NYFlow ไม่ได้${keep}`]);
+  if (offline) m.push(["bad", `ติดต่อเครื่องกลาง NYFlow Insight ไม่ได้${keep}`]);
   else if (s) {
     const why = { writable: "หยุดดึงข้อมูล: บัญชีฐานข้อมูลนี้มีสิทธิ์เกินอ่านอย่างเดียว แจ้ง IT", login: "เข้าฐานข้อมูลไม่ได้: ชื่อผู้ใช้ รหัสผ่าน หรือสิทธิ์ไม่ถูกต้อง แจ้ง IT", key: "ฐานเป็น MySQL 8 ต้องใส่ DB_PUBLIC_KEY ก่อน แจ้ง IT", network: "ต่อฐานข้อมูลไม่ได้ ระบบจะลองใหม่เอง", other: "ดึงข้อมูลไม่สำเร็จ ระบบจะลองใหม่เอง" }[s.error];
     if (why) m.push(["bad", why + "." + keep]); else if (s.stopped) m.push(["bad", "การดึงข้อมูลหยุดนานผิดปกติ." + keep]);
