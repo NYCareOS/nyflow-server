@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NYFlow Journey · โรงพยาบาลน้ำยืน</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="backdrop" id="navBackdrop"></div>
+<div class="shell">
+  <aside class="sidebar" aria-label="เมนูหลัก">
+    <a class="sb-brand" href="/details">
+      <div class="sb-logo">NY</div>
+      <div>
+        <div class="sb-title">NYFlow Insight</div>
+        <div class="sb-sub">โรงพยาบาลน้ำยืน</div>
+      </div>
+    </a>
+    <nav class="sb-group">
+      <div class="sb-label">ภาพรวมโรงพยาบาล</div>
+      <a class="sb-btn" href="/details"><span>ภาพรวมประจำวัน &amp; เตียง</span></a>
+      <a class="sb-btn" href="#hosp" data-view="hosp"><span>ภาพรวมเวลารอทั้ง รพ.</span></a>
+    </nav>
+    <nav class="sb-group">
+      <div class="sb-label">จุดบริการหลัก (ตามหน่วยงาน)</div>
+      <a class="sb-btn" href="#opd" data-view="opd"><span>OPD ทั่วไป</span><span class="sb-tag" id="tagOpd"></span></a>
+      <a class="sb-btn" href="#ncd" data-view="ncd"><span>คลินิก NCD / พิเศษ</span><span class="sb-tag" id="tagNcd"></span></a>
+      <a class="sb-btn" href="#er" data-view="er"><span>ฉุกเฉิน ER (ESI &amp; LOS)</span><span class="sb-tag">ER</span></a>
+    </nav>
+    <nav class="sb-group">
+      <div class="sb-label">หน่วยสนับสนุน &amp; ระบบ</div>
+      <a class="sb-btn" href="#support" data-view="support"><span>แล็บ เอกซเรย์ และห้องยา</span></a>
+      <a class="sb-btn" href="#flow" data-view="flow"><span>ผังการไหล &amp; รายชั่วโมง</span></a>
+      <a class="sb-btn" href="#cmp" data-view="cmp"><span>เปรียบเทียบสองช่วง</span></a>
+      <a class="sb-btn" href="#audit" data-view="audit"><span>คุณภาพข้อมูล (Data Audit)</span></a>
+      <a class="sb-btn" href="/boxes"><span>จัดการกล่องสแกน</span></a>
+    </nav>
+    <div class="sb-foot">
+      ค่ากลาง = ครึ่งหนึ่งรอไม่เกินนี้<br>
+      "ซ่อน" = กันรู้จำนวนกลุ่มที่ไม่ถึง 5 · ไม่มี HN/VN
+    </div>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <button type="button" class="menu-btn" id="menuBtn" aria-expanded="false">☰ เมนู</button>
+      <h1 class="tb-title" id="pageTitle">ภาพรวมเวลารอทั้ง รพ.</h1>
+      <span class="tb-badge" id="pageSub">รอนานที่ไหน</span>
+      <div class="tb-right">
+        <div class="tb-group" role="group" aria-label="ช่วงเวลา">
+          <button type="button" class="tb-tab" id="tToday" aria-pressed="true">วันนี้</button>
+          <button type="button" class="tb-tab" id="tWeek" aria-pressed="false">7 วันที่ผ่านมา</button>
+        </div>
+        <span class="tb-pill target">เกณฑ์ ≤120 นาที (ถึงรับยา)</span>
+        <button type="button" class="tb-action" id="tvBtn" aria-pressed="false">โหมดทีวี</button>
+        <span class="meta" id="meta"></span>
+      </div>
+    </header>
+    <main>
+      <div id="alert" role="status" aria-live="polite"></div>
+      <div id="view"><p>กำลังโหลดข้อมูลเส้นทางผู้ป่วย...</p></div>
+    </main>
+  </div>
+</div>
+<script src="/shell.js"></script>
+<script src="/compare.js"></script>
+<script src="/journey.js"></script>
+</body>
+</html>

@@ -13,9 +13,9 @@ def ok(c,name,info=''):
     done.append(name)
 TH=(datetime.now(timezone.utc)+timedelta(hours=7)).replace(tzinfo=None,microsecond=0);f=lambda m:(TH+timedelta(minutes=m)).strftime('%Y-%m-%d %H:%M:%S')
 DDL="""CREATE DATABASE hisim CHARACTER SET tis620;USE hisim;SET sql_mode='';
-CREATE TABLE ovst(vn int primary key,hn int,vstdttm datetime,cln varchar(5),ovstost int,pname varchar(80),key(vstdttm),key(hn));CREATE TABLE ovstdr(vn int,dct varchar(5),srvdttm datetime,key(vn));CREATE TABLE optriage(vn int,triage varchar(1));
+CREATE TABLE ovst(vn int primary key,hn int,vstdttm datetime,cln varchar(5),ovstost int,pname varchar(80),nrxtime int,drxtime int,key(vstdttm),key(hn));CREATE TABLE ovstdr(vn int,dct varchar(5),srvdttm datetime,key(vn));CREATE TABLE optriage(vn int,triage varchar(1));
 CREATE TABLE oapp(hn int,vstdate date,fudate date);CREATE TABLE q4u_queue(service_point_id int,date_create datetime,datestart datetime,is_cancel char(1),cancelled_at datetime);CREATE TABLE ipt(ward varchar(2),rgtdate date,dchdate date);
-CREATE TABLE lbbk(vn int,ln int,approvetime int);CREATE TABLE xryrqt(vn int);CREATE TABLE xryrgt(vn int,xrytime int);CREATE TABLE prsc(vn int,prscno int,key(vn),key(prscno));CREATE TABLE prscpoint(prscno int,prtdttm datetime,key(prscno));
+CREATE TABLE lbbk(vn int,ln int,senddate date,sendtime int,srvdate date,srvtime int,approvedate date,approvetime int);CREATE TABLE xryrqt(vn int,rqttime int);CREATE TABLE cln(cln varchar(5),namecln varchar(80));CREATE TABLE xryrgt(vn int,xrytime int);CREATE TABLE prsc(vn int,prscno int,key(vn),key(prscno));CREATE TABLE prscpoint(prscno int,prtdttm datetime,key(prscno));
 CREATE TABLE rcpt(vn int,rcpttime varchar(4));CREATE TABLE dt(vn int,dn int);CREATE TABLE dtdx(id int primary key,dn int,dtxtime int);SET NAMES utf8mb4;"""
 fill=lambda name,pw:(PKG/'sql'/name).read_text().replace('<DB>','hisim').replace('<APP_IP>','%').replace('<PASSWORD>',pw)
 tmp=pathlib.Path(tempfile.mkdtemp(prefix='nysc'));app=tmp/'app';db=None;boxes=[]
@@ -31,8 +31,8 @@ try:
     # 8 คนห้องยา 6 คน ER 3 คนที่หาใบยาไม่พบ; ใบยาเก่าถูกคัดลอกแล้ว แต่ใบล่าสุดยังไม่ถึงฐานสำรอง
     rx=[('900101',12),('900102',25),('0312',7),('41',33),('58231',18),('7',41),('900107',9),('900108',60)];er=[('800201',4),('800202',11),('800203',6),('80204',19),('0805',8),('800206',15)];miss=['700301','700302','700303']
     A=-5;vn=5000000;late=[]
-    for hn,w in rx: vn+=1;cli(f"INSERT INTO hisim.ovst VALUES({vn},{int(hn)},'{f(A-90)}','10100',1,'นายสมมติ');INSERT INTO hisim.prsc VALUES({vn},{vn+1000000});INSERT INTO hisim.prscpoint VALUES({vn+1000000},'{f(A-85)}');");late.append(f"INSERT INTO hisim.prsc VALUES({vn},{vn+2000000});INSERT INTO hisim.prscpoint VALUES({vn+2000000},'{f(A-w)}'),({vn+2000000},'{f(A-w+1)}');")
-    for hn,w in er: vn+=1;late.append(f"INSERT INTO hisim.ovst VALUES({vn},{int(hn)},'{f(A-w)}','20100',1,'นายสมมติ');")
+    for hn,w in rx: vn+=1;cli(f"INSERT INTO hisim.ovst(vn,hn,vstdttm,cln,ovstost,pname) VALUES({vn},{int(hn)},'{f(A-90)}','10100',1,'นายสมมติ');INSERT INTO hisim.prsc VALUES({vn},{vn+1000000});INSERT INTO hisim.prscpoint VALUES({vn+1000000},'{f(A-85)}');");late.append(f"INSERT INTO hisim.prsc VALUES({vn},{vn+2000000});INSERT INTO hisim.prscpoint VALUES({vn+2000000},'{f(A-w)}'),({vn+2000000},'{f(A-w+1)}');")
+    for hn,w in er: vn+=1;late.append(f"INSERT INTO hisim.ovst(vn,hn,vstdttm,cln,ovstost,pname) VALUES({vn},{int(hn)},'{f(A-w)}','20100',1,'นายสมมติ');")
     s=socket.socket();s.bind(('127.0.0.1',0));web=s.getsockname()[1];s2=socket.socket();s2.bind(('127.0.0.1',0));scan=s2.getsockname()[1];s.close();s2.close()
     shutil.copytree(PKG,app,ignore=shutil.ignore_patterns('node_modules','.env'))
     y=app/'docker-compose.yml';y.write_text(y.read_text().replace('nyflow-insight:1.1-scan',IMG))
@@ -50,7 +50,7 @@ try:
             time.sleep(.5)
         raise AssertionError(f'{img}: timeout '+dc('logs','--no-color').stdout[-900:])
     # ปิดตัวรับสแกน: Insight ต้องทำงานเหมือนเดิมและไม่เปิดพอร์ต
-    conf(on=False,pub=pub);dc('up','-d','--no-build');h=wait(lambda:(lambda h:h['data']!='starting' and h)(web_get('/health',False)));ok(h['scan']=='off' and web_get('/api/data')['scan']==dict(state='off',updatedAt=None,rooms=[],days=[]),'scan off by default',h)
+    conf(on=False,pub=pub);dc('up','-d','--no-build');h=wait(lambda:(lambda h:h['data']!='starting' and h)(web_get('/health',False)));ok(h['scan']=='off' and web_get('/api/data')['scan']==dict(state='off',updatedAt=None,rooms=[],receive=None,days=[]),'scan off by default',h)
     ok('8090/tcp ->' not in run('docker','port',dc('ps','-q').stdout.strip()).stdout,'scan port closed when off')
     dc('down');conf(user='nyflow',spw=ro,pub=pub);ok('บัญชีจับคู่สแกน: ผ่าน' in dc('run','--rm','--no-deps','nyflow','--check-scan').stdout,'single unified account accepted')
     conf(pub=pub);r=dc('run','--rm','--no-deps','nyflow','--check-scan').stdout;ok('บัญชีจับคู่สแกน: ผ่าน' in r and 'ovst: มี' in r and r.count('พร้อม')==2,'check-scan',r)
@@ -80,17 +80,18 @@ try:
     # เปิดใหม่กลางทาง: รายการรอไม่หาย
     dc('restart');wait(lambda:web_get('/health',False)['scan']=='ok');ok(call(21,d(rxk,b(rx[0][0],'r-after')))[0][0]==200,'repeat still blocked after restart')
     # ฐานสำรองตามทัน
-    cli(''.join(late)+f"INSERT INTO hisim.ovst VALUES(4999999,1,'{f(A+1)}','10100',1,'x');INSERT INTO hisim.prsc VALUES(4999999,8999999);INSERT INTO hisim.prscpoint VALUES(8999999,'{f(A+1)}');");wait(lambda:not [x for x in json.loads(files()['scan-queue.json'][0])['pending'] if x['hn'] not in miss],100)
+    cli(''.join(late)+f"INSERT INTO hisim.ovst(vn,hn,vstdttm,cln,ovstost,pname) VALUES(4999999,1,'{f(A+1)}','10100',1,'x');INSERT INTO hisim.prsc VALUES(4999999,8999999);INSERT INTO hisim.prscpoint VALUES(8999999,'{f(A+1)}');");wait(lambda:not [x for x in json.loads(files()['scan-queue.json'][0])['pending'] if x['hn'] not in miss],100)
     F=files();q=json.loads(F['scan-queue.json'][0]);ok([x['hn'] for x in q['pending']]==miss,'only unmatched still waiting')
     day=f(A)[:10];R=json.loads(F['scan-report.json'][0])['days'][day]
     def st(v):
         v=sorted(v);g=lambda p:(lambda h:math.floor(v[int(h)]+(v[min(int(h)+1,len(v)-1)]-v[int(h)])*(h%1)+.5))((len(v)-1)*p);return dict(n=len(v),med=g(.5),p25=g(.25),p75=g(.75),p80=g(.8),miss=0,bad=0,dup=0)
     ok(R=={'pharmacy':st([w for _,w in rx]),'er':st([w for _,w in er])},'median/P25/P75/P80 match independent calculation',(R,st([w for _,w in rx]),st([w for _,w in er])))
     W=web_get('/api/data')['scan'];ok(W['state']=='ok' and len(W['days'])==8 and next(x for x in W['days'] if x['day']==day)==dict(day=day,**{r:{k:x[k] for k in('n','med','p25','p75','p80')}|{'left':0} for r,x in R.items()}) and not leak(json.dumps(W)),'web api gives n and stats only',W)
+    ok(W['receive']['week'] is None and W['receive']['today']==dict(n=8,days=1,pct=100,bound=0,hid=False,med=90,p25=90,p75=90,p80=90),'registration to receiving medicine is 90 minutes for all 8',W['receive'])
     # เลื่อนเวลาสแกนที่หาไม่พบให้เกิน 60 นาที แล้วต้องลบ HN
     dc('stop');edit="const f=require('fs'),p='/data/scan-queue.json',q=JSON.parse(f.readFileSync(p));q.pending.forEach(x=>x.at-=36e5);f.writeFileSync(p,JSON.stringify(q))";vol=P+'_nyflow-data'
     run('docker','run','--rm','-v',vol+':/data','--entrypoint','node',IMG,'-e',edit);dc('start');app_id=dc('ps','-q').stdout.strip();wait(lambda:not json.loads(files()['scan-queue.json'][0])['pending'],100);wait(lambda:'"miss":-1' in files()['scan-report.json'][0])
-    F=files();allt='\n'.join(x[0] for x in F.values());ok(sorted(F)==['latest.json','scan-queue.json','scan-report.json'] and not leak(allt) and '"hn"' not in allt and '"vn"' not in allt,'no HN/VN/prescription number in any file',(sorted(F),leak(allt)))
+    F=files();allt='\n'.join(x[0] for x in F.values());ok(sorted(F)==['compare.json','latest.json','scan-queue.json','scan-report.json'] and not leak(allt) and '"hn"' not in allt and '"vn"' not in allt,'no HN/VN/prescription number in any file',(sorted(F),leak(allt)))
     lg=dc('logs','--no-color').stdout;ok(not leak(lg+json.dumps([n1,n2])) and not any(x in lg for x in(ro,sro,view,rxk,erk,'สมมติ')),'no HN/VN/secrets in log or screens',leak(lg))
     ok('ERROR 1143' in cli('SELECT pname FROM hisim.ovst','nyflow_scan_ro',sro,False).stderr and cli("UPDATE hisim.ovst SET cln='1'",'nyflow_scan_ro',sro,False).returncode and cli('SELECT * FROM hisim.lbbk','nyflow_scan_ro',sro,False).returncode,'scan account limited')
     # ฐานล่ม: ยังรับสแกนได้

@@ -29,7 +29,8 @@ export const decide = (store, taken, x, rows) => {
   const newer = rows.some(r => !same(r) && !hasReady.has(String(r.v)) && parseThai(r.vt) >= parseThai(fresh[0].vt)); // มาครั้งใหม่แล้วแต่ยังไม่มีใบยา
   if (newer || !fresh.every(same)) return { id: x.id, amb: true };
   const ms = x.at - parseThai(fresh[0].t), keys = ready.map(r => [x.room, r.k]); // 1 สแกน = ยาทุกใบที่พร้อมแล้ว ใช้เวลาของใบล่าสุด
-  return ms < 0 ? { id: x.id, bad: true, keys } : { id: x.id, wait: Math.round(ms / MIN), keys };
+  const total = Math.max(0, Math.round((x.at - parseThai(fresh[0].vt)) / MIN)); // ลงทะเบียนถึงรับยา คือช่วงที่ใช้เทียบเกณฑ์ 120 นาที
+  return ms < 0 ? { id: x.id, bad: true, keys } : { id: x.id, wait: Math.round(ms / MIN), total, keys };
 };
 
 /** ทำ 1 รอบ: จับคู่เฉพาะเมื่อฐานสำรองมีรายการใหม่กว่าเวลาสแกน ไม่งั้นอาจได้ใบยาเก่าผิดใบ */

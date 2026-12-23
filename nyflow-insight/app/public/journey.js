@@ -1,0 +1,823 @@
+(() => {
+const $ = i => document.getElementById(i);
+const f = n => n === null || n === undefined ? "—" : n === -2 ? "ซ่อน" : n < 0 ? "&lt;5" : n.toLocaleString("en-US");
+const mins = n => n === null || n === undefined ? "—" : `${f(n)} นาที`;
+const cnt = n => n === null || n === undefined || n === -2 ? f(n) : `${f(n)} ครั้ง`;
+const p = (a, b) => a === null || b === null || a < 0 || b < 0 ? "ซ่อน" : b ? Math.round(100 * a / b) + "%" : "—";
+// สัดส่วน { pct, bound, hid }: bound 1 = อย่างน้อย, -1 = ไม่เกิน, 2 = ประมาณ (ปัดทีละ 5), hid = มีข้อมูลแต่ซ่อนเพราะย้อนหากลุ่ม 1-4 ครั้งได้
+const passTxt = x => x?.hid ? "ซ่อน" : x?.pct == null ? "—" : `${{ 1: "≥", "-1": "≤", 2: "ราว " }[x.bound] || ""}${x.pct}%`;
+const lowCov = x => x?.pct != null && x.bound !== 1 && x.pct < 80; // แน่ใจว่าต่ำกว่าเกณฑ์
+const highFast = x => x?.pct != null && x.bound !== -1 && x.pct >= 40;
+const fastTxt = x => highFast(x) ? `<span class="pill warn">${passTxt(x)}</span>` : passTxt(x);
+// ให้สีเฉพาะเมื่อขอบเขตที่รู้พอจะตัดสินได้ เช่น "≥43%" อาจดีหรือแย่ก็ได้
+const passClsOf = x => x?.pct == null ? "" : x.bound === 1 ? (x.pct >= 80 ? "good" : "") : x.bound < 0 ? (x.pct < 50 ? "bad" : "") : x.pct >= 80 ? "good" : x.pct < 50 ? "bad" : "warn";
+// เกณฑ์ 120 นาทีนับถึงรับยา แต่ HiWin รู้แค่เวลาถึงห้องยา ต่ำกว่าเป้าตรงนี้จึงแน่นอน ส่วนที่ถึงเป้ายังบอกไม่ได้ว่าผ่าน เลยไม่ให้สีเขียว
+const rxClsOf = x => { const c = passClsOf(x); return c === "good" ? "" : c; };
+const passCol = x => ({ warn: "#b45309", bad: "#9f1f17" })[rxClsOf(x)] || "#94a3b8";
+const passBar = x => x?.pct == null ? `<span class="mut">${passTxt(x)}</span>` : `<span class="bar-wrap"><span class="bar-bg goal"><span class="bar-fill" style="width:${Math.min(100, x.pct)}%;background:${passCol(x)}"></span></span><b>${passTxt(x)}</b></span>`;
+
+// เวลารับยาจริงจากคนที่สแกนที่ห้องยา มีเฉพาะยอดทั้ง รพ. แยกจุดบริการไม่ได้
+const recvOf = () => SCAN?.receive?.[live ? "today" : "week"] || null;
+// บอกสาเหตุให้ตรง: โหลดไม่ได้ / ตัวรับขัดข้อง / ยังไม่เปิด / ยังสแกนไม่พอ เป็นคนละเรื่องและแก้คนละคน
+function scanIssue() {
+  if (scanLost) return ["โหลดไม่ได้", "โหลดข้อมูลสแกนไม่ได้", "ระบบจะลองใหม่เองทุก 1 นาที ถ้าไม่หายให้แจ้ง IT"];
+  if (!SCAN) return ["รอสแกน", "กำลังรอข้อมูลสแกน", ""];
+  if (SCAN.state === "error") return ["ขัดข้อง", "ตัวรับสแกนไม่ทำงาน", "แจ้ง IT ให้ตรวจตัวรับสแกน"];
+  if (SCAN.state === "degraded") return ["ขัดข้อง", "จับคู่สแกนกับ HiWin ไม่ได้", "ระบบจะลองใหม่เอง ถ้าไม่หายให้แจ้ง IT"];
+  if (SCAN.state === "off" || !SCAN.rooms?.includes("pharmacy")) return ["รอสแกน", "ยังไม่ได้เปิดสแกนที่ห้องยา", ""];
+  return null;
+}
+const scanBroken = () => scanLost || ["error", "degraded"].includes(SCAN?.state);
+const recvTxt = r => r ? passTxt(r) : scanIssue()?.[0] || "รอสแกน";
+const recvWhy = () => scanIssue()?.[1] || "ยังไม่มีวันที่สแกนรับยาครบ 5 ครั้ง";
+const recvTime = r => [["ค่ากลาง", r.med], ["8 ใน 10 ไม่เกิน", r.p80]].filter(x => x[1] != null).map(([k, v]) => `${k} ${mins(v)}`).join(" · ");
+
+// รอที่ห้องยา: พิมพ์ใบยาถึงสแกนรับยา ค่ากลางของหลายวันเอามารวมกันไม่ได้ จึงบอกเป็นช่วงรายวัน
+function rxWait(J) {
+  const s = (SCAN?.days || []).filter(x => x.day >= J.from && x.day <= J.until).map(x => x.pharmacy).filter(x => x?.med != null);
+  if (!s.length) return { txt: scanIssue()?.[0] || "รอสแกน", sub: recvWhy(), med: null };
+  if (live) return { txt: mins(s[0].med), sub: `8 ใน 10 ไม่เกิน ${mins(s[0].p80)} · สแกน ${cnt(s[0].n)}`, med: s[0].med };
+  const m = s.map(x => x.med), lo = Math.min(...m), hi = Math.max(...m);
+  return { txt: lo === hi ? mins(lo) : `${f(lo)}–${mins(hi)}`, sub: `ค่ากลางรายวัน จาก ${s.length} วันที่สแกนพอ`, med: null };
+}
+
+// เกณฑ์ (นาที) ที่ทำให้ขึ้น "จุดติดตาม" ใช้ค่าชุดนี้ทั้งการตัดสินและข้อความบนจอ
+const LIMIT = { hxToDr: 50, regToDr: 90, lab: 45, postLab: 25 };
+const LIMIT_TXT = `ขึ้น "จุดติดตาม" เมื่อค่ากลางถึงเกณฑ์: ซักประวัติถึงแพทย์ตรวจเสร็จ ${LIMIT.hxToDr} นาที · ลงทะเบียนถึงแพทย์ตรวจเสร็จ ${LIMIT.regToDr} นาที · ตรวจแล็บ ${LIMIT.lab} นาที · หลังผลแล็บถึงแพทย์ตรวจเสร็จ ${LIMIT.postLab} นาที`;
+
+// ตัดสินว่ารอนานเฉพาะ OPD กับ NCD: ER เวลาอาจคีย์ย้อนหลัง ไตเทียมอยู่นานเพราะการรักษา หน่วยอื่นยังไม่มีเกณฑ์ของตัวเอง
+const calm = c => !["10100", "c0100"].includes(c.id);
+const ranked = c => !c.erRetrospective && !["z0200", "other"].includes(c.id); // หน่วยที่บอกได้ว่าช่วงใดรอนานสุด
+
+function bnFlags(c) {
+  if (calm(c)) return { stepHot: false, sumHot: false, drHot: false, labSlow: false, postLabSlow: false, labHot: false, labCause: "" };
+  const stepHot = (c.overall.hxToDr.med ?? 0) >= LIMIT.hxToDr, sumHot = (c.overall.regToDr.med ?? 0) >= LIMIT.regToDr, drHot = stepHot || sumHot;
+  const labSlow = (c.lab.geFive.med ?? 0) >= LIMIT.lab;
+  const postLabSlow = (c.bottlenecks?.postLabMed ?? 0) >= LIMIT.postLab;
+  const labHot = labSlow || postLabSlow;
+  const labCause = postLabSlow && !labSlow ? "หลังผลถึงแพทย์ตรวจเสร็จ" : labSlow && postLabSlow ? "แล็บ + หลังผล" : labSlow ? "ตรวจแล็บนาน" : "";
+  return { stepHot, sumHot, drHot, labSlow, postLabSlow, labHot, labCause };
+}
+
+const ER_TAG = '<span class="pill warn">อาจคีย์ย้อนหลัง</span>';
+const ER_NOTE = '<div class="msg warn"><strong>เวลาของ ER อาจคีย์ย้อนหลัง:</strong> ดูเป็นแนวโน้มได้ แต่ห้ามใช้เป็นเวลารอแพทย์จริง จนกว่าจะมีเวลาจาก NYFlow Link ER หรือ HiwinScan ER จึงไม่ให้สีหรือป้ายจุดติดตาม</div>';
+const unitName = c => `<strong>${c.label}</strong>${c.erRetrospective ? ` ${ER_TAG}` : ""}`;
+
+// ช่วงที่รอนานสุด เทียบเฉพาะช่วงที่วัดตรงได้ ไม่เอาค่ากลางสองตัวมาลบกัน
+const longestOf = c => [["ลงทะเบียน → ซักประวัติ", c?.overall?.regToHx?.med], ["ซักประวัติ → แพทย์ตรวจเสร็จ", c?.overall?.hxToDr?.med]]
+  .filter(x => x[1] != null).sort((a, b) => b[1] - a[1])[0] || null;
+
+function worstOf(J) {
+  const list = J.clinics.filter(c => c.id !== "all" && !calm(c)).map(c => [c.label, longestOf(c)]).filter(x => x[1]).map(([w, [s, m]]) => [w, s, m]);
+  const rx = rxWait(J).med;
+  if (rx != null) list.push(["ห้องยา (ทั้ง รพ.)", "พิมพ์ใบยา → รับยา", rx]);
+  return list.sort((a, b) => b[2] - a[2])[0] || null;
+}
+
+// แกนเวลาเดียวกันทุกแถว แท่งเข้ม = ค่ากลาง แท่งอ่อน = 8 ใน 10 ไม่เกิน เส้นตั้ง = 120 นาที
+const axMax = sts => Math.max(180, Math.ceil(Math.max(0, ...sts.map(s => s?.p80 ?? s?.med ?? 0)) / 60) * 60);
+const axPos = (v, max) => Math.min(100, Math.round(1000 * v / max) / 10);
+function axis(st, max, { line = true, cls = "" } = {}) {
+  const t = line ? `<i class="t" style="left:${axPos(120, max)}%"></i>` : "";
+  if (st?.med == null) return `<span class="ax" aria-hidden="true">${t}</span>`;
+  return `<span class="ax ${cls}" aria-hidden="true"><i class="p" style="width:${axPos(st.p80 ?? st.med, max)}%"></i><i class="m" style="width:${axPos(st.med, max)}%"></i>${t}</span>`;
+}
+const axHead = max => `<span class="ax-h"><span>0</span><span class="at" style="left:${axPos(120, max)}%">120</span><span>${max} นาที</span></span>`;
+const axCls = c => calm(c) ? "grey" : (c.overall.regToRx.med ?? 0) > 120 ? "over" : "";
+const AX_KEY = '<p class="mut ax-key"><span><i class="m"></i>ค่ากลาง (ครึ่งหนึ่งไม่เกินนี้)</span><span><i class="p"></i>8 ใน 10 ไม่เกิน</span><span><i class="t"></i>เกณฑ์ 120 นาที</span></p>';
+const GREY_KEY = AX_KEY.replace("ax-key", "ax-key grey");
+
+const MO = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+const dt = s => new Date(s.slice(0, 10) + "T00:00:00Z");
+const dFull = s => `${dt(s).getUTCDate()} ${MO[dt(s).getUTCMonth()]} ${dt(s).getUTCFullYear() + 543}`;
+const when = s => `${dFull(s)} ${s.slice(11)} น.`;
+
+const VIEWS = {
+  hosp: ["ภาพรวมเวลารอทั้ง รพ.", "รอนานที่ไหน"],
+  opd: ["OPD ทั่วไป", "รอนานที่ช่วงไหน · 4 เส้นทาง"],
+  ncd: ["คลินิก NCD / พิเศษ", "รอนานที่ช่วงไหน · 4 เส้นทาง"],
+  er: ["ฉุกเฉิน ER (ESI & LOS)", "เวลาอาจคีย์ย้อนหลัง · ปลายทาง · สูตร ER"],
+  support: ["แล็บ เอกซเรย์ และห้องยา", "รอรับยา · เวลาแล็บ · เอกซเรย์"],
+  flow: ["ผังการไหล & รายชั่วโมง", "ผังจุดบริการ · รายชั่วโมง"],
+  cmp: ["เปรียบเทียบสองช่วง", "ก่อน/หลัง หรือช่วง A กับช่วง B"],
+  audit: ["คุณภาพข้อมูล (Data Audit)", "ความครอบคลุมทุกคลินิก · Zero-PII"],
+};
+const ROUTE_LABEL = {
+  no_dx: "ไม่สั่งแล็บ/เอกซเรย์",
+  lab_only: "สั่งแล็บอย่างเดียว",
+  xr_only: "สั่งเอกซเรย์อย่างเดียว",
+  lab_xr: "สั่งทั้งแล็บและเอกซเรย์",
+};
+const BAND_LABEL = {
+  before08: "ก่อน 08:00 น.",
+  "08_10": "08:00–09:59 น.",
+  "10_12": "10:00–11:59 น.",
+  after12: "12:00 น. เป็นต้นไป",
+};
+const OUT_LABEL = [
+  ["home", "กลับบ้าน", "#0f6e66"],
+  ["admit", "นอน รพ.", "#2b6cb0"],
+  ["refer", "ส่งต่อ", "#d97706"],
+  ["open", "ยังไม่จำหน่าย", "#64748b"],
+  ["other", "อื่น ๆ", "#94a3b8"],
+];
+
+// ไม่มีค่ากลาง = มีเวลาไม่ถึง 5 ครั้ง (รวมไม่มีเลย) n = ยอดของกลุ่มนั้น
+const noStat = n => n === 0 ? "—" : "ไม่ถึง 5";
+
+function fmtStat(st, n) {
+  if (st?.med == null) return `<span class="mut">${noStat(n)}</span>`;
+  return `<strong>${mins(st.med)}</strong> <small>(${f(st.p25)}–${f(st.p75)}) · 8 ใน 10 ไม่เกิน ${f(st.p80)}</small>`;
+}
+
+function fmtCompact(st, n) {
+  if (st?.med == null) return noStat(n);
+  return mins(st.med);
+}
+
+function table(h, rows) {
+  return `<div class="scroll" tabindex="0"><table><thead><tr>${h.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+
+function covBadge(x) {
+  return lowCov(x) ? `<span class="pill bad">${passTxt(x)} ⚠</span>` : x?.pct == null ? `<span class="mut">${passTxt(x)}</span>` : passTxt(x);
+}
+
+/* ไอคอนจาก Lucide (lucide.dev) ฝังไว้ในหน้า ไม่ต้องต่อเน็ต
+ISC License. Copyright (c) 2026 Lucide Icons and Contributors
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted,
+provided that the above copyright notice and this permission notice appear in all copies.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR
+CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
+NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE. */
+const ICON = {
+  hx: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>', // clipboard-list
+  dr: '<path d="M11 2v2"/><path d="M5 2v2"/><path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"/><path d="M8 15a6 6 0 0 0 12 0v-3"/><circle cx="20" cy="10" r="2"/>', // stethoscope
+  lab: '<path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/>', // flask-conical
+  xr: '<path d="M17 10c.7-.7 1.69 0 2.5 0a2.5 2.5 0 1 0 0-5 .5.5 0 0 1-.5-.5 2.5 2.5 0 1 0-5 0c0 .81.7 1.8 0 2.5l-7 7c-.7.7-1.69 0-2.5 0a2.5 2.5 0 0 0 0 5c.28 0 .5.22.5.5a2.5 2.5 0 1 0 5 0c0-.81-.7-1.8 0-2.5Z"/>', // bone
+  rx: '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7"/><path d="m8.5 8.5 7 7"/>', // pill
+  got: '<path d="M2 21a8 8 0 0 1 13.292-6"/><circle cx="10" cy="8" r="5"/><path d="m16 19 2 2 4-4"/>', // user-round-check
+};
+// ชื่อช่วงอยู่ข้างไอคอนเสมอ โปรแกรมอ่านหน้าจอจึงข้ามไอคอนได้
+const icons = keys => `<span class="ics" aria-hidden="true">${keys.map(k => `<svg viewBox="0 0 24 24">${ICON[k]}</svg>`).join("")}</span>`;
+
+// แยก "แต่ละช่วง" ออกจาก "นับรวมจากลงทะเบียน" ให้เห็นว่าเป็นเวลาคนละแบบ บวกกันไม่ได้
+function stepsHTML(c) {
+  const o = c.overall, bn = c.bottlenecks || {}, recv = recvOf();
+  const { stepHot, sumHot, labSlow, postLabSlow } = bnFlags(c), top = ranked(c) ? longestOf(c)?.[0] : null;
+  const post = bn.postLabMed != null ? { med: bn.postLabMed, p80: bn.postLabP80 } : null;
+  const only = id => c.routes?.find(r => r.id === id), postXr = only("xr_only")?.dxAtToDr;
+  const er = c.erRetrospective, lab = c.lab.geFive, xr = c.xr.stats, fast = c.lab.zeroToFour;
+  const max = axMax([o.regToHx, o.hxToDr, lab, xr, ...(er ? [] : [post, postXr]), o.regToDr, o.regToRx, recv]);
+  const mark = (name, hot, extra = "") => [top === name ? '<span class="pill navy">นานสุด</span>' : "", hot ? '<span class="pill bad">จุดติดตาม</span>' : "", extra].filter(Boolean).join(" ");
+  const row = (ic, name, st, opt, note, none = noStat(c.n)) => `<tr><th scope="row"><span class="step">${icons(ic)}<span>${name}</span></span></th><td>${st?.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(st, max, opt)}</td><td data-l="8 ใน 10 ไม่เกิน">${st?.p80 != null ? mins(st.p80) : "—"}</td><td class="l">${note}</td></tr>`;
+  const cls = calm(c) ? "grey" : "";
+  const S1 = "ลงทะเบียน → ซักประวัติ", S2 = "ซักประวัติ → แพทย์ตรวจเสร็จ";
+  return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอรายช่วง ${c.label}"><table class="waits"><thead><tr><th scope="col">ช่วง</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col" class="l">หมายเหตุ</th></tr></thead>
+    <tbody><tr class="grp"><th colspan="5" scope="rowgroup">รอแต่ละช่วง</th></tr>
+    ${row(["hx"], S1, o.regToHx, { line: false, cls }, mark(S1, false))}
+    ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot, "รวมเวลาที่แพทย์ตรวจ"))}
+    </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">เฉพาะคนส่งตรวจ <small>ซ้อนกับช่วงด้านบนได้ จึงไม่ควรเอามาบวกกัน</small></th></tr>
+    ${row(["lab"], "รับสิ่งส่งตรวจ → ผลแล็บออก", lab, { line: false, cls: cls || (labSlow ? "hot" : "") }, mark("", labSlow, fast?.pct ? `ไม่นับรายการที่ไม่ถึง 5 นาที (${passTxt(fast)})` : "นับเฉพาะ 5 นาทีขึ้นไป"), noStat(c.lab.total))}
+    ${er ? "" : row(["lab", "dr"], "ผลแล็บออก → แพทย์ตรวจเสร็จ", post, { line: false, cls: cls || (postLabSlow ? "hot" : "") }, mark("", postLabSlow, "คนสั่งแล็บอย่างเดียว"), noStat(only("lab_only")?.n))}
+    ${row(["xr"], "สั่งเอกซเรย์ → ถ่ายภาพ", xr, { line: false, cls }, "รวมรอคิวเอกซเรย์", noStat(c.xr.total))}
+    ${er ? "" : row(["xr", "dr"], "ถ่ายภาพ → แพทย์ตรวจเสร็จ", postXr, { line: false, cls }, "คนสั่งเอกซเรย์อย่างเดียว", noStat(only("xr_only")?.n))}
+    </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">นับรวมตั้งแต่ลงทะเบียน</th></tr>
+    ${row(["dr"], "ถึงแพทย์ตรวจเสร็จ", o.regToDr, { cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot))}
+    ${row(["rx"], "ถึงห้องยา", o.regToRx, { cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", noStat(c.flow.rxTotal))}
+    ${c.part ? "" : row(["got"], "ถึงรับยาจริง", recv, {}, recv ? `ทั้ง รพ. จากสแกน ${cnt(recv.n)}` : `ทั้ง รพ. · ${recvWhy()}`, recv ? "ซ่อน" : recvTxt(null))}
+    </tbody></table></div>${cls ? GREY_KEY : AX_KEY}`;
+}
+
+function labNote(c) {
+  const bn = c.bottlenecks || {}, { labSlow, labHot, labCause } = bnFlags(c), d = bn.labDeltaHx;
+  const cmp = d == null ? "" : d === 0 ? "คนสั่งแล็บใช้เวลาถึงแพทย์ตรวจเสร็จเท่ากับคนไม่สั่งตรวจ" : `คนสั่งแล็บอย่างเดียวใช้เวลาถึงแพทย์ตรวจเสร็จ${d > 0 ? "นานกว่า" : "สั้นกว่า"}คนไม่สั่งตรวจ <strong>${mins(Math.abs(d))}</strong>`;
+  const lab = c.lab.geFive.med != null ? `ตรวจแล็บค่ากลาง <strong>${mins(c.lab.geFive.med)}</strong>${labSlow ? ` (ถึงเกณฑ์ ${LIMIT.lab})` : ""} ไม่นับรายการที่รับกับออกผลห่างกันไม่ถึง 5 นาที` : "";
+  return `<div class="lab-branch ${labHot ? "hot" : ""}"><strong>คนที่ตรวจแล็บ${labCause ? ` (${labCause})` : ""}:</strong> ${[lab, cmp].filter(Boolean).join(" · ") || "ยังมีเวลาไม่ถึง 5 ครั้ง"}</div>
+  <p class="mut">${LIMIT_TXT}<br>ค่ากลางแต่ละแถวมาจากคนที่มีเวลาช่วงนั้น จึงบวกกันไม่ได้ และแถวล่างอาจสั้นกว่าแถวบนได้</p>`;
+}
+
+function drawSankey(c) {
+  const fl = c.flow;
+  const total = fl.total > 0 ? fl.total : 0;
+  const routes = [
+    ["no_dx", "ไม่สั่งตรวจ", "#0f6e66"],
+    ["lab_only", "แล็บอย่างเดียว", "#0e7490"],
+    ["xr_only", "เอกซเรย์อย่างเดียว", "#b45309"],
+    ["lab_xr", "แล็บ + เอกซเรย์", "#b42318"],
+  ];
+  // จำนวนที่ซ่อนไม่มี % และไม่มีแถบ เพื่อไม่ให้ความยาวบอกใบ้
+  const share = n => n > 0 && fl.total > 0 ? `${cnt(n)} (${p(n, fl.total)})` : cnt(n);
+  const W = 760, H = 260;
+  const leftX = 16, midX = 280, rightX = 560, boxW = 180;
+  const yPos = [24, 84, 144, 204];
+  const paths = [];
+  const nodes = [];
+
+  nodes.push(`<rect x="${leftX}" y="62" width="164" height="126" rx="10" fill="#102e42"/>`);
+  nodes.push(`<text x="${leftX + 12}" y="94" fill="#9ad8d5" font-size="12.5" font-weight="700">ลงทะเบียน (vstdttm)</text>`);
+  nodes.push(`<text x="${leftX + 12}" y="124" fill="#ffffff" font-size="22" font-weight="700">${f(fl.total)} ครั้ง</text>`);
+  nodes.push(`<text x="${leftX + 12}" y="150" fill="#cbd5e1" font-size="11.5">มีเวลาซักประวัติ: ${passTxt(c.overall.hxCov)}</text>`);
+  nodes.push(`<text x="${leftX + 12}" y="170" fill="#cbd5e1" font-size="11.5">มีเวลาแพทย์ตรวจเสร็จ: ${passTxt(c.overall.drCov)}</text>`);
+
+  routes.forEach(([rid, label, color], i) => {
+    const val = fl.routes[rid] ?? 0;
+    const w = total > 0 && val > 0 ? Math.max(4, Math.round((val / total) * 44)) : val < 0 ? 4 : 2;
+    const y = yPos[i];
+    const startY = 95 + i * 20;
+    paths.push(`<path d="M ${leftX + 164} ${startY} C ${leftX + 220} ${startY}, ${midX - 50} ${y + 22}, ${midX} ${y + 22}" fill="none" stroke="${color}" stroke-opacity="${val > 0 ? 0.45 : 0.15}" stroke-width="${w}"/>`);
+    nodes.push(`<rect x="${midX}" y="${y}" width="${boxW}" height="44" rx="8" fill="#ffffff" stroke="${color}" stroke-width="2"/>`);
+    nodes.push(`<text x="${midX + 10}" y="${y + 18}" fill="#17354a" font-size="13" font-weight="700">${label}</text>`);
+    nodes.push(`<text x="${midX + 10}" y="${y + 35}" fill="#496273" font-size="12.5">${share(val)}</text>`);
+
+    const rxVal = fl.rxByRoute[rid] ?? 0;
+    const rw = total > 0 && rxVal > 0 ? Math.max(3, Math.round((rxVal / total) * 32)) : rxVal < 0 ? 3 : 1.5;
+    paths.push(`<path d="M ${midX + boxW} ${y + 22} C ${midX + boxW + 45} ${y + 22}, ${rightX - 45} 62, ${rightX} 62" fill="none" stroke="#0f6e66" stroke-opacity="${rxVal > 0 ? 0.35 : 0.1}" stroke-width="${rw}"/>`);
+  });
+
+  nodes.push(`<rect x="${rightX}" y="24" width="184" height="76" rx="10" fill="#e5f5f2" stroke="#0f6e66" stroke-width="2"/>`);
+  nodes.push(`<text x="${rightX + 12}" y="50" fill="#0f6e66" font-size="13" font-weight="700">ใบยาเข้าห้องยา (prtdttm)</text>`);
+  nodes.push(`<text x="${rightX + 12}" y="78" fill="#102e42" font-size="19" font-weight="700">${f(fl.rxTotal)} ครั้ง <tspan font-size="13" fill="#496273">(${p(fl.rxTotal, fl.total)})</tspan></text>`);
+
+  const outRows = OUT_LABEL.filter(([k]) => (fl.outcomes[k] ?? 0) !== 0);
+  nodes.push(`<rect x="${rightX}" y="116" width="184" height="132" rx="10" fill="#ffffff" stroke="#d4e0e6" stroke-width="1.5"/>`);
+  nodes.push(`<text x="${rightX + 12}" y="138" fill="#17354a" font-size="13" font-weight="700">สถานะจำหน่าย (ovstost)</text>`);
+  (outRows.length ? outRows : [["home", "ยังไม่มีข้อมูล", "#94a3b8"]]).slice(0, 4).forEach(([k, lbl, col], idx) => {
+    const oy = 160 + idx * 22;
+    nodes.push(`<circle cx="${rightX + 16}" cy="${oy - 4}" r="4.5" fill="${col}"/>`);
+    nodes.push(`<text x="${rightX + 28}" y="${oy}" fill="#17354a" font-size="12.5">${lbl}: ${f(fl.outcomes[k] ?? 0)}</text>`);
+  });
+
+  const rows = `<div class="route-rows"><p class="mut">ลงทะเบียน ${cnt(fl.total)} · ถึงห้องยา ${share(fl.rxTotal)}</p>
+    <ul>${routes.map(([rid, label, color]) => { const n = fl.routes[rid] ?? 0; return `<li><span>${label}</span><b>${share(n)}</b><i class="route-bar" aria-hidden="true">${n > 0 && total ? `<i style="width:${Math.max(1, Math.round(100 * n / total))}%;background:${color}"></i>` : ""}</i><small>ถึงห้องยา ${cnt(fl.rxByRoute[rid] ?? 0)}</small></li>`; }).join("")}</ul>
+    <p class="mut">สถานะจำหน่าย: ${outRows.map(([k, lbl]) => `${lbl} ${cnt(fl.outcomes[k])}`).join(" · ") || "ยังไม่มีข้อมูล"}<br>มีเวลาซักประวัติ ${passTxt(c.overall.hxCov)} · มีเวลาแพทย์ตรวจเสร็จ ${passTxt(c.overall.drCov)}</p></div>`;
+  return `<div class="sankey-wrap route-map"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="แผนภาพเส้นทางผู้ป่วย">${paths.join("")}${nodes.join("")}</svg></div>${rows}`;
+}
+
+// ช่องเป็นชื่อจุดบริการ เวลาอยู่บนลูกศร และทุกป้ายบอกว่านับจากไหนถึงไหน เพราะบางค่าเป็นของทุกคน บางค่าเฉพาะคนส่งตรวจ
+function stationLegs(c) {
+  const { stepHot, sumHot, labSlow, postLabSlow } = bnFlags(c), o = c.overall, er = c.erRetrospective, recv = recvOf();
+  const only = id => c.routes?.find(r => r.id === id), xrOnly = only("xr_only");
+  const leg = (st, n, sub, hot = false) => ({ main: st?.med != null ? mins(st.med) : noStat(n), sub, p80: st?.p80 != null ? `8 ใน 10 ≤${mins(st.p80)}` : "", hot });
+  const after = (st, n, sub, hot) => er ? { main: "ไม่แสดง", sub: "เวลา ER อาจคีย์ย้อนหลัง", p80: "", hot: false } : leg(st, n, sub, hot);
+  return {
+    hx: leg(o.regToHx, c.n, "ลงทะเบียนถึงซักประวัติ"),
+    dr: leg(o.hxToDr, c.n, "ซักประวัติถึงตรวจเสร็จ (ทุกคน)", stepHot),
+    lab: leg(c.lab.geFive, c.lab.total, "รับสิ่งส่งตรวจถึงผลออก", labSlow),
+    labDr: after({ med: c.bottlenecks?.postLabMed, p80: c.bottlenecks?.postLabP80 }, only("lab_only")?.n, "ผลออกถึงตรวจเสร็จ", postLabSlow),
+    xr: leg(c.xr.stats, c.xr.total, "สั่งเอกซเรย์ถึงถ่ายภาพ"),
+    xrDr: after(xrOnly?.dxAtToDr, xrOnly?.n, "ถ่ายภาพถึงตรวจเสร็จ"),
+    rx: { main: recvTxt(recv), sub: recv ? "รับยาใน 120 นาที" : "เวลารับยาจริง", p80: recv ? `ทั้ง รพ. สแกน ${cnt(recv.n)}` : "", hot: false },
+    sum: leg(o.regToDr, c.n, "นับรวม ลงทะเบียนถึงตรวจเสร็จ", sumHot),
+  };
+}
+
+function drawStations(c) {
+  const L = stationLegs(c), pass = c.overall.rx120, recv = recvOf();
+  const counts = [`ลงทะเบียน ${cnt(c.n)}`, `แล็บ ${cnt(c.lab.total ?? 0)}`, `เอกซเรย์ ${cnt(c.xr.total ?? 0)}`, `พิมพ์ใบยา ${cnt(c.flow.rxTotal)}`,
+    pass?.pct != null && !calm(c) ? `ถึงห้องยาใน 120 นาที ${passTxt(pass)}` : ""].filter(Boolean).join(" · ");
+  const N = { reg: "1. ลงทะเบียน", hx: "2. ซักประวัติ", lab: "3A. ห้องแล็บ", xr: "3B. เอกซเรย์", dr: "4. ห้องตรวจแพทย์", rx: "5. รับยา" };
+
+  const box = (x, y, name, dashed) => `<rect x="${x}" y="${y - 27}" width="136" height="54" rx="10" fill="${dashed ? "#e6f4f1" : "#ffffff"}" stroke="${dashed ? "#0f6e66" : "#102e42"}" stroke-width="1.5"${dashed ? ' stroke-dasharray="5,4"' : ""}/><text x="${x + 68}" y="${y + 5}" text-anchor="middle" fill="#102e42" font-size="15" font-weight="700">${name}</text>`;
+  // เส้นกับป้าย: เวลาอยู่เหนือเส้น คำอธิบายอยู่ใต้เส้น
+  const arrow = (id, d, x, y, dashed) => {
+    const l = L[id], col = l.hot ? "#9f1f17" : dashed ? "#0f6e66" : "#496273";
+    return `<path d="${d}" fill="none" stroke="${col}" stroke-width="${l.hot ? 3 : 1.75}"${dashed ? ' stroke-dasharray="4,3"' : ""} marker-end="url(#ny-${l.hot ? "hot" : dashed ? "teal" : "arr"})"/>
+      <text x="${x}" y="${y - 10}" text-anchor="middle" fill="${l.hot ? "#9f1f17" : "#102e42"}" font-size="19" font-weight="700">${l.main}${l.hot ? '<tspan font-size="13"> จุดติดตาม</tspan>' : ""}</text>
+      <text x="${x}" y="${y + 20}" text-anchor="middle" fill="#496273" font-size="14">${l.sub}</text>
+      ${l.p80 ? `<text x="${x}" y="${y + 39}" text-anchor="middle" fill="#496273" font-size="14">${l.p80}</text>` : ""}`;
+  };
+  const say = id => `${L[id].sub} ${L[id].main}${L[id].hot ? " จุดติดตาม" : ""}`;
+  const mark = (id, col) => `<marker id="ny-${id}" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M 1 1 L 9 5 L 1 9 z" fill="${col}"/></marker>`;
+  const svg = `<div class="sankey-wrap station-map"><svg viewBox="0 0 1120 400" role="img" aria-label="ผังจุดบริการ (${c.label}): ${Object.keys(L).map(say).join(" · ")}">
+    <defs>${mark("arr", "#496273")}${mark("hot", "#9f1f17")}${mark("teal", "#0f6e66")}</defs>
+    ${arrow("hx", "M 138 180 H 294", 216, 180)}
+    ${arrow("lab", "M 364 153 V 58 Q 364 46 376 46 H 512", 440, 46)}
+    ${arrow("labDr", "M 650 46 H 780 Q 792 46 792 58 V 151", 722, 46)}
+    ${arrow("dr", "M 432 180 H 722", 577, 180)}
+    ${arrow("xr", "M 364 207 V 290 Q 364 302 376 302 H 512", 440, 302)}
+    ${arrow("xrDr", "M 650 302 H 780 Q 792 302 792 290 V 209", 722, 302)}
+    ${arrow("rx", "M 860 180 H 980", 921, 180, true)}
+    <path d="M 70 214 V 376 H 260 M 600 376 H 826 V 214" fill="none" stroke="${L.sum.hot ? "#9f1f17" : "#a9bac4"}" stroke-width="${L.sum.hot ? 3 : 1.5}"/>
+    <text x="430" y="381" text-anchor="middle" fill="${L.sum.hot ? "#9f1f17" : "#17354a"}" font-size="14">${L.sum.sub} <tspan font-size="16" font-weight="700">${L.sum.main}</tspan>${L.sum.hot ? " จุดติดตาม" : ""}</text>
+    ${box(2, 180, N.reg)}${box(296, 180, N.hx)}${box(514, 46, N.lab)}${box(514, 302, N.xr)}${box(724, 180, N.dr)}${box(982, 180, N.rx, true)}
+  </svg></div>`;
+
+  // จอแคบ: ผังเดียวกันเรียงลงล่าง
+  const st = (name, cls = "") => `<div class="st-box ${cls}">${name}</div>`;
+  const go = id => { const l = L[id]; return `<div class="st-leg${l.hot ? " hot" : ""}" data-leg="${id}"><b>${l.main}</b>${l.hot ? ' <span class="pill bad">จุดติดตาม</span>' : ""}<small>${[l.sub, l.p80].filter(Boolean).join(" · ")}</small></div>`; };
+  const list = `<div class="station-list">${st(N.reg)}${go("hx")}${st(N.hx)}
+    <div class="st-side"><span class="mut">เฉพาะคนส่งตรวจ</span>${go("lab")}${st(N.lab)}${go("labDr")}</div>
+    <div class="st-side">${go("xr")}${st(N.xr)}${go("xrDr")}</div>
+    ${go("dr")}${st(N.dr)}${go("rx")}${st(N.rx, "scan")}
+    <div class="st-sum${L.sum.hot ? " hot" : ""}">${L.sum.sub} <b>${L.sum.main}</b>${L.sum.hot ? ' <span class="pill bad">จุดติดตาม</span>' : ""}</div></div>`;
+
+  return `<p class="mut">${counts}</p>${svg}${list}<p class="mut">เวลาบนลูกศรเป็นค่ากลางของคนที่มีเวลาช่วงนั้น จึงบวกกันไม่ได้${c.erRetrospective ? "" : " · ช่วงหลังผลแล็บและหลังถ่ายภาพ นับเฉพาะคนที่สั่งตรวจอย่างเดียว"}${recv ? "" : ` · รับยา: ${recvWhy()}`}</p>`;
+}
+
+function heatLevel(med) {
+  if (med === null || med === undefined) return "hm-l0";
+  if (med > 120) return "hm-l4";
+  if (med >= 75) return "hm-l3";
+  return "hm-l1";
+}
+
+// แยกสองกอง: waits = คนไข้รอนาน, quality = ตัวเลขยังเชื่อไม่ได้เต็มที่ (top = จอทีวีแสดงอยู่แล้ว)
+function buildRules(J) {
+  const waits = [], quality = [], recv = recvOf(), recvCls = passClsOf(recv);
+  if (recvCls === "bad" || recvCls === "warn") {
+    waits.push({
+      sev: recvCls === "bad" ? "high" : "med", badge: "ต่ำกว่าเป้า", top: true,
+      title: `ทั้ง รพ. รับยาใน 120 นาที ${passTxt(recv)} (เป้า ≥80%)`,
+      desc: `${[recvTime(recv), `จากที่สแกนรับยา ${cnt(recv.n)}`].filter(Boolean).join(" · ")}`,
+    });
+  }
+  for (const c of J.clinics) {
+    if (c.id === "all" || c.erRetrospective) continue;
+    const { drHot, labSlow, postLabSlow, labHot } = bnFlags(c), o = c.overall, judge = !calm(c), b08 = c.bands.find(b => b.id === "before08");
+    if (judge && b08 && rxClsOf(b08.rx120) === "bad") {
+      waits.push({
+        sev: "high", badge: "มาเช้ารอนาน",
+        title: `${c.label}: คนที่มาก่อน 08:00 น. ถึงห้องยาใน 120 นาทีเพียง ${passTxt(b08.rx120)}`,
+        desc: `${b08.regToRx.med != null ? `ค่ากลางถึงห้องยา ${mins(b08.regToRx.med)} ` : ""}ยังไม่รวมรอรับยา · ลองเหลื่อมเวลานัดหรือเจาะเลือดล่วงหน้า`,
+      });
+    }
+    if (judge && c.bottlenecks?.labDeltaHx != null && c.bottlenecks.labDeltaHx >= 25) {
+      waits.push({
+        sev: "high", badge: "รอเพราะแล็บ",
+        title: `${c.label}: คนสั่งแล็บใช้เวลาถึงแพทย์ตรวจเสร็จนานกว่าคนไม่สั่งตรวจ ${mins(c.bottlenecks.labDeltaHx)}`,
+        desc: c.bottlenecks.postLabMed != null && !postLabSlow
+          ? `หลังผลแล็บออกถึงแพทย์ตรวจเสร็จ ค่ากลาง ${mins(c.bottlenecks.postLabMed)}`
+          : "เทียบคนสั่งแล็บอย่างเดียวกับคนไม่สั่งตรวจ",
+      });
+    }
+    if (drHot) {
+      const byStep = bnFlags(c).stepHot;
+      waits.push({
+        sev: "high", badge: "จุดติดตาม", top: true,
+        title: byStep ? `${c.label}: ซักประวัติถึงแพทย์ตรวจเสร็จ ค่ากลาง ${mins(o.hxToDr.med)}` : `${c.label}: ลงทะเบียนถึงแพทย์ตรวจเสร็จ ค่ากลาง ${mins(o.regToDr.med)}`,
+        desc: `เกณฑ์ติดตาม ${mins(byStep ? LIMIT.hxToDr : LIMIT.regToDr)}`,
+      });
+    }
+    // ใช้ธงเดียวกับผังการไหล ห้องแล็บที่ขึ้นแดงในผังจึงอยู่ในรายการนี้เสมอ
+    if (labHot) {
+      waits.push({
+        sev: "high", badge: "จุดติดตาม",
+        title: `${c.label}: ${[labSlow ? `ตรวจแล็บค่ากลาง ${mins(c.lab.geFive.med)}` : "", postLabSlow ? `ผลแล็บออกถึงแพทย์ตรวจเสร็จ ค่ากลาง ${mins(c.bottlenecks.postLabMed)}` : ""].filter(Boolean).join(" · ")}`,
+        desc: `เกณฑ์ติดตาม ${[labSlow ? `ตรวจแล็บ ${mins(LIMIT.lab)}` : "", postLabSlow ? `หลังผลแล็บ ${mins(LIMIT.postLab)}` : ""].filter(Boolean).join(" · ")} · เฉพาะคนตรวจแล็บ`,
+      });
+    }
+    if (lowCov(c.lab.cov) || highFast(c.lab.zeroToFour)) {
+      const why = [lowCov(c.lab.cov) ? `มีเวลาแล็บครบ ${passTxt(c.lab.cov)}` : "", highFast(c.lab.zeroToFour) ? `รับกับออกผลห่างกันไม่ถึง 5 นาที ${passTxt(c.lab.zeroToFour)}` : ""].filter(Boolean).join(" · ");
+      quality.push({ title: `${c.label}: ${why}`, desc: "เวลาแล็บอาจสั้นกว่าจริง ทบทวนจุดกดรับสิ่งส่งตรวจใน HiWin" });
+    }
+  }
+  const er = J.clinics.find(c => c.erRetrospective);
+  if (er) quality.push({
+    title: `ฉุกเฉิน ER: เวลาอาจคีย์ย้อนหลัง${lowCov(er.lab.cov) ? ` · มีเวลาแล็บครบ ${passTxt(er.lab.cov)}` : ""}`,
+    desc: "ใช้ NYFlow Link ER หรือ HiwinScan ER วัดเวลารอจริง",
+  });
+  return { waits, quality };
+}
+const ruleHTML = r => `<div class="rule ${r.sev || ""}"><div><strong>${r.title}</strong><div class="mut">${r.desc}</div></div>${r.badge ? `<span class="pill ${r.sev === "high" ? "bad" : "warn"}">${r.badge}</span>` : ""}</div>`;
+
+function unitTable(J) {
+  const list = J.clinics.filter(x => x.id !== "all"), max = axMax(list.map(c => c.overall.regToRx));
+  return `<div class="scroll" tabindex="0" role="region" aria-label="เวลาถึงห้องยาแยกหน่วย"><table class="waits"><thead><tr><th scope="col">จุดบริการ</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col">ถึงห้องยาใน 120 นาที</th><th scope="col" class="l">ช่วงที่รอนานสุด</th></tr></thead><tbody>${list.map(c => {
+    const st = c.overall.regToRx, top = longestOf(c), v = { "10100": "opd", c0100: "ncd", "20100": "er", z0200: "flow/z0200", other: "flow/other" }[c.id];
+    return `<tr><th scope="row">${v ? `<a href="#${v}">${c.label}</a>` : c.label}${c.erRetrospective ? ` ${ER_TAG}` : ""}<small>${cnt(c.n)}</small></th><td>${st.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${noStat(c.flow.rxTotal)}</span>`}</td><td class="axc">${axis(st, max, { cls: axCls(c) })}</td><td data-l="8 ใน 10 ไม่เกิน">${st.p80 != null ? mins(st.p80) : "—"}</td><td data-l="ถึงห้องยาใน 120 นาที">${c.erRetrospective ? '<span class="mut">ใช้เกณฑ์ ER</span>' : calm(c) ? passTxt(c.overall.rx120) : passBar(c.overall.rx120)}</td><td class="l" data-l="ช่วงที่รอนานสุด">${c.id === "z0200" ? '<span class="mut">ไม่จัดอันดับ เวลารวมการรักษา</span>' : c.id === "other" ? '<a href="#flow/other">ดูแยกคลินิก</a>' : top ? `${top[0]} <strong>${mins(top[1])}</strong>` : "—"}</td></tr>`;
+  }).join("")}</tbody></table></div>${AX_KEY}`;
+}
+
+// "หน่วยอื่นรวมกัน" แยกรายคลินิก: ค่ากลางของหลายหน่วยรวมกันบอกไม่ได้ว่าใครรอนาน
+const partSeg = c => `<div class="seg parts" id="partSeg" role="group" aria-label="เลือกคลินิกในหน่วยอื่น">${[{ id: "", label: "ทุกคลินิก" }, ...c.parts].map(x => `<button type="button" data-part="${x.id}" aria-pressed="${x.id === flowPart}">${x.label}</button>`).join("")}</div>`;
+const NO_NAME = "รหัสหน่วยที่ NYFlow ยังไม่มีชื่อ ต้องขอรายชื่อหน่วยจาก IT ก่อนจึงแยกได้";
+
+const FEW = "น้อยกว่า 10 ครั้ง ยังไม่แสดงเวลา";
+
+function partsTable(c) {
+  const max = axMax(c.parts.map(x => x.regToRx)), t = st => st.med != null ? mins(st.med) : null;
+  return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอแยกคลินิกในหน่วยอื่น"><table class="waits"><thead><tr><th scope="col">คลินิก</th><th scope="col">ถึงห้องยา</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">รอซักประวัติ</th><th scope="col">ซักประวัติถึงแพทย์ตรวจเสร็จ</th><th scope="col">ถึงห้องยาใน 120 นาที</th></tr></thead><tbody>${c.parts.map(x => {
+    const none = x.n === 0 || x.few ? "—" : "ไม่ถึง 5", cell = st => t(st) ?? `<span class="mut">${none}</span>`;
+    return `<tr><th scope="row"><a href="#flow/other/${x.id}">${x.label}</a><small>${cnt(x.n)}${x.few && x.n !== 0 ? ` · ${FEW}` : ""}</small></th><td>${t(x.regToRx) ? `<strong>${t(x.regToRx)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(x.regToRx, max, { cls: "grey" })}</td><td data-l="รอซักประวัติ">${cell(x.regToHx)}</td><td data-l="ซักประวัติถึงแพทย์ตรวจเสร็จ">${cell(x.hxToDr)}</td><td data-l="ถึงห้องยาใน 120 นาที">${passTxt(x.rx120)}</td></tr>`;
+  }).join("")}</tbody></table></div>${GREY_KEY}<p class="mut">เวลาเป็นค่ากลาง กดชื่อคลินิกเพื่อดูทุกช่วง · "หน่วยที่ยังไม่มีชื่อในระบบ" = ${NO_NAME}</p>`;
+}
+
+function partView(x) {
+  if (x.few) return `<div class="card"><h2>${x.label}</h2><p>${x.n === 0 ? "ยังไม่มีผู้รับบริการในช่วงนี้" : `รับบริการ ${cnt(x.n)} · ${FEW}`}</p><p class="mut">ค่ากลางจากไม่กี่ครั้งแกว่งมากและอาจชี้ถึงตัวบุคคล${live ? " ลองเลือกช่วง 7 วัน" : ""}${x.id === "unnamed" ? ` · ${NO_NAME}` : ""}</p></div>`;
+  const c = partShape(x.id, x.label, x), rx = x.regToRx, top = longestOf(c), none = noStat(c.flow.rxTotal);
+  return `<div class="kpis lead">
+      <div class="kpi navy"><span>รับบริการ</span><b>${cnt(x.n)}</b><small>${x.label}</small></div>
+      <div class="kpi"><span>ช่วงที่รอนานสุด</span><b>${top ? mins(top[1]) : none}</b><small>${top ? `${top[0]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
+      <div class="kpi"><span>ลงทะเบียนถึงห้องยา</span><b>${rx.med != null ? mins(rx.med) : none}</b><small>${rx.p80 != null ? `8 ใน 10 ไม่เกิน ${mins(rx.p80)}` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
+      <div class="kpi"><span>ถึงห้องยาใน 120 นาที</span><b>${passTxt(x.rx120)}</b><small>ยังไม่รวมรอรับยา</small></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>รอนานที่ช่วงไหน (${x.label})</h2><span class="pill plain">ยังไม่มีเกณฑ์ของหน่วยนี้</span></div>
+      ${stepsHTML(c)}
+      <p class="mut">${x.id === "unnamed" ? `${NO_NAME} · ` : ""}หน่วยนี้ยังไม่มีเกณฑ์เวลา จึงไม่ให้สีหรือป้ายจุดติดตาม · ค่ากลางแต่ละแถวมาจากคนที่มีเวลาช่วงนั้น จึงบวกกันไม่ได้</p>
+    </div>`;
+}
+
+// จอทีวี: อ่านจากไกลในไม่กี่วินาที ไม่มีอะไรให้กด
+function tvBoard(J, span) {
+  const recv = recvOf(), w = worstOf(J), rx = rxWait(J), { waits } = buildRules(J), extra = waits.filter(r => !r.top), one = extra.find(r => w && r.title.startsWith(w[0])) || extra[0];
+  const list = J.clinics.filter(x => ["10100", "c0100", "20100"].includes(x.id)), max = axMax(list.map(c => c.overall.regToRx));
+  return `<div class="tvb">
+    <div class="tv-top">
+      <section class="tv-big ${passClsOf(recv)}"><h2>รับยาใน 120 นาที (ทั้ง รพ.)</h2><b class="${recv ? "" : "wait"}">${recvTxt(recv)}</b><p>เป้า ≥80% · ${recv ? `จากสแกน ${cnt(recv.n)}` : recvWhy()}</p></section>
+      <section class="tv-big"><h2>รอนานสุด${live ? "วันนี้" : "ใน 7 วัน"}</h2><b class="${w ? "" : "wait"}">${w ? mins(w[2]) : "รอข้อมูล"}</b><p>${w ? `<strong>${w[0]}</strong> ช่วง${w[1]}` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</p></section>
+    </div>
+    <section class="tv-units"><div class="tv-row tv-h"><span>ค่ากลางถึงห้องยา</span><span></span>${axHead(max)}<span>ใน 120 นาที</span></div>${list.map(c => {
+      const st = c.overall.regToRx, s = c.overall.rx120;
+      return `<div class="tv-row"><span class="n">${c.label}${c.erRetrospective ? "<small>เวลาอาจคีย์ย้อนหลัง</small>" : ""}</span><b>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</b>${axis(st, max, { cls: axCls(c) })}<b class="${c.erRetrospective ? "" : rxClsOf(s)}">${c.erRetrospective ? "—" : passTxt(s)}</b></div>`;
+    }).join("")}</section>
+    <section class="tv-one ${one?.sev || ""}">${one ? one.title : waits.length ? `พบ ${waits.length} จุดที่รอเกินเกณฑ์` : "ยังไม่พบจุดที่รอเกินเกณฑ์ชัดเจน"}</section>
+    <p class="tv-foot">${span} · รับบริการ ${cnt(J.clinics.find(x => x.id === "all")?.n ?? null)} · รอที่ห้องยา ${rx.txt} · แท่งอ่อน = 8 ใน 10 ไม่เกิน · เวลารายหน่วยยังไม่รวมรอรับยา</p>
+  </div>`;
+}
+
+// OPD เลือกดูแยก walk-in กับมาตามนัด (ฝั่งเซิร์ฟเวอร์ส่งเฉพาะจำนวน สัดส่วน และค่าเวลา เพื่อไม่ให้ต้องซ่อนกลุ่มเล็กมากเกินไป)
+const TYPES = {
+  all: ["ทั้งหมด", ""],
+  walkin: ["Walk-in", "คนที่ไม่มีนัดใน HiWin ของวันนั้น ถ้านัดไว้แต่ไม่ได้ลงระบบ จะนับอยู่ในกลุ่มนี้"],
+  appt: ["มาตามนัด", "คนที่มีนัดใน HiWin ของวันนั้น ไม่ว่านัดไว้กับคลินิกใด"],
+};
+const typeSeg = c => c.split
+  ? `<div class="type-pick"><div class="seg" id="typeSeg" role="group" aria-label="เลือกประเภทผู้มารับบริการ">${Object.entries(TYPES).map(([id, [t]]) => `<button type="button" data-type="${id}" aria-pressed="${id === visitType}">${t}</button>`).join("")}</div><span class="mut">${TYPES[visitType][1]}</span></div>`
+  : '<p class="mut type-pick">ยังแยก Walk-in กับมาตามนัดไม่ได้ เพราะรอบนี้อ่านข้อมูลนัดจาก HiWin ไม่ได้</p>';
+
+/** มุมมองย่อยในรูปเดียวกับคลินิก ตารางรอแต่ละช่วงจึงใช้ชุดเดียวกัน */
+const typeOf = (c, type) => partShape(c.id, `${c.label} · ${TYPES[type][0]}`, c.split[type]);
+function partShape(id, label, x) {
+  const n = x.n === 0 ? 0 : -1;
+  return {
+    id, label, n: x.n, part: true, erRetrospective: false,
+    overall: { regToHx: x.regToHx, hxToDr: x.hxToDr, regToDr: x.regToDr, regToRx: x.regToRx, rx120: x.rx120 },
+    lab: { total: n, geFive: x.lab }, xr: { total: n, stats: x.xr }, flow: { rxTotal: n }, bottlenecks: { postLabMed: x.labToDr.med, postLabP80: x.labToDr.p80 },
+    routes: [{ id: "lab_only", n, dxAtToDr: x.labToDr }, { id: "xr_only", n, dxAtToDr: x.xrToDr }],
+  };
+}
+
+function typeView(c, whole) {
+  const pass = c.overall.rx120, rx = c.overall.regToRx, top = longestOf(c), none = noStat(c.flow.rxTotal);
+  return `
+    ${typeSeg(whole)}
+    <div class="kpis lead">
+      <div class="kpi navy"><span>ช่วงที่รอนานสุด</span><b>${top ? mins(top[1]) : none}</b><small>${top ? `${top[0]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
+      <div class="kpi ${rxClsOf(pass)}"><span>ถึงห้องยาใน 120 นาที</span><b>${passTxt(pass)}</b><small>OPD ทั้งหมด ${passTxt(whole.overall.rx120)}<br>ยังไม่รวมรอรับยา</small></div>
+      <div class="kpi"><span>ลงทะเบียนถึงห้องยา</span><b>${rx.med != null ? mins(rx.med) : none}</b><small>${rx.p80 != null ? `8 ใน 10 ไม่เกิน ${mins(rx.p80)}<br>` : ""}OPD ทั้งหมด ${whole.overall.regToRx.med != null ? mins(whole.overall.regToRx.med) : "—"}</small></div>
+      <div class="kpi"><span>${TYPES[visitType][0]}</span><b>${cnt(c.n)}</b><small>OPD ทั้งหมด ${cnt(whole.n)}</small></div>
+    </div>
+    <div class="card">
+      <div class="head"><h2>รอนานที่ช่วงไหน (${c.label})</h2></div>
+      ${stepsHTML(c)}
+      ${labNote(c)}
+      <p class="mut">สองกลุ่มอาจมาคนละช่วงเวลาของวัน ถ้าเวลาต่างกันจึงยังสรุปไม่ได้ว่าเป็นเพราะการนัด · ตารางแยกช่วงเวลาที่มาและ 4 เส้นทาง ดูที่ "ทั้งหมด"</p>
+    </div>`;
+}
+
+function unitView(c, span) {
+  if (c.split && visitType !== "all") return typeView(typeOf(c, visitType), c);
+  const pass = c.overall.rx120, over = pass?.over, rx = c.overall.regToRx, top = longestOf(c);
+  const b08 = c.bands.find(b => b.id === "before08");
+
+  return `
+    ${c.id === "10100" ? typeSeg(c) : ""}
+    <div class="kpis lead">
+      <div class="kpi navy"><span>ช่วงที่รอนานสุด</span><b>${top ? mins(top[1]) : noStat(c.n)}</b><small>${top ? `${top[0]} (ค่ากลาง)` : span}</small></div>
+      <div class="kpi ${rxClsOf(pass)}"><span>ถึงห้องยาใน 120 นาที</span><b>${passTxt(pass)}</b><small>มีใบยา ${f(c.flow.rxTotal)} จาก ${cnt(c.n)}${over > 0 || pass?.bound === 1 ? ` (เกิน 120 นาที ${f(over)})` : ""}<br>ยังไม่รวมรอรับยา</small></div>
+      <div class="kpi"><span>ลงทะเบียนถึงห้องยา</span><b>${rx.med != null ? mins(rx.med) : noStat(c.flow.rxTotal)}</b><small>${rx.p80 != null ? `8 ใน 10 ไม่เกิน ${mins(rx.p80)}` : span}</small></div>
+      <div class="kpi"><span>คนที่มาก่อน 08:00 น. ถึงห้องยา</span><b>${b08?.regToRx?.med != null ? mins(b08.regToRx.med) : noStat(b08?.n)}</b><small>${b08?.rx120?.pct != null ? `ใน 120 นาที: ${passTxt(b08.rx120)} · ` : ""}มา ${cnt(b08?.n ?? 0)}</small></div>
+    </div>
+
+    <div class="card">
+      <div class="head"><h2>รอนานที่ช่วงไหน (${c.label})</h2><span class="pill ${lowCov(c.overall.drCov) ? "bad" : "plain"}">มีเวลาแพทย์ตรวจเสร็จ ${passTxt(c.overall.drCov)}</span></div>
+      ${stepsHTML(c)}
+      ${labNote(c)}
+    </div>
+
+
+    <div class="two unit-tables">
+      <div class="card">
+        <div class="head"><h2>แยกตามเวลาที่มาลงทะเบียน</h2></div>
+        ${table(
+          ["ช่วงลงทะเบียน", "ครั้ง", "ลงทะเบียน→ห้องยา", "ถึงห้องยาใน 120 นาที"],
+          c.bands.map(b => [
+            `<strong>${BAND_LABEL[b.id]}</strong>`,
+            f(b.n),
+            fmtStat(b.regToRx, b.n),
+            passBar(b.rx120),
+          ])
+        )}
+      </div>
+      <div class="card">
+        <div class="head"><h2>เปรียบเทียบ 4 เส้นทางบริการ</h2></div>
+        ${table(
+          ["เส้นทาง", "ครั้ง", "ซักประวัติ→ตรวจเสร็จ", "ลงทะเบียน→ตรวจเสร็จ", "หลังผล→ตรวจเสร็จ"],
+          c.routes.map(r => [
+            `<strong>${ROUTE_LABEL[r.id]}</strong>`,
+            f(r.n),
+            fmtStat(r.hxToDr, r.n),
+            fmtStat(r.regToDr, r.n),
+            fmtStat(r.dxAtToDr, r.id === "no_dx" ? 0 : r.n),
+          ])
+        )}
+      </div>
+    </div>`;
+}
+
+let D = null, SCAN = null, live = true, view = "hosp", flowClinic = "10100", flowPart = "", flowMode = "stations", visitType = "all", offline = false, scanLost = false;
+
+function readHash() {
+  const [h, clin, part] = (location.hash || "").replace(/^#/, "").split("/"); // เช่น #flow/other/40100
+  if (h === "flow" && clin) { flowClinic = clin; flowPart = part || ""; }
+  return Object.hasOwn(VIEWS, h) ? h : "hosp";
+}
+
+function syncNav(J) {
+  const [title, sub] = VIEWS[view] || VIEWS.hosp;
+  $("pageTitle").textContent = title;
+  $("pageSub").textContent = sub;
+  document.querySelectorAll(".sidebar a[data-view]").forEach(a => {
+    a.setAttribute("aria-current", a.dataset.view === view ? "page" : "false");
+  });
+  const opd = J?.clinics?.find(x => x.id === "10100");
+  const ncd = J?.clinics?.find(x => x.id === "c0100");
+  const tagOpd = $("tagOpd"), tagNcd = $("tagNcd");
+  const setTag = (el, pass) => {
+    if (!el) return;
+    const cls = rxClsOf(pass);
+    el.textContent = pass?.pct != null ? passTxt(pass) : "";
+    el.className = "sb-tag" + (cls === "bad" ? " warn" : "");
+    el.title = pass?.pct != null ? "สัดส่วนถึงห้องยาภายใน 120 นาที (ยังไม่รวมรอรับยา)" : "";
+  };
+  setTag(tagOpd, opd?.overall?.rx120);
+  setTag(tagNcd, ncd?.overall?.rx120);
+}
+
+function draw() {
+  const J = live ? D?.today : D?.week;
+  const tv = document.body.classList.contains("tv");
+  document.body.classList.toggle("tv-board", tv);
+  syncNav(J);
+  if (tv) $("pageTitle").textContent = `เวลารอทั้ง รพ. · ${live ? "วันนี้" : "7 วันที่ผ่านมา"}`;
+  document.body.classList.toggle("cmp", view === "cmp" && !tv); // หน้านี้เลือกช่วงเอง จึงซ่อนปุ่มวันนี้/7 วัน
+  if (view === "cmp" && !tv) return window.nyflowCompare?.show($("view"));
+  if (!J) {
+    $("view").innerHTML = '<div class="card"><h2>ยังไม่มีข้อมูลเส้นทางผู้ป่วย</h2><p class="mut">ระบบจะแสดงผลอัตโนมัติเมื่อดึงยอดรวมรอบถัดไปสำเร็จ (หรือลองสลับดูช่วง 7 วันที่ผ่านมา)</p></div>';
+    return;
+  }
+  const span = live ? `วันที่ ${dFull(J.from)}` : `${dFull(J.from)} ถึง ${dFull(J.until)}`;
+  const caps = J.capabilities || {};
+  const all = J.clinics.find(x => x.id === "all") || J.clinics[0];
+  const opd = J.clinics.find(x => x.id === "10100");
+  const ncd = J.clinics.find(x => x.id === "c0100");
+  const er = J.clinics.find(x => x.id === "20100");
+
+  const capBanner = !caps.hasTimeCols
+    ? '<div class="msg warn"><strong>โหมดสิทธิ์พื้นฐาน (v1.1.0):</strong> บัญชีฐานข้อมูลยังไม่ได้เพิ่มสิทธิ์คอลัมน์ <code>ovst.nrxtime/drxtime</code> และ <code>lbbk.senddate/sendtime/srvdate/srvtime/approvedate</code> จึงแสดงเส้นทางและเวลาจาก <code>ovstdr.srvdttm</code> ก่อน (เป็นเวลาที่แพทย์บันทึกครั้งแรก ไม่ใช่ตรวจเสร็จ) เมื่อ IT รันเพิ่มสิทธิ์ 4 บรรทัดระบบจะปลดล็อกครบอัตโนมัติ</div>'
+    : "";
+
+  let html = "";
+
+  if (tv) {
+    html = tvBoard(J, span);
+  } else if (view === "hosp") {
+    const recv = recvOf(), worst = worstOf(J), rx = rxWait(J), { waits, quality } = buildRules(J);
+    html = `
+      ${capBanner}
+      <div class="kpis lead">
+        <div class="kpi navy"><span>รอนานสุด${live ? "วันนี้" : "ใน 7 วัน"}</span><b>${worst ? mins(worst[2]) : "รอข้อมูล"}</b><small>${worst ? `<strong>${worst[0]}</strong> ช่วง${worst[1]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
+        <div class="kpi ${passClsOf(recv)}"><span>รับยาใน 120 นาที (ทั้ง รพ.)</span><b>${recvTxt(recv)}</b><small>เป้า ≥80% · ${recv ? `สแกนรับยา ${cnt(recv.n)}${recvTime(recv) ? `<br>${recvTime(recv)}` : ""}` : recvWhy()}</small></div>
+        <div class="kpi"><span>รอที่ห้องยา (พิมพ์ใบยา → รับยา)</span><b>${rx.txt}</b><small>${rx.sub}</small></div>
+        <div class="kpi"><span>รับบริการทั้งหมด</span><b>${cnt(all.n)}</b><small>${span}</small></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>ลงทะเบียนถึงห้องยา แยกหน่วย</h2><span class="mut">ยังไม่รวมรอรับยา เวลาจริงจะนานกว่านี้</span></div>
+        ${unitTable(J)}
+        <p class="mut">"รอนานสุด" เทียบเฉพาะ OPD, NCD และห้องยา เพราะเวลา ER อาจคีย์ย้อนหลัง ไตเทียมอยู่นานเพราะการรักษา และหน่วยอื่นรวมหลายคลินิกที่ทำงานต่างกัน</p>
+      </div>
+      <div class="card">
+        <div class="head"><h2>จุดที่รอนาน</h2><span class="pill ${waits.some(r => r.sev === "high") ? "bad" : waits.length ? "warn" : "plain"}">${waits.length ? `พบ ${waits.length} จุด` : "ไม่พบ"}</span></div>
+        <div class="rules">${waits.length ? waits.map(ruleHTML).join("") : '<div class="mut">ยังไม่พบจุดที่เกินเกณฑ์ชัดเจน หรือข้อมูลยังไม่ครบ 5 ครั้ง</div>'}</div>
+        <p class="mut">${LIMIT_TXT}</p>
+      </div>
+      ${quality.length ? `<div class="card">
+        <div class="head"><h2>คุณภาพข้อมูล</h2><a href="#audit">ดูทั้งหมด</a></div>
+        <p class="mut">ไม่ใช่เรื่องคนไข้รอนาน แต่ทำให้บางตัวเลขเชื่อได้ไม่เต็มที่</p>
+        <div class="rules">${quality.map(ruleHTML).join("")}</div>
+      </div>` : ""}`;
+  } else if (view === "opd" && opd) {
+    html = capBanner + unitView(opd, span);
+  } else if (view === "ncd" && ncd) {
+    html = capBanner + unitView(ncd, span);
+  } else if (view === "er" && er) {
+    const out = er.flow.outcomes || {};
+    html = `
+      ${ER_NOTE}
+      <div class="kpis">
+        <div class="kpi teal"><span>รับบริการ ER (${live ? "วันนี้" : "7 วัน"})</span><b>${f(er.n)} ครั้ง</b><small>${span}</small></div>
+        <div class="kpi"><span>กลับบ้าน (ovstost=1)</span><b>${f(out.home ?? 0)} ครั้ง</b><small>${p(out.home ?? 0, er.n)}</small></div>
+        <div class="kpi"><span>นอน รพ. (ovstost=4)</span><b>${f(out.admit ?? 0)} ครั้ง</b><small>${p(out.admit ?? 0, er.n)}</small></div>
+        <div class="kpi"><span>ส่งต่อ (ovstost=3)</span><b>${f(out.refer ?? 0)} ครั้ง</b><small>${p(out.refer ?? 0, er.n)}</small></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>เวลาใน ER จาก HiWin</h2>${ER_TAG}</div>
+        ${stepsHTML(er)}
+      </div>
+      <div class="card">
+        <div class="head"><h2>4 เส้นทางบริการใน ER</h2></div>
+        ${table(
+          ["เส้นทาง", "ครั้ง", "สัดส่วน", "พิมพ์ใบยาเข้าห้องยา"],
+          er.routes.map(r => [`<strong>${ROUTE_LABEL[r.id]}</strong>`, f(r.n), p(r.n, er.n), f(r.rxN)])
+        )}
+      </div>
+      <div class="card">
+        <div class="head"><h2>แยกสูตรตัวชี้วัด ER (ห้ามนำมาปนกัน)</h2><span class="pill">ESI · ED LOS · 20-70-30</span></div>
+        ${table(
+          ["สูตร ER", "จุดเริ่ม → จุดจบ", "แหล่งข้อมูล"],
+          [
+            ["<strong>ESI Time-to-Doctor</strong>", "มาถึง → คัดกรอง/พบแพทย์ (L1 ≤4, L2 ≤10, L3 ≤30 นาที)", "NYFlow Link / HiwinScan ER"],
+            ["<strong>ED LOS (ovstost)</strong>", "ลงทะเบียน → จำหน่าย (Admit / Refer / กลับบ้าน ≤240 นาที)", "HiWin <code>ovst</code> + <code>ovstost</code>"],
+            ["<strong>20-70-30 (K-Chart)</strong>", "มาถึง→เข้า ER (20) · เข้า ER→สั่งยา/Admit (70) · สั่งยา→ห้องยา/ส่งต่อ (30)", "แยกเฉพาะเทียบ K-Chart"],
+            ["<strong>20-70-30 (สธ. 2570)</strong>", "มาถึง→แพทย์ (20) · แพทย์→ผล Lab/XR ครบ (70) · ผลครบ→ออก ER (30)", "แยกเฉพาะนโยบาย สธ. 2570"],
+          ]
+        )}
+      </div>`;
+  } else if (view === "support") {
+    const rx = rxWait(J), recv = recvOf();
+    html = `
+      ${capBanner}
+      <div class="card">
+        <div class="head"><h2>รอที่ห้องยา${live ? "วันนี้" : " 7 วันที่ผ่านมา"}</h2><a href="/details">ดูสแกนย้อนหลัง</a></div>
+        <div class="kpis pair">
+          <div class="kpi"><span>พิมพ์ใบยา → รับยา</span><b>${rx.txt}</b><small>${rx.sub}</small></div>
+          <div class="kpi ${passClsOf(recv)}"><span>ลงทะเบียนถึงรับยาใน 120 นาที</span><b>${recvTxt(recv)}</b><small>เป้า ≥80% · ${recv ? `สแกนรับยา ${cnt(recv.n)}` : recvWhy()}</small></div>
+        </div>
+        ${scanIssue()?.[2] ? `<p class="mut">${scanIssue()[2]}</p>` : ""}
+      </div>
+      <div class="card">
+        <div class="head"><h2>เวลาห้องแล็บและเอกซเรย์ แยกตามคลินิก</h2></div>
+        <p class="mut">"ไม่ถึง 5 นาที" อาจเกิดจากกดรับพร้อมออกผล จึงแยกออก ไม่ให้เวลาแล็บดูสั้นกว่าจริง</p>
+        ${table(
+          ["คลินิก", "แล็บทั้งหมด", "มีเวลาแล็บครบ", "ไม่ถึง 5 นาที", "เวลาตรวจแล็บ (5 นาทีขึ้นไป)", "เวลาเอกซเรย์"],
+          J.clinics.filter(x => x.id !== "all").map(x => {
+            return [
+              unitName(x),
+              f(x.lab.total),
+              covBadge(x.lab.cov),
+              fastTxt(x.lab.zeroToFour),
+              fmtStat(x.lab.geFive, x.lab.total),
+              fmtStat(x.xr.stats, x.xr.total),
+            ];
+          })
+        )}
+      </div>`;
+  } else if (view === "flow") {
+    const fc = J.clinics.find(x => x.id === flowClinic) || opd;
+    const part = fc.parts?.find(x => x.id === flowPart), quiet = calm(fc);
+    if (!part) flowPart = "";
+    const why = fc.erRetrospective ? "ไม่ให้สี เพราะเวลา ER อาจคีย์ย้อนหลัง" : fc.id === "z0200" ? "ไม่ให้สี เพราะไตเทียมอยู่นานเพราะการรักษา ไม่ใช่การรอ" : "ไม่ให้สี เพราะรวมหลายคลินิกที่ทำงานต่างกัน";
+    const busy = fc.heatmap.filter(x => x.n !== 0).map(x => x.h), h0 = Math.min(6, ...busy), h1 = Math.max(20, ...busy); // ชั่วโมงที่มีคนต้องเห็นครบ
+    const hours = fc.heatmap.filter(x => x.h >= h0 && x.h <= h1), hh = h => String(h).padStart(2, "0") + ":00";
+    html = `
+      ${capBanner}
+      <div class="head" style="margin-bottom:12px">
+        <div class="seg" id="flowClinSeg" role="group" aria-label="เลือกหน่วย">${J.clinics.filter(x => x.id !== "all").map(x => `<button type="button" data-clin="${x.id}" aria-pressed="${x.id === fc.id}">${x.label}</button>`).join("")}</div>
+        ${part ? "" : `<div class="seg" id="flowModeSeg" role="group" aria-label="เลือกแบบผัง">
+          <button type="button" data-mode="stations" aria-pressed="${flowMode === "stations"}">ผังจุดบริการ รพ.</button>
+          <button type="button" data-mode="sankey" aria-pressed="${flowMode === "sankey"}">4 เส้นทาง</button>
+        </div>`}
+      </div>
+      ${fc.parts ? partSeg(fc) : ""}
+      ${part ? partView(part) : `
+      ${fc.erRetrospective ? ER_NOTE : ""}
+      ${fc.parts ? `<div class="card"><div class="head"><h2>${fc.label} แยกคลินิก</h2><span class="mut">ยังไม่รวมรอรับยา</span></div>${partsTable(fc)}</div>` : ""}
+      <div class="card">
+        <div class="head"><h2>${flowMode === "stations" ? `ผังจุดบริการ รพ. (${fc.label})` : `เส้นทางผู้ป่วย 4 แบบ (${fc.label})`}</h2><span class="pill">${flowMode === "stations" ? quiet ? "ไม่ตัดสินสีสำหรับหน่วยนี้" : "ลูกศรแดง = จุดติดตาม" : "นับตามขั้นที่มีบันทึกจริง"}</span></div>
+        ${flowMode === "stations" ? `${drawStations(fc)}${quiet ? (fc.erRetrospective ? "" : `<p class="mut">${why}</p>`) : `<p class="mut">${LIMIT_TXT}</p>`}` : drawSankey(fc)}
+      </div>
+      <div class="card">
+        <div class="head"><h2>รายชั่วโมงที่มาลงทะเบียน ${hh(h0)}–${hh(h1)} น. (${fc.label})</h2><small class="mut">${fc.bottlenecks?.peakHour != null ? `มามากสุด ${hh(fc.bottlenecks.peakHour)} น. (${cnt(fc.bottlenecks.peakN)})` : ""}</small></div>
+        <p class="mut">เวลาในช่อง = ค่ากลางถึงห้องยา ยังไม่รวมรอรับยา${quiet ? ` · ${why}` : " · เขียว &lt;75 · เหลือง 75–120 · แดง &gt;120 นาที"}</p>
+        <div class="hm-grid">
+          ${hours.map(x => `<div class="hm-cell ${heatLevel(quiet ? null : x.regToRx.med)}"><div>${hh(x.h)} น.</div><b>${cnt(x.n)}</b><small>${fmtCompact(x.regToRx, x.n)}</small></div>`).join("")}
+        </div>
+      </div>`}`;
+  } else if (view === "audit") {
+    html = `
+      ${capBanner}
+      <div class="card">
+        <div class="head"><h2>ตรวจสอบคุณภาพข้อมูลทุกกลุ่มคลินิก (Data Audit)</h2><span class="pill plain">⚠ = ความครบต่ำกว่า 80%</span></div>
+        ${table(
+          ["กลุ่มคลินิก", "ครั้ง", "ซักประวัติครบ", "แพทย์ตรวจเสร็จครบ", "มีเวลาแล็บครบ", "แล็บไม่ถึง 5 นาที", "เอกซเรย์ครบ"],
+          J.clinics.filter(x => x.id !== "all").map(x => [
+            unitName(x),
+            f(x.n),
+            covBadge(x.overall.hxCov),
+            covBadge(x.overall.drCov),
+            covBadge(x.lab.cov),
+            fastTxt(x.lab.zeroToFour),
+            covBadge(x.xr.cov),
+          ])
+        )}
+      </div>
+      <div class="card">
+        <div class="head"><h2>สถานะสิทธิ์ฐานข้อมูลและหลักความเป็นส่วนตัว</h2><span class="pill ${caps.hasTimeCols ? "good" : "warn"}">${caps.hasTimeCols ? "สิทธิ์ครบเต็มรูปแบบ" : "โหมดสิทธิ์พื้นฐาน v1.1.0"}</span></div>
+        <p class="mut">• คอลัมน์เวลาซักประวัติ/แพทย์ตรวจเสร็จ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 4 บรรทัด"}</strong><br>
+        • วันที่/เวลาห้องแล็บ (<code>lbbk</code>) และคำขอเอกซเรย์ (<code>xryrqt.rqttime</code>): <strong>${caps.hasLabDates && caps.hasXrReq ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์"}</strong><br>
+        • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ซ่อนกลุ่มเล็ก &lt;5 และซ่อนหรือปัดยอดอื่น ("ซ่อน", "ราว") ที่ใช้ลบย้อนหากลุ่มเล็กได้ · ใช้เฉพาะค่ากลาง · P25–P75 · P80</p>
+      </div>`;
+  }
+
+  $("view").innerHTML = html;
+
+  // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่ปุ่มเดิม และจำหน่วยไว้ในที่อยู่หน้าเว็บ เปิดใหม่จึงได้หน่วยเดิม
+  const pick = (seg, attr, set) => $(seg)?.querySelectorAll(`button[data-${attr}]`).forEach(btn => {
+    btn.addEventListener("click", () => {
+      set(btn.dataset[attr]);
+      history.replaceState(null, "", `#flow/${flowClinic}${flowPart ? `/${flowPart}` : ""}`);
+      draw();
+      $(seg)?.querySelector('[aria-pressed="true"]')?.focus();
+    });
+  });
+  pick("flowClinSeg", "clin", v => { flowClinic = v; flowPart = ""; });
+  pick("partSeg", "part", v => { flowPart = v; });
+  pick("flowModeSeg", "mode", v => { flowMode = v; });
+  $("typeSeg")?.querySelectorAll("button[data-type]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      visitType = btn.dataset.type;
+      draw();
+      $("typeSeg")?.querySelector('[aria-pressed="true"]')?.focus(); // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่เดิม
+    });
+  });
+}
+
+function banner() {
+  const s = D?.status, m = [];
+  if (offline) m.push(["bad", "ติดต่อเครื่องกลาง NYFlow Insight ไม่ได้"]);
+  else if (s?.error) m.push(["bad", "ดึงข้อมูลจากฐานสำรองไม่สำเร็จ ระบบจะลองใหม่เอง"]);
+  else if (s?.stale) m.push(["warn", "ข้อมูลล่าช้ากว่าปกติ ตัวเลขอาจไม่ใช่ปัจจุบัน"]);
+  if (!offline && scanBroken()) m.push(["warn", scanIssue().slice(1).join(" · ")]);
+  $("alert").innerHTML = m.map(([c, t]) => `<div class="msg ${c}">${t}</div>`).join("");
+  $("meta").textContent = s?.fetchedAt ? `อัปเดต ${when(s.fetchedAt)}` : "";
+}
+
+async function load() {
+  try {
+    const [jRes, dRes] = await Promise.all([
+      fetch("/api/journey", { cache: "no-store" }),
+      fetch("/api/data", { cache: "no-store" }).catch(() => null),
+    ]);
+    if (!jRes.ok) throw new Error(jRes.status);
+    D = await jRes.json();
+    // โหลดสแกนไม่ได้ต้องไม่ใช้เลขเก่าต่อ และต้องไม่บอกว่ายังไม่ได้เปิดสแกน
+    SCAN = dRes?.ok ? (await dRes.json().catch(() => null))?.scan || null : null;
+    scanLost = !SCAN;
+    offline = false;
+  } catch {
+    offline = true;
+  }
+  banner();
+  draw();
+}
+
+document.querySelectorAll(".sidebar a[data-view]").forEach(a => {
+  a.addEventListener("click", e => {
+    e.preventDefault();
+    const next = a.dataset.view;
+    if (Object.hasOwn(VIEWS, next)) {
+      view = next;
+      history[next === readHash() ? "replaceState" : "pushState"](null, "", `#${next}`); // ให้ปุ่มย้อนกลับพากลับเมนูเดิม
+      window.nyflowShell?.setNav(false);
+      draw();
+    }
+  });
+});
+
+window.addEventListener("hashchange", () => {
+  view = readHash();
+  draw();
+});
+
+$("tToday").addEventListener("click", () => {
+  live = true;
+  $("tToday").setAttribute("aria-pressed", "true");
+  $("tWeek").setAttribute("aria-pressed", "false");
+  draw();
+});
+$("tWeek").addEventListener("click", () => {
+  live = false;
+  $("tToday").setAttribute("aria-pressed", "false");
+  $("tWeek").setAttribute("aria-pressed", "true");
+  draw();
+});
+
+$("tvBtn")?.addEventListener("click", draw); // shell.js สลับ class ก่อนแล้ว
+
+view = readHash();
+load();
+setInterval(load, 60000);
+})();

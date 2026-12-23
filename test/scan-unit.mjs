@@ -39,7 +39,7 @@ await ok("ข้อมูลการ์ดสแกน: 8 วัน เฉพ�
   assert.deepEqual(last, { day: "2026-12-20", pharmacy: { n: 9, med: 12, p25: 8, p75: 20, p80: 22, left: 13 }, er: { n: -1, ...hid, left: -1 } });
   assert.deepEqual(v.days[0], { day: "2026-12-13", pharmacy: null, er: { n: 0, ...hid, left: null } }, "วันที่ใช้วิธีเดิมต้องบอกว่าไม่รู้ ไม่ใช่ 0"); assert.ok(!/miss|bad|dup|12-12/.test(JSON.stringify(v)));
   for (let n = -1; n < 12; n++) { const x = scanView("ok", ["er"], { updatedAt: "", days: { "2026-01-01": { er: { ...good, n } } } }, "2026-01-01").days.at(-1).er; assert.equal(x.n, n > 0 && n < 5 ? -1 : n); assert.equal(x.med, n < 5 ? null : 12); }
-  assert.deepEqual(scanView("off", [], null, "2026-12-20"), { state: "off", updatedAt: null, rooms: [], days: [] });
+  assert.deepEqual(scanView("off", [], null, "2026-12-20"), { state: "off", updatedAt: null, rooms: [], receive: null, days: [] });
 });
 await ok("กันซ้ำ 10 นาทีแยกห้อง รวมรายการที่กล่องส่งย้อนหลัง และหลังลบ HN แล้ว", async () => {
   let t = T0; const d = tmp(), s = createStore({ dir: d, now: () => t });

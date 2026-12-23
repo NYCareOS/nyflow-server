@@ -4,6 +4,8 @@ import fs from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { withReadOnly } from "./db.mjs";
 import { buildReport, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
+import { buildJourney, JOURNEY_WORDS } from "./journey.mjs";
+import { CompareError, COMPARE_WORDS, compare, createCompare, parseCompare } from "./compare.mjs";
 import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView } from "./scan.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
@@ -28,7 +30,7 @@ const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด
   if (!code || !label || (beds && !/^[1-9]\d{0,3}$/.test(beds))) stop("WARDS ต้องเป็น รหัส:ชื่อ:จำนวนเตียง");
   return { code, label, beds: beds ? Number(beds) : null };
 });
-const words = wordsFor(wards);
+const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...COMPARE_WORDS]);
 
 // ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
 const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
@@ -89,18 +91,37 @@ if (checkMode) {
   }
 }
 
-let state = { fetchedAt: null, latest: null, today: null, week: null, weekAt: null }, error = null;
-try { state = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
+const RULES = 5; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
+let state = { rules: RULES, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
+try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = old; } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
+
+async function fetchJourneySafe(q, from, to, report) {
+  try { return await buildJourney(q, from, to, skipped, report); }
+  catch (e) { if (e.fatal) throw e; skipped("journey", e); return null; }
+}
+
+const cmp = createCompare({ file: "/data/compare.json", log });
+/** เติมสรุปรายสัปดาห์ของหน้าเปรียบเทียบ แยกจากรอบหลัก: พลาดแล้วหน้าอื่นต้องไม่กระทบ */
+async function fillCompare() {
+  try { await withReadOnly(db, q => cmp.refresh(q, thai().slice(0, 10))); }
+  catch (e) { log("compare_failed", { problem: problem(e), code: e.code || "UNKNOWN" }); }
+}
 
 async function fetchAll() {
   try {
     await withReadOnly(db, async q => {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
       const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]), lag = await replicaLag(q);
-      const today = await buildReport(q, day, addDays(day, 1), wards, skipped);
-      let { week, weekAt } = state;
-      if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) { week = await buildReport(q, addDays(day, -7), day, wards, skipped); weekAt = now; }
-      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt };
+      let { week, weekAt, journeyWeek } = state;
+      if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) {
+        week = await buildReport(q, addDays(day, -7), day, wards, skipped);
+        journeyWeek = await fetchJourneySafe(q, addDays(day, -7), day, week);
+        weekAt = now;
+      }
+      // วันนี้ทำทีหลังเสมอ: ต้องซ่อนให้เข้ากับยอดผู้ป่วยในที่แท็บ 7 วันแสดงอยู่
+      const today = await buildReport(q, day, addDays(day, 1), wards, skipped, week);
+      const journeyToday = await fetchJourneySafe(q, day, addDays(day, 1), today);
+      const next = { rules: RULES, fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt, journeyToday, journeyWeek };
       assertAggregate(next, words);
       fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
       fs.renameSync(FILE + ".tmp", FILE);
@@ -113,6 +134,7 @@ async function fetchAll() {
     error = problem(e);
     log("fetch_failed", { problem: error, code: e.code || "UNKNOWN", ...(e.privileges && { privileges: e.privileges }) });
   }
+  if (!error) await fillCompare();
   setTimeout(fetchAll, every * 6e4);
 }
 
@@ -133,12 +155,12 @@ const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.
 const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
 const permitted = overviewAccess(env);
-const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"] };
+const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"], "/compare.js": ["compare.js", "text/javascript"] };
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
 // /boxes.css คือ app.css เดิม แต่เปิดด้วยรหัสของหน้านี้ เพราะคนที่ใช้อาจไม่มีรหัสดู Dashboard
-const boxFiles = { "/boxes": ["boxes.html", "text/html"], "/boxes.js": ["boxes.js", "text/javascript"], "/boxes.css": ["app.css", "text/css"] };
+const boxFiles = { "/boxes": ["boxes.html", "text/html"], "/boxes.js": ["boxes.js", "text/javascript"], "/boxes.css": ["app.css", "text/css"], "/boxes-shell.js": ["shell.js", "text/javascript"] };
 // หน้าจัดการกล่อง: สิทธิ์แยกจากรหัสดูหน้าเว็บ ปิดสนิทเมื่อไม่ได้ตั้ง SCAN_ADMINS
 function boxPages(req, path, send) {
   const json = (code, x) => send(code, "application/json", JSON.stringify(x));
@@ -174,7 +196,19 @@ http.createServer((req, res) => {
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
-  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}) }));
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}, scan ? scan.store.total() : {}) }));
+  if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt }));
+  if (path === "/api/compare") {
+    try {
+      const today = thai().slice(0, 10), out = compare(cmp.weeks(), parseCompare(new URL(req.url, "http://x").searchParams), today);
+      assertAggregate(out, words);
+      return send(200, "application/json", JSON.stringify({ today, ...out }));
+    } catch (e) {
+      if (e instanceof CompareError) return send(400, "application/json", JSON.stringify({ error: e.message }));
+      log("compare_failed", { code: e.code || "UNKNOWN" });
+      return send(503, "application/json", JSON.stringify({ error: "คำนวณไม่ได้ ดู log ของระบบ" }));
+    }
+  }
   if (Object.hasOwn(files, path)) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
   send(404, "text/plain", "ไม่พบหน้า");
 }).listen(8080, () => { log("started"); fetchAll(); });
