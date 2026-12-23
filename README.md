@@ -30,13 +30,67 @@
 - [คู่มือสำรองข้อมูล กู้คืน และถอยรุ่น](docs/BACKUP-RESTORE-TH.md) (รายวัน, สำเนานอกเครื่องเข้ารหัส, ซ้อมกู้รายเดือน)
 - [รายการตรวจรับระบบก่อนเปิดใช้งานจริง](docs/GO-LIVE-CHECKLIST-TH.md) (IT + ER + ห้องบัตร + ห้องยา)
 
+## ตัวอย่างหน้าจอ
+
+ข้อมูลทุกภาพเป็นข้อมูลสมมติที่แต่งขึ้น ไม่ใช่ตัวเลขของโรงพยาบาล กดที่ภาพเพื่อดูขนาดเต็ม
+
+### Dashboard (NYFlow Insight)
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>ภาพรวมวันนี้ (หน้าแรก)</b><br><a href="docs/images/overview.webp"><img src="docs/images/overview.webp" alt="หน้าภาพรวมวันนี้ (หน้าแรก) ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>ภาพรวมประจำวันและเตียง</b><br><a href="docs/images/details.webp"><img src="docs/images/details.webp" alt="หน้าภาพรวมประจำวันและเตียง ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>ภาพรวมเวลารอทั้ง รพ.</b><br><a href="docs/images/journey.webp"><img src="docs/images/journey.webp" alt="หน้าภาพรวมเวลารอทั้ง รพ. ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>OPD ทั่วไป</b><br><a href="docs/images/opd.webp"><img src="docs/images/opd.webp" alt="หน้าOPD ทั่วไป ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>คลินิก NCD / พิเศษ</b><br><a href="docs/images/ncd.webp"><img src="docs/images/ncd.webp" alt="หน้าคลินิก NCD / พิเศษ ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>ฉุกเฉิน ER</b><br><a href="docs/images/er.webp"><img src="docs/images/er.webp" alt="หน้าฉุกเฉิน ER ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>แล็บ เอกซเรย์ และห้องยา</b><br><a href="docs/images/support.webp"><img src="docs/images/support.webp" alt="หน้าแล็บ เอกซเรย์ และห้องยา ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>ผังการไหลและรายชั่วโมง</b><br><a href="docs/images/flow.webp"><img src="docs/images/flow.webp" alt="หน้าผังการไหลและรายชั่วโมง ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>เปรียบเทียบสองช่วง</b><br><a href="docs/images/compare.webp"><img src="docs/images/compare.webp" alt="หน้าเปรียบเทียบสองช่วง ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>คุณภาพข้อมูล</b><br><a href="docs/images/audit.webp"><img src="docs/images/audit.webp" alt="หน้าคุณภาพข้อมูล ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>จัดการกล่องสแกน</b><br><a href="docs/images/boxes.webp"><img src="docs/images/boxes.webp" alt="หน้าจัดการกล่องสแกน ข้อมูลสมมติ"></a></td>
+</tr>
+</table>
+
+### ER และห้องบัตร (NYFlow Link)
+
+<table>
+<tr>
+<td width="50%" valign="top"><b>ใส่รหัสประจำจุด</b><br><a href="docs/images/login.webp"><img src="docs/images/login.webp" alt="หน้าใส่รหัสประจำจุด ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>ห้องบัตร</b><br><a href="docs/images/link-reg.webp"><img src="docs/images/link-reg.webp" alt="หน้าห้องบัตร ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>คัดกรอง ER (ESI)</b><br><a href="docs/images/triage.webp"><img src="docs/images/triage.webp" alt="หน้าคัดกรอง ER (ESI) ข้อมูลสมมติ"></a></td>
+<td width="50%" valign="top"><b>จัดการบัตร NFC</b><br><a href="docs/images/cards.webp"><img src="docs/images/cards.webp" alt="หน้าจัดการบัตร NFC ข้อมูลสมมติ"></a></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><b>สรุปเวร ER</b><br><a href="docs/images/er-summary.webp"><img src="docs/images/er-summary.webp" alt="หน้าสรุปเวร ER ข้อมูลสมมติ"></a></td>
+</tr>
+</table>
+
+### แจ้งเตือน (NYFlow Notify)
+
+**เหตุการณ์ที่ยังต้องดูแล**
+
+[<img src="docs/images/notify.webp" width="420" alt="หน้าเหตุการณ์ที่ยังต้องดูแล ข้อมูลสมมติ">](docs/images/notify.webp)
+
 ## เริ่มใช้งาน
 
 เซิร์ฟเวอร์ใช้ Linux ที่มี Docker พร้อม Compose รุ่นที่รองรับ depends_on.required, Git, OpenSSL และ Python 3.9 ขึ้นไป คำสั่ง `docker compose up -d --build` และ `./update.sh` แบบปกติต้องต่ออินเทอร์เน็ตทุกครั้งที่ build (ดาวน์โหลด base image และแพ็กเกจ) ถ้าเครื่องจริงไม่มีอินเทอร์เน็ต ให้ใช้ไฟล์ image ตามหัวข้อ "ติดตั้งหรืออัปเดตเครื่องที่ไม่มีอินเทอร์เน็ต"
 
 ### วิธีที่แนะนำสำหรับฝ่าย IT: ดึงตรงจาก GitHub และอัปเดตด้วยคำสั่งเดียว
 
-หากรีโป `NYCareOS/nyflow-server` เป็น Private ให้สร้าง SSH Deploy Key แบบ **Read-only** บนเครื่องเซิร์ฟเวอร์แล้วนำไปเพิ่มใน GitHub → Settings → Deploy keys (ไม่ต้องใช้รหัสผ่านส่วนตัว และไม่สามารถแก้โค้ดย้อนกลับขึ้นรีโปได้)
+รีโป `NYCareOS/nyflow-server` เป็น Private ต้องสร้าง SSH Deploy Key แบบ **Read-only** บนเครื่องเซิร์ฟเวอร์แล้วนำไปเพิ่มใน GitHub → Settings → Deploy keys (ไม่ต้องใช้รหัสผ่านส่วนตัว และไม่สามารถแก้โค้ดย้อนกลับขึ้นรีโปได้)
 
 ```sh
 # 1. สร้าง SSH key สำหรับเซิร์ฟเวอร์นี้ (ทำครั้งเดียว)
@@ -108,7 +162,7 @@ docker compose up -d --build
 
 ```sh
 ./update.sh           # ดึงโค้ดล่าสุดจาก main + รัน SQL migration ใหม่ + รีบิลด์บริการ
-./update.sh v1.2.0    # หรือระบุเลขรุ่น (Git tag) เพื่อให้ตรงรุ่นที่ทดสอบแล้ว
+./update.sh v1.2.0-rc.1  # หรือระบุเลขรุ่น (Git tag) เพื่อให้ตรงรุ่นที่ทดสอบแล้ว
 ./update.sh --skip-pull  # ใช้เมื่อซิงก์ไฟล์เอง/แตก ZIP โดยไม่ผ่าน Git
 ./update.sh --offline nyflow-images-<รุ่น>-amd64.tar.gz  # เครื่องไม่มีอินเทอร์เน็ต (ดูหัวข้อด้านล่าง)
 ```
