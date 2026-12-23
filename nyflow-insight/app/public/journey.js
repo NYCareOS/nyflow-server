@@ -325,7 +325,7 @@ function buildRules(J) {
   }
   for (const c of J.clinics) {
     if (c.id === "all" || c.erRetrospective) continue;
-    const { drHot } = bnFlags(c), o = c.overall, b08 = c.bands.find(b => b.id === "before08");
+    const { drHot, labSlow, postLabSlow, labHot } = bnFlags(c), o = c.overall, b08 = c.bands.find(b => b.id === "before08");
     if (b08 && rxClsOf(b08.rx120) === "bad") {
       waits.push({
         sev: "high", badge: "มาเช้ารอนาน",
@@ -337,7 +337,7 @@ function buildRules(J) {
       waits.push({
         sev: "high", badge: "รอเพราะแล็บ",
         title: `${c.label}: คนสั่งแล็บรอแพทย์นานกว่าคนไม่สั่งตรวจ ${mins(c.bottlenecks.labDeltaHx)}`,
-        desc: c.bottlenecks.postLabMed != null
+        desc: c.bottlenecks.postLabMed != null && !postLabSlow
           ? `หลังผลแล็บออกยังรอพบแพทย์ต่อ ค่ากลาง ${mins(c.bottlenecks.postLabMed)}`
           : "เทียบคนสั่งแล็บอย่างเดียวกับคนไม่สั่งตรวจ",
       });
@@ -348,6 +348,14 @@ function buildRules(J) {
         sev: "high", badge: "จุดติดตาม", top: true,
         title: byStep ? `${c.label}: ซักประวัติแล้วรอพบแพทย์ ค่ากลาง ${mins(o.hxToDr.med)}` : `${c.label}: ลงทะเบียนถึงพบแพทย์ ค่ากลาง ${mins(o.regToDr.med)}`,
         desc: `เกณฑ์ติดตาม ${mins(byStep ? LIMIT.hxToDr : LIMIT.regToDr)}`,
+      });
+    }
+    // ใช้ธงเดียวกับผังการไหล ห้องแล็บที่ขึ้นแดงในผังจึงอยู่ในรายการนี้เสมอ
+    if (labHot) {
+      waits.push({
+        sev: "high", badge: "จุดติดตาม",
+        title: `${c.label}: ${[labSlow ? `ตรวจแล็บค่ากลาง ${mins(c.lab.geFive.med)}` : "", postLabSlow ? `ผลแล็บออกแล้วรอพบแพทย์ ค่ากลาง ${mins(c.bottlenecks.postLabMed)}` : ""].filter(Boolean).join(" · ")}`,
+        desc: `เกณฑ์ติดตาม ${[labSlow ? `ตรวจแล็บ ${mins(LIMIT.lab)}` : "", postLabSlow ? `หลังผลแล็บ ${mins(LIMIT.postLab)}` : ""].filter(Boolean).join(" · ")} · เฉพาะคนตรวจแล็บ`,
       });
     }
     if (lowCov(c.lab.cov) || highFast(c.lab.zeroToFour)) {

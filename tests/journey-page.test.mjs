@@ -17,7 +17,7 @@ const clinic = (id, label, step, er = false) => ({
 });
 const report = { from: "2026-01-05", until: "2026-01-05", capabilities: { hasTimeCols: true }, clinics: [{ id: "all", label: "ทุกหน่วย", n: 300 }, clinic("10100", "OPD", 20), clinic("c0100", "NCD", 70), clinic("20100", "ER", 200, true)] };
 
-async function page({ scan, tv = false, hash = "", click = null }) {
+async function page({ scan, tv = false, hash = "", click = null, rep = report }) {
   const els = {};
   const el = () => ({ innerHTML: "", textContent: "", className: "", on: {}, setAttribute() {}, addEventListener(k, f) { this.on[k] = f; }, querySelectorAll: () => [] });
   const cls = new Set(tv ? ["tv"] : []);
@@ -26,7 +26,7 @@ async function page({ scan, tv = false, hash = "", click = null }) {
   const get = id => id === "flowClinSeg" ? (els.view?.innerHTML.includes(id) ? seg : null) : id === "flowModeSeg" ? null : els[id] ||= el();
   const document = { getElementById: get, querySelectorAll: () => [], body: { classList: { contains: c => cls.has(c), toggle: (c, on) => on ? cls.add(c) : cls.delete(c) } } };
   const ok = v => ({ ok: true, json: async () => v });
-  const fetch = async u => u === "/api/journey" ? ok({ status: {}, today: report, week: report }) : scan === "fail" ? { ok: false, status: 500 } : ok({ scan });
+  const fetch = async u => u === "/api/journey" ? ok({ status: {}, today: rep, week: rep }) : scan === "fail" ? { ok: false, status: 500 } : ok({ scan });
   vm.runInNewContext(code, { document, fetch, location: { hash }, history: { replaceState() {} }, window: { addEventListener() {} }, setInterval() {}, console });
   await new Promise(r => setTimeout(r, 5));
   if (click) btns[0].on.click();
@@ -58,6 +58,30 @@ test("เวลา ER แสดงพร้อมคำเตือน และ
   const flow = (await page({ scan: off, hash: "#flow", click: true })).view;
   assert.match(flow, /เวลาของ ER อาจคีย์ย้อนหลัง/);
   assert.match(flow, /<div>04:00 น\.<\/div><b>20 ครั้ง/, "ชั่วโมงที่คนมามากสุดต้องอยู่ในตาราง");
+});
+
+test("จุดที่รอนานนับเกณฑ์แล็บตรงกับผังการไหล", async () => {
+  // OPD ตามค่าที่ให้, NCD ปกติ, ER เกินทุกข้อแต่ห้ามขึ้น
+  const lab = (slow, post) => {
+    const set = (c, l, p) => ({ ...c, lab: { ...c.lab, geFive: st(l) }, bottlenecks: { ...c.bottlenecks, postLabMed: p } });
+    return { ...report, clinics: [report.clinics[0], set(clinic("10100", "OPD", 20), slow, post), clinic("c0100", "NCD", 20), set(clinic("20100", "ER", 200, true), 300, 300)] };
+  };
+  for (const [slow, post, n, want] of [
+    [44, 24, 0, []],
+    [44, 25, 1, [/OPD: ผลแล็บออกแล้วรอพบแพทย์ ค่ากลาง 25 นาที/, /หลังผลแล็บ 25 นาที/]],
+    [45, 24, 1, [/OPD: ตรวจแล็บค่ากลาง 45 นาที</, /ตรวจแล็บ 45 นาที/]],
+    [60, 41, 1, [/OPD: ตรวจแล็บค่ากลาง 60 นาที · ผลแล็บออกแล้วรอพบแพทย์ ค่ากลาง 41 นาที/]],
+    [null, null, 0, []],
+  ]) {
+    const rep = lab(slow, post), { view } = await page({ scan: off, rep });
+    const waits = view.split("<h2>จุดที่รอนาน</h2>")[1].split("<h2>คุณภาพข้อมูล</h2>")[0];
+    assert.match(waits, n ? new RegExp(`พบ ${n} จุด`) : /ไม่พบ</, `แล็บ ${slow} หลังผล ${post}`);
+    for (const w of want) assert.match(waits, w);
+    assert.doesNotMatch(waits, /ER/);
+    const map = (await page({ scan: off, rep, hash: "#flow" })).view;
+    assert.equal(/class="st-box hot"><span class="mut">3A/.test(map), n > 0, "ผังกับรายการต้องตรงกัน");
+  }
+  assert.match((await page({ scan: off, rep: lab(20, 41), tv: true })).view, /class="tv-one high">OPD: ผลแล็บออกแล้วรอพบแพทย์/);
 });
 
 test("รอที่ห้องยา: วันนี้เป็นค่ากลาง และเข้าแข่งช่วงที่รอนานสุด", async () => {
