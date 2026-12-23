@@ -1,8 +1,14 @@
-<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>กล่องสแกน | NYFlow Insight</title><link rel="stylesheet" href="/boxes.css">
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>กล่องสแกน | NYFlow Insight</title>
+<link rel="stylesheet" href="/boxes.css">
 <style>
-main{max-width:1000px}
-.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:18px 0 12px}
-h1{font-size:24px;margin:0}
+main{max-width:1040px}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:6px 0 14px}
+h1.page-h1{font-size:22px;margin:0}
 main button,dialog button{font:inherit;font-weight:600;min-height:44px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
 main button:hover,dialog button:hover{background:var(--brand-bg)}
 button.main{background:var(--brand);border-color:var(--brand);color:#fff}button.main:hover{background:#0b5750}
@@ -24,13 +30,63 @@ input:focus-visible{outline:3px solid #07514d;outline-offset:1px}
 ol{padding-left:22px;margin:12px 0}td,th{text-align:left}
 @media(max-width:640px){.box{grid-template-columns:1fr}.box .do{justify-content:flex-start}}
 </style>
-<header><span class="brand">NYFlow Insight</span><span>กล่องสแกน</span><span class="meta" id="who"></span></header>
-<main>
-<div id="msg" role="status"></div><div id="alert" role="alert"></div>
-<div class="bar"><h1 id="sum">กำลังโหลด</h1><button class="main" id="add" hidden>เพิ่มกล่อง</button></div>
-<section class="card" id="list"></section>
-<section class="card" id="extra" hidden></section>
-<section class="card" id="past" hidden><h2>ประวัติการแก้ไข</h2><div class="scroll"><table><thead><tr><th>เวลา</th><th>ใคร</th><th>ทำอะไร</th><th>กล่อง</th></tr></thead><tbody id="log"></tbody></table></div></section>
-</main>
+</head>
+<body>
+<div class="backdrop" id="navBackdrop"></div>
+<div class="shell">
+  <aside class="sidebar" aria-label="เมนูหลัก">
+    <a class="sb-brand" href="/details">
+      <div class="sb-logo">NY</div>
+      <div>
+        <div class="sb-title">NYFlow Insight</div>
+        <div class="sb-sub">โรงพยาบาลน้ำยืน</div>
+      </div>
+    </a>
+    <nav class="sb-group">
+      <div class="sb-label">ภาพรวมโรงพยาบาล</div>
+      <a class="sb-btn" href="/details"><span>ภาพรวมประจำวัน &amp; เตียง</span></a>
+      <a class="sb-btn" href="/journey#hosp"><span>ภาพรวมเวลารอทั้ง รพ.</span></a>
+    </nav>
+    <nav class="sb-group">
+      <div class="sb-label">จุดบริการหลัก (ตามหน่วยงาน)</div>
+      <a class="sb-btn" href="/journey#opd"><span>OPD ทั่วไป</span></a>
+      <a class="sb-btn" href="/journey#ncd"><span>คลินิก NCD / พิเศษ</span></a>
+      <a class="sb-btn" href="/journey#er"><span>ฉุกเฉิน ER (ESI &amp; LOS)</span><span class="sb-tag">ER</span></a>
+    </nav>
+    <nav class="sb-group">
+      <div class="sb-label">หน่วยสนับสนุน &amp; ระบบ</div>
+      <a class="sb-btn" href="/journey#support"><span>แล็บ เอกซเรย์ และห้องยา</span></a>
+      <a class="sb-btn" href="/journey#flow"><span>ผังการไหล &amp; รายชั่วโมง</span></a>
+      <a class="sb-btn" href="/journey#audit"><span>คุณภาพข้อมูล (Data Audit)</span></a>
+      <a class="sb-btn" href="/boxes" aria-current="page"><span>จัดการกล่องสแกน</span></a>
+    </nav>
+    <div class="sb-foot">
+      สิทธิ์จัดการกล่องแยกจากหน้าดูรายงาน<br>
+      Zero-PII (ไม่เก็บ HN/VN)
+    </div>
+  </aside>
+
+  <div class="content">
+    <header class="topbar">
+      <button type="button" class="menu-btn" id="menuBtn" aria-expanded="false">☰ เมนู</button>
+      <h1 class="tb-title">จัดการกล่องสแกน</h1>
+      <span class="tb-badge">HiwinScan Devices</span>
+      <div class="tb-right">
+        <span class="meta" id="who"></span>
+      </div>
+    </header>
+    <main>
+      <div id="msg" role="status"></div>
+      <div id="alert" role="alert"></div>
+      <div class="bar"><h1 class="page-h1" id="sum">กำลังโหลด</h1><button class="main" id="add" hidden>เพิ่มกล่อง</button></div>
+      <section class="card" id="list"></section>
+      <section class="card" id="extra" hidden></section>
+      <section class="card" id="past" hidden><h2>ประวัติการแก้ไข</h2><div class="scroll"><table><thead><tr><th>เวลา</th><th>ใคร</th><th>ทำอะไร</th><th>กล่อง</th></tr></thead><tbody id="log"></tbody></table></div></section>
+    </main>
+  </div>
+</div>
 <dialog id="dlg" aria-labelledby="dt"><form method="dialog" id="form"><h2 id="dt"></h2><div id="db"></div><p class="err" id="de" role="alert"></p><div class="end" id="dend"></div></form></dialog>
-<script src="/boxes.js"></script></html>
+<script src="/boxes-shell.js"></script>
+<script src="/boxes.js"></script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { withReadOnly } from "./db.mjs";
 import { buildReport, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
+import { buildJourney, JOURNEY_WORDS } from "./journey.mjs";
 import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView } from "./scan.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
@@ -28,7 +29,7 @@ const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด
   if (!code || !label || (beds && !/^[1-9]\d{0,3}$/.test(beds))) stop("WARDS ต้องเป็น รหัส:ชื่อ:จำนวนเตียง");
   return { code, label, beds: beds ? Number(beds) : null };
 });
-const words = wordsFor(wards);
+const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS]);
 
 // ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
 const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
@@ -89,8 +90,13 @@ if (checkMode) {
   }
 }
 
-let state = { fetchedAt: null, latest: null, today: null, week: null, weekAt: null }, error = null;
+let state = { fetchedAt: null, latest: null, today: null, week: null, weekAt: null, todayJourney: null, weekJourney: null }, error = null;
 try { state = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
+
+async function fetchJourneySafe(q, from, to) {
+  try { return await buildJourney(q, from, to, skipped); }
+  catch (e) { if (e.fatal) throw e; skipped("journey", e); return null; }
+}
 
 async function fetchAll() {
   try {
@@ -98,9 +104,15 @@ async function fetchAll() {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
       const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]), lag = await replicaLag(q);
       const today = await buildReport(q, day, addDays(day, 1), wards, skipped);
-      let { week, weekAt } = state;
-      if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) { week = await buildReport(q, addDays(day, -7), day, wards, skipped); weekAt = now; }
-      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt };
+      const todayJourney = await fetchJourneySafe(q, day, addDays(day, 1));
+      let { week, weekAt, weekJourney } = state;
+      // undefined = ไฟล์จากรุ่นก่อนยังไม่มี Journey ให้ดึงทันที (null = เคยลองแล้วไม่ได้ รอรอบปกติ)
+      if (!week || weekJourney === undefined || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) {
+        week = await buildReport(q, addDays(day, -7), day, wards, skipped);
+        weekJourney = await fetchJourneySafe(q, addDays(day, -7), day);
+        weekAt = now;
+      }
+      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt, todayJourney, weekJourney };
       assertAggregate(next, words);
       fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
       fs.renameSync(FILE + ".tmp", FILE);
@@ -133,12 +145,12 @@ const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.
 const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
 const permitted = overviewAccess(env);
-const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"] };
+const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"] };
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
 // /boxes.css คือ app.css เดิม แต่เปิดด้วยรหัสของหน้านี้ เพราะคนที่ใช้อาจไม่มีรหัสดู Dashboard
-const boxFiles = { "/boxes": ["boxes.html", "text/html"], "/boxes.js": ["boxes.js", "text/javascript"], "/boxes.css": ["app.css", "text/css"] };
+const boxFiles = { "/boxes": ["boxes.html", "text/html"], "/boxes.js": ["boxes.js", "text/javascript"], "/boxes.css": ["app.css", "text/css"], "/boxes-shell.js": ["shell.js", "text/javascript"] };
 // หน้าจัดการกล่อง: สิทธิ์แยกจากรหัสดูหน้าเว็บ ปิดสนิทเมื่อไม่ได้ตั้ง SCAN_ADMINS
 function boxPages(req, path, send) {
   const json = (code, x) => send(code, "application/json", JSON.stringify(x));
@@ -175,6 +187,7 @@ http.createServer((req, res) => {
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
   if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}) }));
+  if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.todayJourney || null, week: state.weekJourney || null, weekAt: state.weekAt }));
   if (Object.hasOwn(files, path)) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
   send(404, "text/plain", "ไม่พบหน้า");
 }).listen(8080, () => { log("started"); fetchAll(); });

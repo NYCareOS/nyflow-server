@@ -20,7 +20,7 @@ function scanBody(s) {
   const note = s.state === "error" ? '<div class="msg bad">ตัวรับสแกนไม่ทำงาน แจ้ง IT กล่องจะเก็บรายการไว้ส่งใหม่เอง</div>'
     : s.state === "degraded" ? '<div class="msg warn">จับคู่เวลากับฐานข้อมูลไม่ได้ชั่วคราว กล่องยังสแกนได้ ตัวเลขอาจยังไม่ครบ</div>' : "";
   const rooms = s.rooms.filter(r => ROOM[r]), days = live ? s.days.slice(-1) : s.days.slice(0, -1), min = v => v === null ? "ซ่อน" : `${f(v)} นาที`;
-  const left = x => x?.left === undefined || x.left === null ? "—" : x.left < 0 ? "มีบางส่วน" : x.left && x.n >= 5 ? `${f(x.left)} (${p(x.left, x.left + x.n)})` : f(x.left);
+  const left = x => x?.left === undefined || x.left === null ? "—" : x.left < 0 || (x.left > 0 && x.left < 5) ? "ซ่อน" : x.left >= 5 && x.n >= 5 ? `${f(x.left)} (${p(x.left, x.left + x.n)})` : f(x.left);
   const rows = days.flatMap(d => rooms.filter(r => live || d[r] && (d[r].n || d[r].left)).map(r => { const x = d[r], name = live ? ROOM[r][0] : `${dShort(d.day)} ${ROOM[r][0]}`;
     return [...(!x?.n ? [name, "ยังไม่มี", "—", "—", "—"] : x.n < 5 ? [name, "&lt;5", "ซ่อน", "ซ่อน", "ซ่อน"] : [name, f(x.n), `<strong>${min(x.med)}</strong>`, `${f(x.p25)}-${min(x.p75)}`, min(x.p80)]), left(x)]; }));
   if (!s.days.length) return note || '<p class="mut">ยังไม่มีข้อมูลจากการสแกน</p>';
