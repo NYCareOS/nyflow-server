@@ -1,0 +1,36 @@
+<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>กล่องสแกน | NYFlow</title><link rel="stylesheet" href="/boxes.css">
+<style>
+main{max-width:1000px}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:18px 0 12px}
+h1{font-size:24px;margin:0}
+main button,dialog button{font:inherit;font-weight:600;min-height:44px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer}
+main button:hover,dialog button:hover{background:var(--brand-bg)}
+button.main{background:var(--brand);border-color:var(--brand);color:#fff}button.main:hover{background:#0b5750}
+button.risk{color:#922218}
+.box{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 16px;padding:16px 0;border-bottom:1px solid var(--line)}
+.box:last-child{border:0}.box h2{overflow-wrap:anywhere}
+.box .do{display:flex;gap:8px;flex-wrap:wrap;align-content:start;justify-content:flex-end}
+.state{font-weight:600}.state::before{content:"";display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;background:currentColor}
+.good{color:#0f6e66}.warn{color:#8a5200}.bad{color:#b42318}.off{color:#5b6f7c}
+.note{grid-column:1/-1;margin:4px 0 0}
+dialog{border:0;border-radius:12px;padding:22px;width:min(480px,calc(100vw - 32px));color:var(--ink);font:inherit}
+dialog::backdrop{background:rgba(16,46,66,.55)}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input,dialog select{font:inherit;width:100%;min-height:44px;padding:6px 10px;border:1px solid #8ca0ad;border-radius:8px;background:#fff;color:var(--ink)}
+input:focus-visible{outline:3px solid #07514d;outline-offset:1px}
+.end{display:flex;gap:8px;justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
+.key{display:block;font:700 22px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--brand-bg);border-radius:8px;padding:12px;text-align:center;user-select:all;overflow-wrap:anywhere}
+.err{color:#922218;font-weight:600;min-height:1.5em;margin:10px 0 0}
+ol{padding-left:22px;margin:12px 0}td,th{text-align:left}
+@media(max-width:640px){.box{grid-template-columns:1fr}.box .do{justify-content:flex-start}}
+</style>
+<header><span class="brand">NYFlow</span><span>กล่องสแกน</span><span class="meta" id="who"></span></header>
+<main>
+<div id="msg" role="status"></div><div id="alert" role="alert"></div>
+<div class="bar"><h1 id="sum">กำลังโหลด</h1><button class="main" id="add" hidden>เพิ่มกล่อง</button></div>
+<section class="card" id="list"></section>
+<section class="card" id="extra" hidden></section>
+<section class="card" id="past" hidden><h2>ประวัติการแก้ไข</h2><div class="scroll"><table><thead><tr><th>เวลา</th><th>ใคร</th><th>ทำอะไร</th><th>กล่อง</th></tr></thead><tbody id="log"></tbody></table></div></section>
+</main>
+<dialog id="dlg" aria-labelledby="dt"><form method="dialog" id="form"><h2 id="dt"></h2><div id="db"></div><p class="err" id="de" role="alert"></p><div class="end" id="dend"></div></form></dialog>
+<script src="/boxes.js"></script></html>
