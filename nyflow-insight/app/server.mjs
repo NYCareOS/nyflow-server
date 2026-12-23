@@ -90,7 +90,7 @@ if (checkMode) {
   }
 }
 
-const RULES = 2; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
+const RULES = 3; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
 let state = { rules: RULES, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
 try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = old; } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
 
@@ -187,7 +187,7 @@ http.createServer((req, res) => {
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
-  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}) }));
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}, scan ? scan.store.total() : {}) }));
   if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt }));
   if (Object.hasOwn(files, path)) return send(200, files[path][1], fs.readFileSync(new URL(files[path][0], PUB)));
   send(404, "text/plain", "ไม่พบหน้า");

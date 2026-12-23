@@ -263,7 +263,7 @@ const UNITS = ["10100", "c0100", "20100", "other"];
 const range = n => Array.from({ length: n }, (_, i) => i);
 const count = (items, test) => items.reduce((n, x) => n + (test(x) ? 1 : 0), 0);
 const has = k => x => Number.isFinite(x[k]) && x[k] >= 0;
-const PASS_MAX = 120; // เป้า สธ. พบแพทย์ภายใน 120 นาที
+const PASS_MAX = 120; // เกณฑ์นับถึงรับยา แต่ HiWin รู้แค่เวลาถึงห้องยา เกิน 120 ตรงนี้คือเกินเกณฑ์แน่นอน ส่วนเวลารับยาจริงมาจากสแกน (scan.mjs)
 
 /** ลงทะเบียนยอดของหนึ่งคลินิก pri: ลำดับที่ยอมซ่อนเพิ่ม (น้อยซ่อนก่อน) */
 function addClinic(S, id, items, known) {
@@ -271,7 +271,7 @@ function addClinic(S, id, items, known) {
   const put = (key, test, opt) => S.cell(k(key), count(items, test), opt);
   // หน้า /details แสดงยอดนี้ไปแล้ว ต้องซ่อนตรงกันและถือว่าคนดูรู้แล้ว
   const seen = (key, test, pri, code) => put(key, test, code === undefined ? { pri } : { known: code });
-  const hasDr = has("regToDr"), pass = x => hasDr(x) && x.regToDr <= PASS_MAX, over = x => hasDr(x) && x.regToDr > PASS_MAX;
+  const hasDr = has("regToDr"), atRx = has("regToRx"), pass = x => atRx(x) && x.regToRx <= PASS_MAX, over = x => atRx(x) && x.regToRx > PASS_MAX;
   // 'other' ของ /details คือหน่วยนอกรายชื่อ คนละกลุ่มกับ 'other' ของ Journey (ดู addShared)
   const K = KNOWN_CLINICS.has(id) ? known?.clin[id] : undefined, KO = known?.out?.[{ 10100: "OPD", 20100: "ER" }[id]];
 
@@ -291,19 +291,20 @@ function addClinic(S, id, items, known) {
   split("dr", k("n"), hasDr, x => !hasDr(x), 3);
 
   put("pass", pass); put("over", over, { pri: 1 });
-  S.line(k("dr.yes"), [k("pass"), k("over")]);
+  put("rxt", atRx, { size: true }); put("norxt", x => x.hasRx && !atRx(x));
+  S.line(k("rxt"), [k("pass"), k("over")]);
   S.share(k("p120"), k("pass"), k("over"), 6);
   for (const b of BANDS) {
     const inB = x => x.band === b, B = x => `${b}.${x}`;
     put(B("n"), inB, { pri: 2 });
     S.line(k(B("n")), range(24).filter(h => bandOfHour(h) === b).map(h => k(`hr.${h}`)));
-    put(B("dr"), x => inB(x) && hasDr(x), { free: true, size: true }); put(B("nodr"), x => inB(x) && !hasDr(x), { free: true });
-    S.line(k(B("n")), [k(B("dr")), k(B("nodr"))]);
     put(B("pass"), x => inB(x) && pass(x)); put(B("over"), x => inB(x) && over(x));
-    S.line(k(B("dr")), [k(B("pass")), k(B("over"))]);
+    put(B("rxt"), x => inB(x) && atRx(x), { free: true, size: true }); put(B("norxt"), x => inB(x) && !atRx(x), { free: true });
+    S.line(k(B("n")), [k(B("rxt")), k(B("norxt"))]);
+    S.line(k(B("rxt")), [k(B("pass")), k(B("over"))]);
     S.share(k(B("p120")), k(B("pass")), k(B("over")), 3);
   }
-  for (const x of ["dr.yes", "pass", "over"]) S.line(k(x), BANDS.map(b => k(`${b}.${x === "dr.yes" ? "dr" : x}`)));
+  for (const x of ["rxt", "pass", "over"]) S.line(k(x), BANDS.map(b => k(`${b}.${x}`)));
   S.line(k("n"), BANDS.map(b => k(`${b}.n`)));
 
   put("rx", x => x.hasRx, { pri: 3 }); put("norx", x => !x.hasRx);
@@ -315,6 +316,7 @@ function addClinic(S, id, items, known) {
   for (const x of ["rx", "norx"]) S.line(k(x), ROUTES.map(r => k(`${x}.${r}`)));
   S.line(k("n"), ROUTES.map(r => k(`rt.${r}`)));
   S.line(k("n"), [k("rx"), k("norx")]);
+  S.line(k("rx"), [k("rxt"), k("norxt")]);
 
   put("lab", x => x.labAttempted, { pri: 3 }); put("xr", x => x.xrAttempted, { pri: 3 });
   S.line(k("lab"), [k("rt.lab_only"), k("rt.lab_xr")]);
@@ -389,17 +391,14 @@ function summarizeClinic(S, id, label, items) {
   });
   const heatmap = range(24).map(h => {
     const arr = items.filter(x => x.hour === h);
-    return { h, n: get(`hr.${h}`), regToDr: timing(arr, "regToDr"), hxToDr: timing(arr, "hxToDr") };
+    return { h, n: get(`hr.${h}`), regToRx: timing(arr, "regToRx") };
   });
   const bands = BANDS.map(bid => {
     const arr = items.filter(x => x.band === bid);
     return {
       id: bid,
       n: get(`${bid}.n`),
-      regToDr: timing(arr, "regToDr"),
-      pass120: get(`${bid}.p120`),
-      hxToDr: timing(arr, "hxToDr"),
-      dxAtToDr: timing(arr, "dxAtToDr"),
+      rx120: get(`${bid}.p120`),
       regToRx: timing(arr, "regToRx"),
     };
   });
@@ -424,7 +423,7 @@ function summarizeClinic(S, id, label, items) {
       regToDr: timing(items, "regToDr"),
       hxCov: get("hx"),
       drCov: get("dr"),
-      pass120: { ...get("p120"), over: get("over") },
+      rx120: { ...get("p120"), over: get("over") },
       dxAtToDr: timing(items, "dxAtToDr"),
       regToRx: timing(items, "regToRx"),
     },

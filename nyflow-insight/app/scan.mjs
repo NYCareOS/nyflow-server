@@ -8,7 +8,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 export const ROOMS = ["pharmacy", "er"];
 const HN = /^[0-9]{1,6}$/;
 const plainHn = hn => hn.replace(/^0+/, ""); // ovst.hn เป็นตัวเลข (int) จึงถือว่า 0012 กับ 12 เป็นคนเดียวกัน
-const MIN = 6e4, HOUR = 36e5, REPEAT = 10 * MIN, SKEW = 2 * MIN, KEEP_DAYS = 366;
+const MIN = 6e4, HOUR = 36e5, REPEAT = 10 * MIN, SKEW = 2 * MIN, KEEP_DAYS = 366, TOTAL_DAYS = 8, TARGET = 120; // เกณฑ์: ลงทะเบียนถึงรับยาไม่เกิน 120 นาที
 export const thaiSec = ms => new Date(ms + 7 * HOUR).toISOString().slice(0, 19).replace("T", " ");
 export const parseThai = s => {
   const t = String(s ?? "").replace("T", " "), ms = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(t) ? Date.parse(t.replace(" ", "T") + "+07:00") : NaN;
@@ -22,13 +22,27 @@ export function summarize({ w, miss, bad, dup }) {
   return { n: few(s.length), med: p(.5), p25: p(.25), p75: p(.75), p80: p(.8), miss: few(miss), bad: few(bad), dup: few(dup) };
 }
 
+/** ลงทะเบียนถึงรับยา เทียบเกณฑ์ 120 นาที เฉพาะคนที่สแกนรับยาและจับคู่ได้
+ *  ใช้เฉพาะวันที่มีอย่างน้อย 5 ครั้งและมีเวลารวมครบทุกครั้ง จำนวนจึงเท่ากับที่หน้าเว็บแสดงอยู่แล้ว
+ *  ฝั่งที่มี 1-4 ครั้งบอกเป็นขอบเขต (bound 1 = อย่างน้อย, -1 = ไม่เกิน) และไม่แสดงค่าเวลาที่บอกได้ว่าเป็นกี่ครั้ง */
+export function receiveOf(report, total, days) {
+  const use = days.filter(d => report.days[d]?.pharmacy?.n >= 5 && total[d]?.length === report.days[d].pharmacy.n);
+  const s = use.flatMap(d => total[d]).sort((a, b) => a - b), n = s.length;
+  if (!n) return null;
+  const over = s.filter(v => v > TARGET).length, pass = n - over, few = Math.min(over, pass) > 0 && Math.min(over, pass) < 5, hid = over > 0 && pass > 0 && n < 10;
+  const at = k => { const i = (n - 1) * k, a = Math.floor(i); return hid || (few && (a < 4 || a + 1 > n - 5)) ? null : Math.round(s[a] + ((s[a + 1] ?? s[a]) - s[a]) * (i - a)); };
+  const [pct, bound] = hid ? [null, 0] : !few ? [Math.round(100 * pass / n), 0] : over < 5 ? [Math.floor(100 * (n - 4) / n), 1] : [Math.ceil(400 / n), -1];
+  return { n, days: use.length, pct, bound, hid, med: at(.5), p25: at(.25), p75: at(.75), p80: at(.8) };
+}
+
 /** ข้อมูลที่ส่งให้หน้าเว็บ: วันนี้กับ 7 วันก่อนหน้า เฉพาะจำนวนและสถิติ ไม่ส่งช่องอื่นแม้ไฟล์จะมี และซ่อน 1-4 ซ้ำอีกชั้น
  *  left = สแกนที่ไม่ได้นำมาคิดเวลาทุกเหตุผลรวมกัน (-1 = มีแต่บอกเลขไม่ได้, null = วันที่ใช้วิธีจับคู่เดิม ยังไม่ได้แยก) */
-export function scanView(state, rooms, report, today, unsure = {}) {
+export function scanView(state, rooms, report, today, unsure = {}, total = {}) {
   const left = (x, amb) => { const a = [x.miss, x.bad, amb]; return amb === undefined ? null : a.some(v => v < 0 || (v > 0 && v < 5)) ? -1 : a.reduce((s, v) => s + v, 0); };
   const pick = (x, amb) => { if (!x) return null; const show = x.n >= 5; return { n: x.n > 0 && !show ? -1 : x.n, ...Object.fromEntries(["med", "p25", "p75", "p80"].map(k => [k, show ? x[k] : null])), left: left(x, amb) }; };
   const days = Array.from({ length: 8 }, (_, i) => new Date(Date.parse(today + "T00:00:00Z") - (7 - i) * 24 * HOUR).toISOString().slice(0, 10));
-  return { state, updatedAt: report?.updatedAt ?? null, rooms, days: report ? days.map(day => ({ day, ...Object.fromEntries(rooms.map(r => [r, pick(report.days[day]?.[r], unsure[day]?.[r])])) })) : [] };
+  const receive = report && rooms.includes("pharmacy") ? { today: receiveOf(report, total, days.slice(-1)), week: receiveOf(report, total, days.slice(0, -1)) } : null;
+  return { state, updatedAt: report?.updatedAt ?? null, rooms, receive, days: report ? days.map(day => ({ day, ...Object.fromEntries(rooms.map(r => [r, pick(report.days[day]?.[r], unsure[day]?.[r])])) })) : [] };
 }
 
 /** ด่านสุดท้ายก่อนเขียน Reporting DB: รับเฉพาะรูปแบบยอดรวมที่กำหนด ช่องอื่นหรือข้อความอื่นถือว่าผิด */
@@ -57,6 +71,7 @@ export const readJson = (file, empty) => {
 /**
  * scan-queue.json  = พื้นที่ชั่วคราว: HN ที่รอจับคู่ + นาทีที่รอแบบไม่มีตัวตนของวันที่ยังไม่ปิดยอด
  *   unsure = จำนวนที่เจอหลาย visit จนเลือกไม่ได้ ต่อวันต่อห้อง เก็บที่นี่เพื่อให้ scan-report.json คงรูปแบบเดิมและถอยรุ่นได้
+ *   total = นาทีจากลงทะเบียนถึงรับยาแบบไม่มีตัวตน เก็บ 8 วันเพื่อคิดผล 7 วัน แล้วลบ วันที่ปิดยอดแล้วและมี 1-4 ครั้งลบทันที
  * scan-report.json = Reporting DB: ยอดรวมรายวันเท่านั้น
  * ลบ HN กับบันทึกนาทีที่รออยู่ในการเขียนไฟล์ครั้งเดียวกัน ไฟดับกลางทางจึงไม่หายและไม่นับซ้ำ
  */
@@ -78,6 +93,7 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
     if (d < openDays()) return;
     days[d] ??= {}; change(days[d][room] ??= { w: [], miss: 0, bad: 0, dup: 0 });
   };
+  const stale = (d, list) => d < dayOf(now() - TOTAL_DAYS * 24 * HOUR) || (d < openDays() && list.length < 5); // เวลารวมที่ถึงเวลาลบ
   function commit(next) {
     next.ids = next.ids.filter(x => x[2] > now());
     for (const d of Object.keys(next.days)) if (d < openDays()) delete next.days[d];
@@ -85,6 +101,7 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
       if (d < dayOf(now() - KEEP_DAYS * 24 * HOUR)) delete next.unsure[d];
       else if (d < openDays()) for (const r in rooms) if (rooms[r] > 0 && rooms[r] < 5) rooms[r] = -1; // ปิดยอดแล้วไม่เก็บเลขน้อย
     }
+    for (const [d, list] of Object.entries(next.total || {})) if (stale(d, list)) delete next.total[d];
     writeSafe(QUEUE, next);
     state = next;
   }
@@ -103,6 +120,7 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
     report: () => report,
     pending: () => state.pending,
     unsure: () => state.unsure || {},
+    total: () => state.total || {},
     isUsed: (...v) => used.has(mark(...v)),
     check() { fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK); },
 
@@ -123,7 +141,7 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
       return { http: 201, payload: { ok: true, status: "saved", saved: 1 } };
     },
 
-    /** results: [{id, wait: นาที} | {id, miss|bad|dup|amb: true, keys}] ลบ HN แล้วบันทึกผลพร้อมกัน */
+    /** results: [{id, wait: นาที, total: นาที} | {id, miss|bad|dup|amb: true, keys}] ลบ HN แล้วบันทึกผลพร้อมกัน */
     settle(results) {
       const t = now(), byId = new Map(results.map(r => [r.id, r])), next = structuredClone(state), left = [];
       for (const x of next.pending) {
@@ -134,12 +152,13 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
           const u = (next.unsure ??= {})[day] ??= {};
           u[x.room] ??= next.days[day]?.[x.room] ? -1 : 0; // วันที่มีผลจากวิธีเดิมปนอยู่ = บอกจำนวนที่ควรพักไว้ไม่ได้
           if (r.amb && u[x.room] >= 0) u[x.room]++;
+          if (x.room === "pharmacy" && r.wait !== undefined && r.total !== undefined) { const list = (next.total ??= {})[day] ??= []; list.push(r.total); list.sort((a, b) => a - b); }
         }
         addTo(next.days, x.at, x.room, d => { if (r.amb) return; if (r.wait !== undefined) { d.w.push(r.wait); d.w.sort((a, b) => a - b); } else d[r.miss ? "miss" : r.bad ? "bad" : "dup"]++; });
       }
       const changed = left.length !== next.pending.length;
       next.pending = left;
-      if (changed || Object.keys(next.days).some(d => d < openDays())) commit(next);
+      if (changed || Object.keys(next.days).some(d => d < openDays()) || Object.entries(next.total || {}).some(([d, list]) => stale(d, list))) commit(next);
       for (const r of results) for (const k of r.keys || []) used.set(mark(...k), t);
       for (const [k, v] of used) if (t - v > maxAge) used.delete(k);
       for (const [k, v] of seen) { const keep = v.filter(a => t - a < maxAge); keep.length ? seen.set(k, keep) : seen.delete(k); }

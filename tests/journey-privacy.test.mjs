@@ -121,20 +121,20 @@ function assertFits(res, at, note) {
     fits(k("n"), c.n); c.heatmap.forEach(x => fits(k(`hr.${x.h}`), x.n));
     OUT.forEach(o => fits(k(`out.${o}`), c.flow.outcomes[o]));
     ROUTES.forEach(r => { fits(k(`rt.${r}`), c.flow.routes[r]); fits(k(`rx.${r}`), c.flow.rxByRoute[r]); assert.ok(at(k(`rx.${r}`)) <= at(k(`rt.${r}`))); });
-    fits(k("rx"), c.flow.rxTotal); fits(k("lab"), c.lab.total); fits(k("xr"), c.xr.total); fits(k("over"), c.overall.pass120.over);
+    fits(k("rx"), c.flow.rxTotal); fits(k("lab"), c.lab.total); fits(k("xr"), c.xr.total); fits(k("over"), c.overall.rx120.over);
     add("n", range(24).map(h => `hr.${h}`)); add("n", OUT.map(o => `out.${o}`)); add("n", ROUTES.map(r => `rt.${r}`)); add("rx", ROUTES.map(r => `rx.${r}`));
     add("lab", ["rt.lab_only", "rt.lab_xr"]); add("xr", ["rt.xr_only", "rt.lab_xr"]);
-    add("n", ["hx.yes", "hx.no"]); add("n", ["dr.yes", "dr.no"]); add("dr.yes", ["pass", "over"]);
+    add("n", ["hx.yes", "hx.no"]); add("n", ["dr.yes", "dr.no"]); add("rx", ["rxt", "norxt"]); add("rxt", ["pass", "over"]);
     add("lab", ["labOk.yes", "labOk.no"]); add("labOk.yes", ["lab04", "lab5"]); add("xr", ["xrOk.yes", "xrOk.no"]);
-    ratio(c.overall.hxCov, k("hx.yes"), k("hx.no")); ratio(c.overall.drCov, k("dr.yes"), k("dr.no")); ratio(c.overall.pass120, k("pass"), k("over"));
+    ratio(c.overall.hxCov, k("hx.yes"), k("hx.no")); ratio(c.overall.drCov, k("dr.yes"), k("dr.no")); ratio(c.overall.rx120, k("pass"), k("over"));
     ratio(c.lab.cov, k("labOk.yes"), k("labOk.no")); ratio(c.lab.zeroToFour, k("lab04"), k("lab5")); ratio(c.xr.cov, k("xrOk.yes"), k("xrOk.no"));
-    timed(c.overall.regToHx, k("hx.yes")); timed(c.overall.regToDr, k("dr.yes")); timed(c.lab.geFive, k("lab5")); timed(c.xr.stats, k("xrOk.yes"));
+    timed(c.overall.regToHx, k("hx.yes")); timed(c.overall.regToDr, k("dr.yes")); timed(c.overall.regToRx, k("rxt")); timed(c.lab.geFive, k("lab5")); timed(c.xr.stats, k("xrOk.yes"));
     for (const b of c.bands) {
       fits(k(`${b.id}.n`), b.n); add(`${b.id}.n`, range(24).filter(BANDS[b.id]).map(h => `hr.${h}`));
-      add(`${b.id}.dr`, [`${b.id}.pass`, `${b.id}.over`]); ratio(b.pass120, k(`${b.id}.pass`), k(`${b.id}.over`)); timed(b.regToDr, k(`${b.id}.dr`));
-      assert.ok(at(k(`${b.id}.dr`)) <= at(k(`${b.id}.n`)));
+      add(`${b.id}.rxt`, [`${b.id}.pass`, `${b.id}.over`]); ratio(b.rx120, k(`${b.id}.pass`), k(`${b.id}.over`)); timed(b.regToRx, k(`${b.id}.rxt`));
+      assert.ok(at(k(`${b.id}.rxt`)) <= at(k(`${b.id}.n`)));
     }
-    for (const x of ["pass", "over"]) add(x, Object.keys(BANDS).map(b => `${b}.${x}`));
+    for (const x of ["pass", "over", "rxt"]) add(x, Object.keys(BANDS).map(b => `${b}.${x}`));
   }
 }
 

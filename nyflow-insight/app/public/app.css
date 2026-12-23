@@ -238,6 +238,8 @@ small, .mut { font-size: 13.5px; color: var(--mut); }
 }
 .card { margin-bottom: 14px; }
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0 0 14px; }
+.kpis.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.kpi-note { margin: 0 0 14px; }
 .kpi { display: flex; flex-direction: column; gap: 3px; }
 .kpi b { font-size: 26px; line-height: 1.2; }
 .kpi.teal { background: var(--brand); border-color: var(--brand); color: #fff; }
@@ -447,7 +449,7 @@ body.tv :is(.step-name, .step-meta, .meta) { font-size: 18px; }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; transform: translateX(-100%); }
   body.nav-open .sidebar { transform: translateX(0); }
   body.nav-open .backdrop { display: block; }
-  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpis, .kpis.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .two { grid-template-columns: 1fr; }
   .stepper { flex-direction: column; }
   .step-arrow { transform: rotate(90deg); margin: 0; }
@@ -462,5 +464,5 @@ body.tv :is(.step-name, .step-meta, .meta) { font-size: 18px; }
   .hm-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
-  .kpis { grid-template-columns: 1fr; }
+  .kpis, .kpis.five { grid-template-columns: 1fr; }
 }

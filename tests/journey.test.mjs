@@ -130,7 +130,7 @@ test("aggregateJourney suppresses <5 cells, separates lab 0-4m vs >=5m, flags ER
   const h11 = opd.heatmap.find(h => h.h === 11);
   assert.equal(h11.n, -1);
   assert.equal(opd.heatmap.find(h => h.h === 8).n, -2); // ไม่ให้ลบรายชั่วโมงแล้วได้ 3
-  assert.equal(h11.regToDr.med, null);
+  assert.equal(h11.regToRx.med, null);
 
   // Lab 0-4m separation: 5 fast (2m) + 5 normal (30m) = 50% in 0-4m, geFive median = 30m
   assert.equal(opd.lab.total, 10);

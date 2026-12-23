@@ -82,12 +82,20 @@ export class Suppressor {
    * หาจำนวนชุดอื่นที่ช่อง c เป็น x โดยทุกยอดยังบวกกันลงตัว เลือกชุดที่ต้องซ่อนเพิ่มน้อยที่สุด
    * คืน { cost, d: จำนวนที่เปลี่ยนต่อช่อง, up: ระดับการซ่อนที่ต้องใช้ } หรือ null; limit: ไม่สนใจชุดที่แพงถึงเท่านี้
    */
-  witness(c, x, limit = Infinity, budget = BUDGET, order = NEAR) {
+  witness(...a) {
+    const g = this.search(...a);
+    let r;
+    do r = g.next(); while (!r.done);
+    return r.value;
+  }
+  /** ตัวค้นของ witness หยุดพักได้ทุก 200 ขั้น การค้นยาวจึงไม่กันงานอื่นของเซิร์ฟเวอร์ เช่น รับสแกน */
+  *search(c, x, limit = Infinity, budget = BUDGET, order = NEAR) {
     const first = this.levelFor(c, x);
     if (first === Infinity) return null;
     const d = new Map([[c, x - c.v]]), off = new Map();
     const add = (cell, n) => { for (const [i, w] of cell.on) { const y = (off.get(i) || 0) + w * n; if (y) off.set(i, y); else off.delete(i); } };
     const at = cell => cell.v + (d.get(cell) || 0);
+    const self = this;
     let left = budget, best = null;
     const finish = cost => {
       const up = new Map();
@@ -100,18 +108,19 @@ export class Suppressor {
       for (const [k, n] of d) { const l = this.levelFor(k, k.v + n); if (l > k.level) up.set(k, l); }
       best = { cost, d: new Map(d), up }; limit = cost;
     };
-    const go = cost => {
+    const go = function* (cost) {
       if (left-- <= 0 || cost >= limit) return;
+      if (left % 200 === 0) yield;
       if (!off.size) return finish(cost);
       let opts = null;
       for (const [i, gap] of off) {
         const now = [];
-        for (const [cell, w] of this.lines[i]) {
+        for (const [cell, w] of self.lines[i]) {
           if (d.has(cell)) continue;
           for (let n = Math.abs(gap), sg = -Math.sign(gap) * w; n > 0; n--) {
-            const l = this.levelFor(cell, cell.v + sg * n);
+            const l = self.levelFor(cell, cell.v + sg * n);
             if (l === Infinity) continue;
-            const extra = this.price(cell, l);
+            const extra = self.price(cell, l);
             if (cost + extra < limit) now.push([cell, sg * n, extra, order(extra, cell, Math.abs(gap) - n)]);
           }
         }
@@ -122,13 +131,13 @@ export class Suppressor {
       opts.sort((a, b) => a[3] - b[3]);
       for (const [cell, n, extra] of opts) {
         d.set(cell, n); add(cell, n);
-        go(cost + extra);
+        yield* go(cost + extra);
         d.delete(cell); add(cell, -n);
         if (limit === 0 || left <= 0) return;
       }
     };
     add(c, x - c.v);
-    go(this.price(c, first));
+    yield* go(this.price(c, first));
     return best;
   }
 
@@ -136,17 +145,22 @@ export class Suppressor {
   async secure() {
     let t = Date.now();
     const rest = async () => { if (Date.now() - t > 20) { await new Promise(setImmediate); t = Date.now(); } };
+    const seek = async (...a) => {
+      const g = this.search(...a);
+      let r;
+      do { r = g.next(); await rest(); } while (!r.done);
+      return r.value;
+    };
     this.list = [...this.cells.values()].filter(c => c.on && !c.free && small(c.v));
     // วนซ้ำเฉพาะช่องที่ยังหาไม่ได้จนไม่คืบหน้า เพราะยอดที่ซ่อนไปแล้วเปลี่ยนได้โดยไม่เสียเพิ่ม ช่องที่เหลือจึงหาง่ายขึ้น
     // รอบท้ายค้นนานขึ้น
     let todo = this.list, before;
-    for (const budget of [BUDGET, 20 * BUDGET]) do {
+    for (const budget of [BUDGET, 20 * BUDGET, 100 * BUDGET]) do {
       before = todo.length;
       for (const c of todo) for (const order of [NEAR, BIG]) if (!c.proof && (budget === BUDGET || c.known === undefined)) {
         let best = null;
         for (let x = 1; x < 5; x++) if (x !== c.v) {
-          best = this.witness(c, x, best ? best.cost : Infinity, budget, order) || best;
-          await rest();
+          best = await seek(c, x, best ? best.cost : Infinity, budget, order) || best;
         }
         c.proof = best;
         if (best) for (const [i, l] of best.up) i.level = Math.max(i.level, l);
@@ -157,7 +171,7 @@ export class Suppressor {
     for (const c of todo) {
       const levels = this.items.map(i => i.level);
       for (const i of this.items) i.level = i.max;
-      for (const x of [1, 2, 3, 4]) if (x !== c.v && !c.proof) { c.proof = this.witness(c, x, Infinity, 5 * BUDGET); await rest(); }
+      for (const x of [1, 2, 3, 4]) if (x !== c.v && !c.proof) { c.proof = await seek(c, x, Infinity, 5 * BUDGET); }
       this.items.forEach((i, n) => { i.level = levels[n]; });
       if (c.proof) for (const i of this.items) while (!this.holds(c.proof.d, i)) i.level++;
     }
