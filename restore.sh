@@ -125,7 +125,15 @@ done
 for spec in server:reports https:https; do
   svc="${spec%%:*}" file="$SRC/${spec##*:}.tgz"
   [[ -f "$file" ]] && grep -qx "$svc" <<<"$SERVICES" || continue
-  docker compose run --rm --no-deps -T --entrypoint sh "$svc" -c 'find /data -mindepth 1 -delete && tar -C /data -xzf -' < "$file"
+  if [[ "$svc" == server ]]; then
+    # The live queue is transient. Do not erase it or replay a stale queue from a legacy archive.
+    docker compose run --rm --no-deps -T --entrypoint sh "$svc" -ec '
+      find /data -mindepth 1 ! -name scan-queue.json -delete
+      tar --exclude="scan-queue.json*" --exclude="./scan-queue.json*" -C /data -xzf -
+    ' < "$file"
+  else
+    docker compose run --rm --no-deps -T --entrypoint sh "$svc" -c 'find /data -mindepth 1 -delete && tar -C /data -xzf -' < "$file"
+  fi
   echo "    $svc /data: กู้แล้ว"
 done
 

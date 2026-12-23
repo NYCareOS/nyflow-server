@@ -98,8 +98,15 @@ sql "delete from app.his_patient where hn='000099999'" >/dev/null
 
 echo "== สำรองต้องครบ"
 sql "insert into app.nfc_card(uid,label) values('BAC00001','ก่อนสำรอง')" >/dev/null
+yes_ "สร้างไฟล์จำลองคิวและรายงาน" dc exec -T server sh -ec 'touch /data/scan-queue.json.test /data/scan-queue.json.tmp-test /data/report-test'
 yes_ "สำรองครบ" ./backup.sh
 SET="$(ls -1d backups/manual-* | tail -1)"
+check_reports() {
+  local files
+  files=$(tar -tzf "$1/reports.tgz") || return 1
+  grep -qx './report-test' <<<"$files" && ! grep -q 'scan-queue[.]json' <<<"$files"
+}
+yes_ "ไม่มีไฟล์คิวในรายงาน" check_reports "$SET"
 is "ครบ 5 ส่วน" "$(sed -n 's/^parts=//p' "$SET/INFO")" "link-db.sql.gz notify-db.sql.gz reports.tgz https.tgz suite.env"
 is "ไฟล์เปิดได้เฉพาะเจ้าของ" "$(stat -c %a "$SET" "$SET"/* | sort -u | tr '\n' ' ')" "600 700 "
 dc stop notify notify-db >/dev/null 2>&1
@@ -107,6 +114,7 @@ b=$(sets manual); not_ "ฐาน Notify ล้ม = สำรองไม่ส
 is "ไม่เก็บชุดที่ไม่ครบ" "$(sets manual) $(find backups -name '.partial*' | wc -l)" "$b 0"
 dc start notify-db notify >/dev/null 2>&1; dc stop server >/dev/null 2>&1; sleep 4
 yes_ "Server ล้ม แต่ไฟล์รายงานยังสำรองได้" ./backup.sh
+yes_ "ไม่มีไฟล์คิวเมื่อ Server หยุด" check_reports "$(ls -1d backups/manual-* | tail -1)"
 dc start server >/dev/null 2>&1
 (flock 9; sleep 6) 9> backups/.lock & sleep 1
 not_ "สั่งสำรองซ้อนกันไม่ได้" ./backup.sh; wait

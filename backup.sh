@@ -96,13 +96,21 @@ done
 for spec in server:reports:reports https:https-data:https; do
   IFS=: read -r svc vol out <<<"$spec"
   enabled "$svc" && has_volume "$vol" || continue
+  excludes=()
+  if [[ "$svc" == server ]]; then
+    excludes=(--exclude='./scan-queue.json*')
+  fi
   if running "$svc"; then
-    docker compose exec -T "$svc" tar -C /data -czf - . </dev/null > "$DIR/$out.tgz" || fail "สำรองไฟล์ของ $svc ไม่สำเร็จ"
+    docker compose exec -T "$svc" tar "${excludes[@]}" -C /data -czf - . </dev/null > "$DIR/$out.tgz" || fail "สำรองไฟล์ของ $svc ไม่สำเร็จ"
   else
-    docker compose run --rm --no-deps -T --entrypoint tar "$svc" -C /data -czf - . </dev/null > "$DIR/$out.tgz" || fail "สำรองไฟล์ของ $svc ไม่สำเร็จ"
+    docker compose run --rm --no-deps -T --entrypoint tar "$svc" "${excludes[@]}" -C /data -czf - . </dev/null > "$DIR/$out.tgz" || fail "สำรองไฟล์ของ $svc ไม่สำเร็จ"
   fi
   tar -tzf "$DIR/$out.tgz" >/dev/null || fail "ไฟล์สำรองของ $svc เสีย"
   echo "    $svc /data -> $FINAL/$out.tgz ($(du -h "$DIR/$out.tgz" | cut -f1))"
+  if [[ "$svc" == server ]]; then
+    entries=$(tar -tzf "$DIR/$out.tgz") || fail "Cannot list reports archive"
+    if grep -Eq '(^|/)scan-queue[.]json' <<<"$entries"; then fail "Queue found in reports archive"; fi
+  fi
   parts+=" $out.tgz"
 done
 
