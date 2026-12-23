@@ -9,7 +9,7 @@
 | มาตรการ | รายละเอียด |
 |---|---|
 | **บัญชีเดียวจำกัดสิทธิ์** | ใช้บัญชี `nyflow` อ่านอย่างเดียวบน **ฐานสำรอง (Replica)** เท่านั้น ไม่เชื่อมต่อฐานหลัก (Master) |
-| **จำกัดรายคอลัมน์** | สิทธิ์ตาม [`nyflow-insight/sql/create-user.sql`](../nyflow-insight/sql/create-user.sql) อ่านได้เฉพาะ 14 ตาราง คอลัมน์เวลา/รหัส/คลินิก **ไม่สามารถอ่านชื่อ-สกุล เลขบัตรประชาชน ที่อยู่ เบอร์โทร ชื่อยา หรือผลตรวจ** |
+| **จำกัดรายคอลัมน์** | สิทธิ์ตาม [`nyflow-insight/sql/create-user.sql`](../nyflow-insight/sql/create-user.sql) อ่านได้เฉพาะ 15 ตาราง คอลัมน์เวลา/รหัส/คลินิก (ยกเว้นตารางรายชื่อคลินิก `cln` ที่ให้สิทธิ์ทั้งตาราง) **ไม่สามารถอ่านชื่อ-สกุล เลขบัตรประชาชน ที่อยู่ เบอร์โทร ชื่อยา หรือผลตรวจ** |
 | **ตรวจสิทธิ์ทุกครั้งก่อนรัน** | ทั้ง Insight (`db.mjs`) และ Link (`hiwin.py --check-hiwin`) รัน `SHOW GRANTS FOR CURRENT_USER` หากพบสิทธิ์เขียน (`INSERT`, `UPDATE`, `DELETE`, `ALTER`, `GRANT OPTION` ฯลฯ) ระบบจะปฏิเสธการทำงานทันที |
 | **ป้องกัน Query ค้าง** | บังคับ `SET SESSION TRANSACTION READ ONLY`, `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` และจำกัดเวลาคำสั่งไม่เกิน 15 วินาที (`max_statement_time` / `max_execution_time`) พร้อมเพดาน `MAX_USER_CONNECTIONS 8` |
 | **จำกัด IP ต้นทาง** | สร้างบัญชีแบบ `'nyflow'@'<APP_IP>'` ไม่ใช้ wildcard `%` |
