@@ -219,14 +219,14 @@ for (const [n, days] of [[30, 1], [80, 1], [200, 1], [560, 7]]) test(`Journey ne
     groups += S.list.length;
     for (const c of S.list.filter(c => c.proof)) for (const [cell, d] of c.proof.d) if (cell.known !== undefined && cell.known !== null) {
       const v = cell.v + d; // โลกอื่นต้องตรงกับหน้า /details ด้วย
-      assert.ok(cell.known === -1 ? small(v) : cell.known === -2 ? v >= 5 : v === cell.known, `${c.key} ขัดกับ /details ที่ ${cell.key}`);
+      assert.ok(cell.known === -1 ? small(v) : cell.known === -2 ? v >= 0 : v === cell.known, `${c.key} ขัดกับ /details ที่ ${cell.key}`);
     }
     // กลุ่มที่ยังย้อนหาได้ต้องมาจาก /details เอง: ซ่อนทุกยอดของ Journey แล้วก็ยังหาคำตอบอื่นไม่ได้
     const left = S.list.filter(c => !c.proof);
     for (const i of S.items) i.level = i.max;
     for (const c of left) if ([1, 2, 3, 4].some(x => x !== c.v && S.witness(c, x, Infinity, 5000))) extra++;
   }
-  assert.ok(extra <= groups / 100, `Journey ทำให้ย้อนหาได้เพิ่ม ${extra}/${groups}`);
+  assert.ok(groups > 50 && extra === 0, `Journey ทำให้ย้อนหาได้เพิ่ม ${extra}/${groups}`);
 });
 
 test("hiding work gives the server time to answer other requests", async () => {

@@ -1,4 +1,5 @@
 // นิยามทุกตัวเลขของ NYFlow: SELECT ยอดรวมเท่านั้น ช่วงเวลา [from, to)
+import { Suppressor } from "./suppress.mjs";
 const HM = c => `(${c} REGEXP '^ *[0-9]{1,4} *$' AND CAST(${c} AS UNSIGNED) BETWEEN 1 AND 2359 AND MOD(CAST(${c} AS UNSIGNED),100)<60)`;
 const IN = "o.vstdttm>=? AND o.vstdttm<?";
 const V = `(SELECT DISTINCT o.vn FROM ovst o WHERE ${IN} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')) v`;
@@ -45,49 +46,12 @@ export const LATEST = `SELECT DATE_FORMAT(GREATEST(
 
 const CLINICS = { 10100: "OPD ทั่วไป", 20100: "ฉุกเฉิน ER", z0200: "หน่วยไตเทียม", 40100: "ทันตกรรม", c0100: "คลินิกพิเศษ NCD", z0300: "Wellness Center", x0100: "สุขภาพจิต", u0100: "คลินิก U/S", a0100: "กายภาพบำบัด" };
 const ORDER = ["10100", "20100", "z0200", "40100", "c0100", "z0300", "x0100", "u0100", "a0100"];
-const mask = v => (v > 0 && v < 5 ? -1 : v); // ช่อง 1-4 ครั้งไม่ส่งเลขจริงออกไป
-// ซ่อนกลุ่มเล็กทั้งหน้า: cells {ชื่อ: [ค่า, ลำดับที่ยอมซ่อนเพิ่ม]}, lines [[ยอดรวม, ...ส่วนย่อย]] คือยอดที่บวกลบกันได้
-// ค่า null คือยอดที่ไม่แสดง, ลำดับ Infinity คือยอดที่คนดูรู้อยู่แล้วจึงซ่อนไม่ได้, ลำดับติดลบคือซ่อนแม้เป็น 0 ได้
-// ช่อง 1-4 เป็น -1 ถ้ายังแก้สมการหาค่าได้ ซ่อนช่องอื่นเป็น -2 เพิ่มจนหาไม่ได้
-export function protect(cells, lines) {
-  const out = {};
-  for (const k in cells) out[k] = cells[k][0] === null ? -3 : mask(cells[k][0]);
-  for (;;) {
-    const rows = lines.map(l => new Map(l.map((k, i) => [k, i ? 1 : -1]).filter(([k]) => out[k] < 0))).filter(m => m.size);
-    for (let i = 0; i < rows.length; i++) {
-      if (!rows[i].size) continue;
-      const [key, v] = rows[i].entries().next().value;
-      for (const [k, x] of rows[i]) rows[i].set(k, x / v);
-      rows.forEach((m, j) => {
-        const f = j !== i && m.get(key);
-        if (f) for (const [k, x] of rows[i]) { const y = (m.get(k) ?? 0) - f * x; Math.abs(y) < 1e-9 ? m.delete(k) : m.set(k, y); }
-      });
-    }
-    const near = new Set(rows.filter(m => m.size === 1).map(m => m.keys().next().value).filter(k => out[k] === -1));
-    // หาช่องที่จะซ่อนเพิ่มจากสมการที่ติดกันก่อน ถ้าไม่มีค่อยขยายไปสมการถัดไป
-    let pick = null;
-    for (let size = 0; !pick && near.size > size;) {
-      size = near.size;
-      // ยอดที่ไม่แสดงเป็นแค่ตัวเชื่อมสมการ ให้มองทะลุไปอีกฝั่งก่อนเลือก
-      for (let n = -1; n < near.size;) {
-        n = near.size;
-        lines.filter(l => l.some(k => near.has(k))).flat().forEach(k => out[k] === -3 && near.add(k));
-      }
-      const touch = lines.filter(l => l.some(k => near.has(k))).flat();
-      for (const k of touch) {
-        if ((out[k] > 0 || (out[k] === 0 && cells[k][1] < 0)) && cells[k][1] < Infinity && (!pick || (cells[k][1] - cells[pick][1] || cells[k][0] - cells[pick][0]) < 0)) pick = k;
-        if (out[k] < 0) near.add(k);
-      }
-    }
-    if (!pick) return out;
-    out[pick] = -2;
-  }
-}
 const sum = a => a.reduce((x, y) => x + y, 0);
 export const addDays = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 
-/** q(sql, params) ต้องโยน error ที่ fatal=true เมื่อการเชื่อมต่อหลุด ส่วนอื่นถือว่าขาดเฉพาะข้อนั้น */
-export async function buildReport(q, from, to, wards, onSkip = () => {}) {
+/** q(sql, params) ต้องโยน error ที่ fatal=true เมื่อการเชื่อมต่อหลุด ส่วนอื่นถือว่าขาดเฉพาะข้อนั้น
+ *  before: รายงานของช่วงที่จบก่อน from พอดี ซึ่งแสดงอยู่อีกแท็บ (ผู้ป่วยในสิ้นช่วงนั้น = ต้นช่วงนี้ คนดูจึงรู้แล้ว) */
+export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null) {
   const r = {}, missing = [];
   for (const [k, sql] of Object.entries(SQL)) {
     try {
@@ -132,57 +96,74 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}) {
   const one = k => r[k] && { v: Number(r[k][0].v), r: Number(r[k][0].r), t: Number(r[k][0].t ?? 0) };
   // ยอดต้องกระทบกัน ถ้าไม่ตรงหน้าเว็บจะเตือน
   const checks = [out && sum(Object.values(out).flat()) === raw.all, appt && sum(appt.map(x => x[1])) === raw.all, er && sum(er.flatMap(x => x.slice(1))) === raw.er];
-  // จากตรงนี้ไปส่งออกเฉพาะเลขที่ซ่อนกลุ่มเล็กแล้ว
-  const wait = r.wait && bands(r.wait, 5), small = x => x && { v: mask(x.v), r: mask(x.r), t: mask(x.t) };
-  const cells = {}, lines = [], put = (k, v, p = 0) => { cells[k] = [v, p]; return k; };
-  const row = (total, name, a, p) => lines.push([total, ...a.map((v, i) => put(`${name}.${i}`, v, p))]);
-  const ids = clin.slice(1).map(c => c.id), units = k => [`all.${k}`, ...ids.map(i => `${i}.${k}`)];
+  // จากตรงนี้ไปส่งออกเฉพาะเลขที่ซ่อนกลุ่มเล็กแล้ว: กลุ่ม 1-4 ทุกช่องต้องมีจำนวนอื่นที่เป็นไปได้โดยทุกเลขที่แสดงยังเหมือนเดิม
+  // put: ช่องที่แสดง เลข pri น้อยยอมซ่อนก่อน, S.cell ที่ไม่มี pri: ไม่แสดง แต่คำนวณได้จากช่องอื่นจึงต้องปกป้องด้วย
+  const S = new Suppressor(), wait = r.wait && bands(r.wait, 5), put = (k, v, pri = 0) => S.cell(k, v, { pri });
+  // แต่ละส่วนดึงคนละคำสั่ง ยอดจึงอาจเหลื่อมกันได้ ใช้เฉพาะผลต่างของแต่ละบรรทัด
+  const line = (total, ...parts) => S.line(total, parts, false);
+  const row = (total, name, a, pri) => line(total, ...a.map((v, i) => put(`${name}.${i}`, v, pri)));
+  const ids = clin.slice(1).map(c => c.id), units = k => line(`all.${k}`, ...ids.map(i => `${i}.${k}`));
   for (const c of clin) {
-    const p = c.id === "all" ? 2 : 0;
-    put(`${c.id}.n`, c.n, p ? 3 : c.id === "10100" || c.id === "20100" ? 2 : 1);
+    const p = c.id === "all" ? 4 : 0;
+    put(`${c.id}.n`, c.n, p ? 7 : c.id === "10100" || c.id === "20100" ? 5 : 2);
     row(`${c.id}.n`, `${c.id}.day`, c.day, p); row(`${c.id}.n`, `${c.id}.hr`, c.hr, p);
   }
-  lines.push(units("n"), ...days.map((_, i) => units(`day.${i}`)), ...clin[0].hr.map((_, i) => units(`hr.${i}`)));
-  if (wait) row(put("wait.n", sum(wait), 1), "wait", wait);
+  units("n"); days.forEach((_, i) => units(`day.${i}`)); clin[0].hr.forEach((_, i) => units(`hr.${i}`));
+  if (wait) row(put("wait.n", sum(wait), 2), "wait", wait, 1);
   if (out) {
-    for (const [k, a] of Object.entries(out)) row(put(`out.${k}.n`, sum(a), 1), `out.${k}`, a);
-    lines.push(["out.OPD.n", "10100.n"], ["out.ER.n", "20100.n"], ["out.OTHER.n", ...ids.filter(i => i !== "10100" && i !== "20100").map(i => `${i}.n`)]);
+    row("10100.n", "out.OPD", out.OPD, 1); row("20100.n", "out.ER", out.ER, 1);
+    row(S.cell("out.OTHER.n", sum(out.OTHER)), "out.OTHER", out.OTHER, 1);
+    line("out.OTHER.n", ...ids.filter(i => i !== "10100" && i !== "20100").map(i => `${i}.n`));
   }
   if (er) {
-    er.forEach(([, ...a], i) => row(put(`er.${i}.n`, sum(a), 1), `er.${i}`, a));
+    er.forEach(([, ...a], i) => row(put(`er.${i}.n`, sum(a), 2), `er.${i}`, a, 1));
     const band = (...b) => er.flatMap((_, i) => b.map(j => `er.${i}.${j}`)), in15 = sum(er.map(x => x[1] + x[2]));
-    lines.push(["20100.n", ...er.map((_, i) => `er.${i}.n`)], ["20100.n", put("er15.0", in15, 1), put("er15.1", raw.er - in15, 1)], ["er15.0", ...band(0, 1)], ["er15.1", ...band(2, 3)]);
+    line("20100.n", ...er.map((_, i) => `er.${i}.n`)); row("20100.n", "er15", [in15, raw.er - in15], 2);
+    line("er15.0", ...band(0, 1)); line("er15.1", ...band(2, 3));
   }
   if (appt) {
-    put("appt.n", sum(appt.map(x => x[0])), 1);
-    appt.forEach(([a, n], i) => row(`all.day.${i}`, `appt.${i}`, [a, n - a]));
-    lines.push(["appt.n", ...appt.map((_, i) => `appt.${i}.0`)]);
+    put("appt.n", sum(appt.map(x => x[0])), 3);
+    appt.forEach(([a, n], i) => row(`all.day.${i}`, `appt.${i}`, [a, n - a], 1));
+    line("appt.n", ...appt.map((_, i) => `appt.${i}.0`));
   }
+  // บางส่วนของยอด: ส่วนที่เหลือก็เป็นกลุ่มที่ลบหาได้ (free = แค่กันไม่ให้ส่วนย่อยเกินยอด)
+  const within = (total, part, free) => { const n = S.cells.get(total).v - S.cells.get(part).v; if (n >= 0) line(total, part, S.cell(`${total}-${part}`, n, { free })); };
   if (ward) {
-    // ยอดต้นช่วง (อีกหน้าหนึ่งแสดงอยู่) + รับใหม่ = ยอดปลายช่วง + จำหน่าย
+    // ยอดต้นช่วง + รับใหม่ = ยอดปลายช่วง + จำหน่าย
+    const old = before?.ward && before.until === addDays(from, -1) ? before.ward : null;
+    const seen = (k, v, code) => S.cell(k, v, code === undefined ? { any: true } : { any: true, known: code }), bed = (k, v, pri = 0) => S.cell(k, v, { any: true, pri });
     ward.rows.forEach(([, n, , a, d], i) => {
-      put(`w.${i}.n`, n, 1); put(`w.${i}.a`, a, -1); put(`w.${i}.d`, d, -1); put(`w.${i}.s`, ward.start[i], Infinity); put(`w.${i}.t`, null, Infinity);
-      lines.push([`w.${i}.t`, `w.${i}.s`, `w.${i}.a`], [`w.${i}.t`, `w.${i}.n`, `w.${i}.d`]);
+      const k = `w.${i}`;
+      bed(`${k}.n`, n, 2); bed(`${k}.a`, a); bed(`${k}.d`, d); seen(`${k}.s`, ward.start[i], old?.rows.find(w => w[0] === ward.rows[i][0])?.[1]); seen(`${k}.t`, n + d);
+      line(`${k}.t`, `${k}.s`, `${k}.a`); line(`${k}.t`, `${k}.n`, `${k}.d`);
     });
     const beds = ward.rows.flatMap((w, i) => w[2] ? [i] : []);
-    lines.push([put("w.used", sum(beds.map(i => ward.rows[i][1])), -2), ...beds.map(i => `w.${i}.n`)],
-      [put("w.usedStart", sum(beds.map(i => ward.start[i])), Infinity), ...beds.map(i => `w.${i}.s`)]);
+    line(bed("w.used", sum(beds.map(i => ward.rows[i][1])), 3), ...beds.map(i => `w.${i}.n`));
+    if (old) line(seen("w.usedStart", sum(beds.map(i => ward.start[i])), old.used), ...beds.map(i => `w.${i}.s`));
+    bed("w.none", ward.none, 1); bed("w.noneOld", ward.noneOld); bed("w.other", ward.other); within("w.none", "w.noneOld");
   }
-  const dent = one("dent");
-  if (dent) lines.push(["40100.n", put("dent.v", dent.v, 1)]);
-  const safe = protect(cells, lines), get = (k, n) => Array.from({ length: n }, (_, i) => safe[`${k}.${i}`]);
+  for (const k of ["lab", "xr", "img", "rx", "cash", "dent"]) {
+    const x = one(k);
+    if (!x) continue;
+    put(`${k}.v`, x.v, 3); put(`${k}.r`, x.r, 3); put(`${k}.t`, x.t, 1);
+    within("all.n", `${k}.v`, true);
+    if (k === "dent") line("40100.n", "dent.v"); else within(`${k}.r`, `${k}.v`, true);
+    if (k !== "xr") within(`${k}.${k === "rx" || k === "dent" ? "v" : "r"}`, `${k}.t`); // rx, dent นับความคืบหน้าเป็นครั้งที่มา ที่เหลือนับเป็นรายการ
+  }
+  await S.secure();
+  const safe = k => S.out(k), get = (k, n) => Array.from({ length: n }, (_, i) => safe(`${k}.${i}`));
+  const shared = k => r[k] && { v: safe(`${k}.v`), r: safe(`${k}.r`), t: safe(`${k}.t`) };
   return {
-    total: { wait: wait && safe["wait.n"], appt: appt && safe["appt.n"] },
+    total: { wait: wait && safe("wait.n"), appt: appt && safe("appt.n") },
     er15: er && get("er15", 2),
     from, until: addDays(to, -1), days, wait: wait && get("wait", 5),
-    clin: clin.map(c => ({ id: c.id, label: c.label, n: safe[`${c.id}.n`], day: get(`${c.id}.day`, days.length), hr: get(`${c.id}.hr`, 24) })),
+    clin: clin.map(c => ({ id: c.id, label: c.label, n: safe(`${c.id}.n`), day: get(`${c.id}.day`, days.length), hr: get(`${c.id}.hr`, 24) })),
     out: out && Object.fromEntries(Object.keys(out).map(k => [k, get(`out.${k}`, 5)])),
-    er: er && er.map(([k], i) => [k, safe[`er.${i}.n`], ...get(`er.${i}`, 4)]),
-    appt: appt && appt.map((_, i) => [safe[`all.day.${i}`], ...get(`appt.${i}`, 2)]),
-    lab: small(one("lab")), xr: small(one("xr")), img: small(one("img")), rx: small(one("rx")), cash: small(one("cash")),
-    dent: dent && { ...small(dent), v: safe["dent.v"] },
-    ward: ward && { used: safe["w.used"], none: mask(ward.none), noneOld: mask(ward.noneOld), other: mask(ward.other),
-      rows: ward.rows.map(([label, , beds], i) => [label, safe[`w.${i}.n`], beds, safe[`w.${i}.a`], safe[`w.${i}.d`]]) },
+    er: er && er.map(([k], i) => [k, safe(`er.${i}.n`), ...get(`er.${i}`, 4)]),
+    appt: appt && appt.map((_, i) => [safe(`all.day.${i}`), ...get(`appt.${i}`, 2)]),
+    lab: shared("lab"), xr: shared("xr"), img: shared("img"), rx: shared("rx"), cash: shared("cash"), dent: shared("dent"),
+    ward: ward && { used: safe("w.used"), none: safe("w.none"), noneOld: safe("w.noneOld"), other: safe("w.other"),
+      rows: ward.rows.map(([label, , beds], i) => [label, safe(`w.${i}.n`), beds, safe(`w.${i}.a`), safe(`w.${i}.d`)]) },
     missing, balanced: checks.includes(false) ? false : checks.some(x => x !== true) ? null : true, // null = มีข้อที่ตรวจไม่ได้ ห้ามถือว่าตรง
   };
 }

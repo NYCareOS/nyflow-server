@@ -1,4 +1,4 @@
-// ซ่อนกลุ่ม 1-4 ครั้งแบบทั้งชุด: ตัวเลขในหน้า Journey บวกลบกันได้หลายทาง ซ่อนทีละช่องจึงไม่พอ
+// ซ่อนกลุ่ม 1-4 ครั้งแบบทั้งชุด: ตัวเลขในหน้า /details และ Journey บวกลบกันได้หลายทาง ซ่อนทีละช่องจึงไม่พอ
 // หลักการ: กลุ่ม 1-4 ถือว่าปลอดภัยเมื่อหาจำนวนอื่นมาแทนได้จริง โดยทุกยอดที่แสดงยังออกมาเหมือนเดิมทุกตัว
 // (คนดูจึงแยกไม่ออกว่าเป็นกี่ครั้ง) ถ้าหาไม่ได้ ซ่อนยอดอื่นเพิ่มจนหาได้
 const BUDGET = 1000; // เพดานการค้นต่อครั้ง
@@ -42,6 +42,7 @@ export class Suppressor {
   /**
    * v: จำนวนจริง, opt.pri: แสดงในหน้านี้ (เลขน้อยถูกซ่อนเพิ่มก่อน), opt.known: รหัสที่หน้าอื่นแสดงไปแล้ว จึงซ่อนเพิ่มไม่ได้
    * opt.size: หน้าเว็บแสดงค่ากลางเมื่อครบ 5 ครั้ง คนดูจึงรู้ว่าถึง 5 หรือไม่, opt.free: ไม่ใช่กลุ่มที่ต้องปกป้อง
+   * opt.any: ไม่มีหน้าไหนแสดงค่าเวลาของช่องนี้ เมื่อซ่อนแล้วจึงเป็นจำนวนใดก็ได้
    */
   cell(key, v, opt = {}) {
     const c = { key, v, level: 0, max: 0, on: [], shares: [], shown: opt.pri !== undefined, ...opt };
@@ -49,10 +50,10 @@ export class Suppressor {
     this.cells.set(key, c);
     return key;
   }
-  /** ยอดรวม = ผลบวกส่วนย่อย */
-  line(total, parts) {
+  /** ยอดรวม = ผลบวกส่วนย่อย (exact = false: ยอดมาจากคนละคำสั่ง อาจเหลื่อมกันได้ การค้นใช้เฉพาะผลต่างจึงยังถูก) */
+  line(total, parts, exact = true) {
     const l = [[this.cells.get(total), 1], ...parts.map(k => [this.cells.get(k), -1])];
-    if (l.reduce((s, [c, w]) => s + w * c.v, 0)) throw new Error(`ยอดไม่ตรงกัน: ${total}`);
+    if (exact && l.reduce((s, [c, w]) => s + w * c.v, 0)) throw new Error(`ยอดไม่ตรงกัน: ${total}`);
     this.lines.push(l);
     l.forEach(([c, w]) => c.on.push([this.lines.length - 1, w]));
   }
@@ -65,10 +66,10 @@ export class Suppressor {
   /** ระดับการซ่อนต่ำสุดที่ช่อง c เป็น x ได้โดยเลขที่แสดงไม่เปลี่ยน (Infinity = เป็นไปไม่ได้) */
   levelFor(c, x) {
     if (x === c.v) return 0;
-    if (x < 0 || (c.v > 4 && x < 5) || (c.size && c.v < 5 && x > 4)) return Infinity;
-    if (c.known !== undefined) return c.known === null || (c.known === -1 && small(x)) || (c.known === -2 && !small(x)) ? 0 : Infinity;
+    if (x < 0 || (!c.any && c.v > 4 && x < 5) || (c.size && c.v < 5 && x > 4)) return Infinity;
+    if (c.known !== undefined) return c.known === null || (c.known === -1 && small(x)) || (c.known === -2 && (c.any || small(c.v) || !small(x))) ? 0 : Infinity;
     if (!c.shown || (small(c.v) && small(x))) return 0;
-    return small(c.v) || !small(x) ? 1 : Infinity;
+    return c.any || small(c.v) || !small(x) ? 1 : Infinity;
   }
   /** ราคาของการซ่อนเพิ่ม: ยอดสำคัญแพงกว่า ช่องที่ซ่อนอยู่แล้วไม่เสียเพิ่ม */
   price(i, level) {
@@ -137,7 +138,7 @@ export class Suppressor {
     const rest = async () => { if (Date.now() - t > 20) { await new Promise(setImmediate); t = Date.now(); } };
     this.list = [...this.cells.values()].filter(c => c.on && !c.free && small(c.v));
     // วนซ้ำเฉพาะช่องที่ยังหาไม่ได้จนไม่คืบหน้า เพราะยอดที่ซ่อนไปแล้วเปลี่ยนได้โดยไม่เสียเพิ่ม ช่องที่เหลือจึงหาง่ายขึ้น
-    // รอบท้ายค้นนานขึ้น ถ้ายังไม่ได้ แปลว่าหน้า /details บังคับค่าไว้แล้ว Journey ซ่อนเพิ่มก็ไม่ช่วย
+    // รอบท้ายค้นนานขึ้น
     let todo = this.list, before;
     for (const budget of [BUDGET, 20 * BUDGET]) do {
       before = todo.length;
@@ -152,6 +153,14 @@ export class Suppressor {
       }
       todo = todo.filter(c => !c.proof);
     } while (todo.length && todo.length < before);
+    // ที่ยังเหลือ: สมมติว่าซ่อนทุกยอดที่ซ่อนได้ ถ้ายังหาไม่ได้ แปลว่าหน้า /details บังคับค่าไว้แล้ว Journey ซ่อนเพิ่มก็ไม่ช่วย
+    for (const c of todo) {
+      const levels = this.items.map(i => i.level);
+      for (const i of this.items) i.level = i.max;
+      for (const x of [1, 2, 3, 4]) if (x !== c.v && !c.proof) { c.proof = this.witness(c, x, Infinity, 5 * BUDGET); await rest(); }
+      this.items.forEach((i, n) => { i.level = levels[n]; });
+      if (c.proof) for (const i of this.items) while (!this.holds(c.proof.d, i)) i.level++;
+    }
     for (const i of this.items.filter(i => i.level).sort((a, b) => b.pri - a.pri)) while (i.level && this.relax(i)) await rest();
     return this;
   }

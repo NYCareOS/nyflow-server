@@ -90,8 +90,9 @@ if (checkMode) {
   }
 }
 
-let state = { fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
-try { state = JSON.parse(fs.readFileSync(FILE, "utf8")); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
+const RULES = 2; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
+let state = { rules: RULES, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
+try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = old; } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
 
 async function fetchJourneySafe(q, from, to, report) {
   try { return await buildJourney(q, from, to, skipped, report); }
@@ -103,16 +104,16 @@ async function fetchAll() {
     await withReadOnly(db, async q => {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
       const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]), lag = await replicaLag(q);
-      const today = await buildReport(q, day, addDays(day, 1), wards, skipped);
-      const journeyToday = await fetchJourneySafe(q, day, addDays(day, 1), today);
       let { week, weekAt, journeyWeek } = state;
-      // undefined = ไฟล์จากรุ่นก่อนยังไม่มี Journey หรือซ่อนกลุ่มเล็กแบบเดิม (ชื่อช่องเดิม) ให้ดึงทันที (null = เคยลองแล้วไม่ได้ รอรอบปกติ)
-      if (!week || journeyWeek === undefined || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) {
+      if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) {
         week = await buildReport(q, addDays(day, -7), day, wards, skipped);
         journeyWeek = await fetchJourneySafe(q, addDays(day, -7), day, week);
         weekAt = now;
       }
-      const next = { fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt, journeyToday, journeyWeek };
+      // วันนี้ทำทีหลังเสมอ: ต้องซ่อนให้เข้ากับยอดผู้ป่วยในที่แท็บ 7 วันแสดงอยู่
+      const today = await buildReport(q, day, addDays(day, 1), wards, skipped, week);
+      const journeyToday = await fetchJourneySafe(q, day, addDays(day, 1), today);
+      const next = { rules: RULES, fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt, journeyToday, journeyWeek };
       assertAggregate(next, words);
       fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
       fs.renameSync(FILE + ".tmp", FILE);
