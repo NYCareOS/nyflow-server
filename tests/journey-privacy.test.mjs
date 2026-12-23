@@ -87,6 +87,9 @@ function attack(res, rep) {
       if (s.bound === 0 && s.pct > 0 && s.pct < 100) masked.push(k(`${key}.no`));
     }
   }
+  const { parts } = units.find(c => c.id === "other");
+  for (const x of parts) put(`other.${x.id}.n`, x.n);
+  lines.push(["other.n", parts.map(x => `other.${x.id}.n`)]);
   const { split } = units.find(c => c.id === "10100");
   if (split) {
     const k = x => `10100.${x}`;
@@ -149,13 +152,16 @@ function assertFits(res, at, note) {
       assert.ok(at(k(`${b.id}.rxt`)) <= at(k(`${b.id}.n`)));
     }
     for (const x of ["pass", "over", "rxt"]) add(x, Object.keys(BANDS).map(b => `${b}.${x}`));
-    if (!c.split) continue;
-    for (const t of TYPES) {
-      const s = c.split[t];
-      fits(k(`${t}.n`), s.n); add(`${t}.rxt`, [`${t}.pass`, `${t}.over`]); ratio(s.rx120, k(`${t}.pass`), k(`${t}.over`));
-      for (const [st, key] of [[s.regToHx, "hx.yes"], [s.regToDr, "dr.yes"], [s.regToRx, "rxt"], [s.lab, "lab5"], [s.xr, "xrOk.yes"]]) { timed(st, k(`${t}.${key}`)); assert.ok(at(k(`${t}.${key}`)) <= at(k(`${t}.n`))); }
+    // มุมมองย่อย: OPD แยกตามนัด และหน่วยอื่นแยกคลินิก
+    const parts = c.split ? TYPES.map(t => [k(t), c.split[t]]) : c.parts ? c.parts.map(x => [`d.${x.id === "unnamed" ? "other" : x.id}`, x]) : [], big = parts.filter(([, s]) => !s.few);
+    for (const [name, s] of parts) if (c.parts) { fits(`${name}.n`, s.n); assert.equal(at(`${name}.n`) < 10, s.few, `${note}: ${name} กับเกณฑ์ 10 ครั้ง`); }
+    if (parts.length) assert.equal(at(k("n")), sum(parts.map(([name]) => at(`${name}.n`))));
+    for (const [name, s] of big) {
+      const T = x => `${name}.${x}`;
+      fits(T("n"), s.n); assert.equal(at(T("rxt")), at(T("pass")) + at(T("over")), `${note}: ${name}`); ratio(s.rx120, T("pass"), T("over"));
+      for (const [st, key] of [[s.regToHx, "hx.yes"], [s.regToDr, "dr.yes"], [s.regToRx, "rxt"], [s.lab, "lab5"], [s.xr, "xrOk.yes"]]) { timed(st, T(key)); assert.ok(at(T(key)) <= at(T("n"))); }
     }
-    for (const x of ["n", "pass", "over", "rxt", "hx.yes", "dr.yes", "lab5", "xrOk.yes"]) add(x, TYPES.map(t => `${t}.${x}`));
+    if (big.length) for (const x of ["pass", "over", "rxt", "hx.yes", "dr.yes", "lab5", "xrOk.yes"]) assert.equal(at(k(x)), sum(big.map(([name]) => at(`${name}.${x}`))) + (c.parts ? at(`d.few.${x}`) : 0), `${note}: ${k(x)}`);
   }
 }
 
@@ -183,6 +189,14 @@ test("shareOut: whole numbers, honest bounds, and a 1-4 side never has a unique 
     }
     for (const nos of seen.values()) if (nos.some(o => small(o) || small(n - o))) assert.ok(nos.length >= 4, `n=${n} เดาได้: ${nos}`);
   }
+});
+
+test("หน้าเว็บบอกว่าคลินิกถึง 10 ครั้งหรือไม่ จำนวนอื่นที่ใช้พิสูจน์ต้องไม่ข้ามเกณฑ์นั้น", () => {
+  const S = new Suppressor();
+  S.cell("big", 11, { pri: 1, min: 10 }); S.cell("few", 8, { pri: 1, below: 10 });
+  const at = (k, x) => S.levelFor(S.cells.get(k), x);
+  assert.deepEqual([at("big", 9), at("few", 10)], [Infinity, Infinity]);
+  assert.ok(at("big", 10) < Infinity && at("few", 9) < Infinity);
 });
 
 test("a lone hidden hour can no longer be found by subtracting from the total", async () => {
@@ -226,14 +240,16 @@ for (const [n, days] of [[30, 1], [80, 1], [200, 1], [560, 7]]) test(`Journey ne
   for (let s = 0; s < 3; s++) {
     const rows = visits(3000 + s * 7 + n, n, days), rep = await details(rows, days), res = await journey(rows, rep);
     assertAggregate(res, new Set([...wordsFor([]), ...JOURNEY_WORDS]));
-    for (const id of ["all", "10100", "20100", "c0100"]) {
+    for (const id of ["all", "10100", "20100", "c0100", "z0200"]) {
       const c = res.clinics.find(x => x.id === id), d = rep.clin.find(x => x.id === id);
       assert.equal(c.n, d.n);
       if (id !== "all") assert.deepEqual(c.heatmap.map(x => x.n), d.hr);
     }
     for (const [id, g] of [["10100", "OPD"], ["20100", "ER"]]) assert.deepEqual(OUT.map(o => res.clinics.find(x => x.id === id).flow.outcomes[o]), rep.out[g]);
-    // 'other' ของ Journey รวม 7 หน่วย ห้ามหยิบเลขของ 'other' ใน /details ที่มีเฉพาะหน่วยนอกรายชื่อ
-    const real = rows.filter(x => !["10100", "20100", "c0100"].includes(x.cln)).length, shown = res.clinics.find(x => x.id === "other").n;
+    // รายคลินิกใน 'other' ต้องแสดงยอดเดียวกับหน้า /details
+    for (const x of res.clinics.find(c => c.id === "other").parts) assert.equal(x.n, rep.clin.find(d => d.id === (x.id === "unnamed" ? "other" : x.id)).n, x.id);
+    // 'other' ของ Journey รวม 6 หน่วย ห้ามหยิบเลขของ 'other' ใน /details ที่มีเฉพาะหน่วยนอกรายชื่อ
+    const real = rows.filter(x => !["10100", "20100", "c0100", "z0200"].includes(x.cln)).length, shown = res.clinics.find(x => x.id === "other").n;
     assert.ok(shown === -2 || shown === (small(real) ? -1 : real), `other ${shown} จริง ${real}`);
 
     const S = await secureJourney(rows.map(rowToMetrics), rep);

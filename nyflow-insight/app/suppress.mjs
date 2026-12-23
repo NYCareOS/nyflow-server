@@ -42,6 +42,7 @@ export class Suppressor {
   /**
    * v: จำนวนจริง, opt.pri: แสดงในหน้านี้ (เลขน้อยถูกซ่อนเพิ่มก่อน), opt.known: รหัสที่หน้าอื่นแสดงไปแล้ว จึงซ่อนเพิ่มไม่ได้
    * opt.size: หน้าเว็บแสดงค่ากลางเมื่อครบ 5 ครั้ง คนดูจึงรู้ว่าถึง 5 หรือไม่, opt.free: ไม่ใช่กลุ่มที่ต้องปกป้อง
+   * opt.min, opt.below: หน้าเว็บบอกว่ายอดถึงเกณฑ์นี้หรือไม่ คำตอบอื่นจึงต้องอยู่ฝั่งเดียวกัน
    * opt.any: ไม่มีหน้าไหนแสดงค่าเวลาของช่องนี้ เมื่อซ่อนแล้วจึงเป็นจำนวนใดก็ได้
    */
   cell(key, v, opt = {}) {
@@ -66,7 +67,7 @@ export class Suppressor {
   /** ระดับการซ่อนต่ำสุดที่ช่อง c เป็น x ได้โดยเลขที่แสดงไม่เปลี่ยน (Infinity = เป็นไปไม่ได้) */
   levelFor(c, x) {
     if (x === c.v) return 0;
-    if (x < 0 || (!c.any && c.v > 4 && x < 5) || (c.size && c.v < 5 && x > 4)) return Infinity;
+    if (x < 0 || x < c.min || x >= c.below || (!c.any && c.v > 4 && x < 5) || (c.size && c.v < 5 && x > 4)) return Infinity;
     if (c.known !== undefined) return c.known === null || (c.known === -1 && small(x)) || (c.known === -2 && (c.any || small(c.v) || !small(x))) ? 0 : Infinity;
     if (!c.shown || (small(c.v) && small(x))) return 0;
     return c.any || small(c.v) || !small(x) ? 1 : Infinity;
@@ -94,16 +95,11 @@ export class Suppressor {
     if (first === Infinity) return null;
     const d = new Map([[c, x - c.v]]), off = new Map();
     const add = (cell, n) => { for (const [i, w] of cell.on) { const y = (off.get(i) || 0) + w * n; if (y) off.set(i, y); else off.delete(i); } };
-    const at = cell => cell.v + (d.get(cell) || 0);
     const self = this;
     let left = budget, best = null;
     const finish = cost => {
       const up = new Map();
-      for (const s of new Set([...d.keys()].flatMap(k => k.shares))) {
-        let l = s.level;
-        while (l < 2 && !sameShare(shareOut(s.yes.v, s.no.v, l), shareOut(at(s.yes), at(s.no), l))) l++;
-        if (l > s.level) { up.set(s, l); cost += this.price(s, l); }
-      }
+      cost += this.liftShares(d, up);
       if (cost >= limit) return;
       for (const [k, n] of d) { const l = this.levelFor(k, k.v + n); if (l > k.level) up.set(k, l); }
       best = { cost, d: new Map(d), up }; limit = cost;
@@ -141,32 +137,79 @@ export class Suppressor {
     return best;
   }
 
-  /** ซ่อนเพิ่มจนทุกกลุ่ม 1-4 ปลอดภัย แล้วคืนยอดที่ซ่อนเกินจำเป็น (คืนคิวให้งานอื่นของเซิร์ฟเวอร์เป็นระยะ) */
-  async secure() {
+  /** สัดส่วนที่ต้องหยาบขึ้นเมื่อจำนวนเปลี่ยนตาม d: ใส่ระดับใหม่ใน up แล้วคืนราคา */
+  liftShares(d, up) {
+    const at = cell => cell.v + (d.get(cell) || 0);
+    let cost = 0;
+    for (const s of new Set([...d.keys()].flatMap(k => k.shares))) {
+      let l = s.level;
+      while (l < 2 && !sameShare(shareOut(s.yes.v, s.no.v, l), shareOut(at(s.yes), at(s.no), l))) l++;
+      if (l > s.level) { up.set(s, l); cost += this.price(s, l); }
+    }
+    return cost;
+  }
+  /**
+   * หาคำตอบอื่นของช่อง c แบบสลับคน: เพิ่มครั้งแบบเดียวกับที่มีอยู่หนึ่งครั้ง แล้วเอาครั้งอื่นออกหนึ่งครั้ง (หรือกลับกัน)
+   * ทุกยอดจึงบวกกันลงตัวเสมอ เจอเร็วกว่าไล่ทีละช่อง เมื่อหน่วยเล็กมีครั้งเดียวแต่โยงหลายยอด
+   * people: ช่องที่แต่ละครั้งถูกนับ (Set ของช่อง)
+   */
+  *swap(c, people) {
+    const none = new Set(), has = people.filter(p => p.has(c)), others = [none, ...people.filter(p => !p.has(c))];
+    let best = null, n = 0;
+    for (const a of has) for (const b of others) for (const sign of [1, -1]) {
+      if (++n % 200 === 0) yield;
+      if (c.v + sign < 1 || c.v + sign > 4) continue;
+      const d = new Map(), up = new Map();
+      let cost = 0;
+      const limit = best ? best.cost : Infinity;
+      for (const [from, not, w] of [[a, b, sign], [b, a, -sign]]) for (const k of from) if (cost < limit && !not.has(k)) {
+        const l = this.levelFor(k, k.v + w);
+        d.set(k, w);
+        if (l > k.level) { up.set(k, l); cost += l === Infinity ? l : this.price(k, l); }
+      }
+      if (cost < limit) cost += this.liftShares(d, up);
+      if (cost < limit) best = { cost, d, up };
+    }
+    return best;
+  }
+
+  /** ซ่อนเพิ่มจนทุกกลุ่ม 1-4 ปลอดภัย แล้วคืนยอดที่ซ่อนเกินจำเป็น (คืนคิวให้งานอื่นของเซิร์ฟเวอร์เป็นระยะ)
+   *  people: ตัวสร้างรายการสำหรับ swap เรียกเมื่อยังมีช่องที่หาไม่ได้เท่านั้น */
+  async secure(people) {
     let t = Date.now();
     const rest = async () => { if (Date.now() - t > 20) { await new Promise(setImmediate); t = Date.now(); } };
-    const seek = async (...a) => {
-      const g = this.search(...a);
+    const run = async g => {
       let r;
       do { r = g.next(); await rest(); } while (!r.done);
       return r.value;
     };
+    const seek = (...a) => run(this.search(...a));
     this.list = [...this.cells.values()].filter(c => c.on && !c.free && small(c.v));
     // วนซ้ำเฉพาะช่องที่ยังหาไม่ได้จนไม่คืบหน้า เพราะยอดที่ซ่อนไปแล้วเปลี่ยนได้โดยไม่เสียเพิ่ม ช่องที่เหลือจึงหาง่ายขึ้น
     // รอบท้ายค้นนานขึ้น
     let todo = this.list, before;
-    for (const budget of [BUDGET, 20 * BUDGET, 100 * BUDGET]) do {
-      before = todo.length;
-      for (const c of todo) for (const order of [NEAR, BIG]) if (!c.proof && (budget === BUDGET || c.known === undefined)) {
-        let best = null;
-        for (let x = 1; x < 5; x++) if (x !== c.v) {
-          best = await seek(c, x, best ? best.cost : Infinity, budget, order) || best;
+    for (const budget of [BUDGET, 20 * BUDGET, 100 * BUDGET]) {
+      if (budget === 20 * BUDGET && todo.length && people) {
+        const list = await run(people());
+        for (const c of todo) {
+          c.proof = await run(this.swap(c, list));
+          if (c.proof) for (const [i, l] of c.proof.up) i.level = Math.max(i.level, l);
         }
-        c.proof = best;
-        if (best) for (const [i, l] of best.up) i.level = Math.max(i.level, l);
+        todo = todo.filter(c => !c.proof);
       }
-      todo = todo.filter(c => !c.proof);
-    } while (todo.length && todo.length < before);
+      do {
+        before = todo.length;
+        for (const c of todo) for (const order of [NEAR, BIG]) if (!c.proof && (budget === BUDGET || c.known === undefined)) {
+          let best = null;
+          for (let x = 1; x < 5; x++) if (x !== c.v) {
+            best = await seek(c, x, best ? best.cost : Infinity, budget, order) || best;
+          }
+          c.proof = best;
+          if (best) for (const [i, l] of best.up) i.level = Math.max(i.level, l);
+        }
+        todo = todo.filter(c => !c.proof);
+      } while (todo.length && todo.length < before);
+    }
     // ที่ยังเหลือ: สมมติว่าซ่อนทุกยอดที่ซ่อนได้ ถ้ายังหาไม่ได้ แปลว่าหน้า /details บังคับค่าไว้แล้ว Journey ซ่อนเพิ่มก็ไม่ช่วย
     for (const c of todo) {
       const levels = this.items.map(i => i.level);

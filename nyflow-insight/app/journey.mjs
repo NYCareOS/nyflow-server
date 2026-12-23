@@ -16,14 +16,22 @@ export const JOURNEY_CLINICS = [
   ["10100", "OPD ทั่วไป"],
   ["c0100", "คลินิกพิเศษ NCD"],
   ["20100", "ฉุกเฉิน ER"],
+  ["z0200", "หน่วยไตเทียม"],
   ["other", "หน่วยอื่นรวมกัน"],
 ];
-const KNOWN_CLINICS = new Set(["10100", "c0100", "20100"]);
+const KNOWN_CLINICS = new Set(["10100", "c0100", "20100", "z0200"]);
+// คลินิกใน "หน่วยอื่นรวมกัน" ชื่อเดียวกับหน้า /details ส่วน unnamed คือรหัสที่ยังไม่รู้ชื่อ (/details เรียกว่า other)
+const PARTS = [["40100", "ทันตกรรม"], ["z0300", "Wellness Center"], ["x0100", "สุขภาพจิต"], ["u0100", "คลินิก U/S"], ["a0100", "กายภาพบำบัด"], ["unnamed", "หน่วยที่ยังไม่มีชื่อในระบบ"]];
+const PART_IDS = new Set(PARTS.map(([id]) => id));
+const partOf = x => (PART_IDS.has(x.unit) ? x.unit : "unnamed");
+const PART_MIN = 10; // คลินิกย่อยที่น้อยกว่านี้บอกแค่จำนวนครั้ง ค่ากลางจากไม่กี่ครั้งแกว่งและย้อนหากลุ่มเล็กได้
+const partKey = id => `d.${id === "unnamed" ? "other" : id}`; // ช่องเดียวกับยอดของหน้า /details
 const ROUTES = ["no_dx", "lab_only", "xr_only", "lab_xr"];
 const BANDS = ["before08", "08_10", "10_12", "after12"];
 
 export const JOURNEY_WORDS = new Set([
   ...JOURNEY_CLINICS.flat(),
+  ...PARTS.flat(),
   ...ROUTES,
   ...BANDS,
   "home", "admit", "refer", "open", "other",
@@ -160,7 +168,7 @@ export function rowToMetrics(r) {
   const drSrvMin = parseDateTimeMin(r.dr_srvdttm);
   const rxPrtMin = parseDateTimeMin(r.rx_prtdttm);
 
-  // ช่วงเวลาซักประวัติและพบแพทย์ (ต้องมี nrxtime/drxtime หรือ fallback ไป dr_srvdttm สำหรับ reg_to_dr เมื่อไม่มี drxtime)
+  // ช่วงเวลาซักประวัติและแพทย์ตรวจเสร็จ (drxtime = ตรวจเสร็จ ไม่ใช่เริ่มตรวจ; ต้องมี nrxtime/drxtime หรือ fallback ไป dr_srvdttm สำหรับ reg_to_dr เมื่อไม่มี drxtime)
   const regToHx = nrx !== null ? diffParsedMinutes(vstDay, vstHM, null, nrx) : null;
   const hxToDr = (nrx !== null && drx !== null) ? diffParsedMinutes(vstDay, nrx, null, drx) : null;
   let regToDr = drx !== null ? diffParsedMinutes(vstDay, vstHM, null, drx) : null;
@@ -169,7 +177,7 @@ export function rowToMetrics(r) {
     if (d >= 0 && d <= 480) regToDr = d;
   }
 
-  // เวลาผลตรวจออกล่าสุด (แล็บ approvetime และ/หรือ เอกซเรย์ xrytime) -> พบแพทย์ (drxtime หรือ dr_srvdttm)
+  // เวลาผลตรวจออกล่าสุด (แล็บ approvetime และ/หรือ เอกซเรย์ xrytime) -> แพทย์ตรวจเสร็จ (drxtime หรือ dr_srvdttm)
   const labApproveDay = parseDay(r.lab_approvedate) !== null ? r.lab_approvedate : vstDay;
   const labApproveHM = parseHHMM(r.lab_approvetime);
   const xrDoneHM = parseHHMM(r.xr_xrytime);
@@ -260,7 +268,7 @@ export function rowToMetrics(r) {
 }
 
 const OUTCOMES = ["home", "admit", "refer", "open", "other"];
-const UNITS = ["10100", "c0100", "20100", "other"];
+const UNITS = [...KNOWN_CLINICS, "other"];
 const range = n => Array.from({ length: n }, (_, i) => i);
 const count = (items, test) => items.reduce((n, x) => n + (test(x) ? 1 : 0), 0);
 const has = k => x => Number.isFinite(x[k]) && x[k] >= 0;
@@ -334,16 +342,15 @@ function addClinic(S, id, items, known) {
 const SPLIT = "10100", VISIT_TYPES = [["walkin", x => !x.appt], ["appt", x => x.appt]];
 const canSplit = items => items.every(x => x.appt !== null);
 
-/** ยอดแยก walk-in / มาตามนัด: สองฝั่งบวกกันได้ยอด OPD ทุกช่อง จึงต้องซ่อนพร้อมกับยอด OPD และยอดนัดที่หน้า /details แสดง
- *  pri ต่ำ: ถ้าต้องซ่อนเพิ่ม ให้ซ่อนในมุมมองแยกก่อนหน้าหลัก */
-function addSplit(S, items, known) {
-  const k = x => `${SPLIT}.${x}`, opd = items.filter(x => x.clinic === SPLIT), rest = items.filter(x => x.clinic !== SPLIT);
+const PART_CELLS = ["pass", "over", "hx.yes", "dr.yes", "rxt", "lab5", "xrOk.yes"];
+/** ยอดของมุมมองย่อย ทุกส่วนบวกกันได้ยอดของหน่วยแม่ จึงซ่อนพร้อมกัน parts: [ชื่อช่องนำหน้า, รายการ, any = ไม่แสดงเวลา] (ช่อง .n ต้องมีก่อนแล้ว)
+ *  pri ต่ำ: ถ้าต้องซ่อนเพิ่ม ให้ซ่อนในมุมมองย่อยก่อนหน้าหลัก */
+function addParts(S, whole, parts) {
   const labOk = x => x.labAttempted && x.labMin !== null, atRx = has("regToRx");
-  for (const [t, is] of VISIT_TYPES) {
-    const arr = opd.filter(is), T = x => k(`${t}.${x}`), put = (key, test, opt) => S.cell(T(key), count(arr, test), opt);
-    put("n", () => true, { pri: 1 });
+  for (const [name, arr, any] of parts) {
+    const T = x => `${name}.${x}`, put = (key, test, opt) => S.cell(T(key), count(arr, test), any ? { any, free: opt?.free } : opt);
     put("pass", x => atRx(x) && x.regToRx <= PASS_MAX); put("over", x => atRx(x) && x.regToRx > PASS_MAX);
-    S.share(T("p120"), T("pass"), T("over"), 1);
+    if (!any) S.share(T("p120"), T("pass"), T("over"), 1);
     // ช่องที่หน้าเว็บแสดงค่ากลาง คนดูจึงรู้ว่าถึง 5 ครั้งหรือไม่
     for (const [key, test] of [["hx.yes", has("regToHx")], ["dr.yes", has("regToDr")], ["rxt", atRx], ["lab5", x => labOk(x) && x.labMin >= 5], ["xrOk.yes", x => x.xrAttempted && x.xrMin !== null]]) {
       put(key, test, { size: true }); put(`-${key}`, x => !test(x), { free: true });
@@ -351,7 +358,37 @@ function addSplit(S, items, known) {
     }
     S.line(T("rxt"), [T("pass"), T("over")]);
   }
-  for (const x of ["n", "pass", "over", "hx.yes", "dr.yes", "rxt", "lab5", "xrOk.yes"]) S.line(k(x), VISIT_TYPES.map(([t]) => k(`${t}.${x}`)));
+  for (const x of PART_CELLS) S.line(`${whole}.${x}`, parts.map(([name]) => `${name}.${x}`));
+}
+
+/** ยอดแยกคลินิกใน "หน่วยอื่นรวมกัน" คลินิกที่ไม่ถึง PART_MIN ไม่แสดงเวลา จึงรวมเป็นก้อนเดียว จำนวนครั้งต้องตรงกับที่หน้า /details แสดงแล้ว (ดู addShared) */
+function addOther(S, items, bigIds) {
+  const parts = PARTS.map(([id]) => [partKey(id), items.filter(x => x.clinic === "other" && partOf(x) === id)]);
+  if (!S.cells.has(`${partKey("unnamed")}.n`)) {
+    parts.forEach(([name, arr]) => S.cell(`${name}.n`, arr.length, { pri: 1 }));
+    S.line("other.n", parts.map(([name]) => `${name}.n`));
+  }
+  // หน้าเว็บบอกว่าคลินิกไหนถึงเกณฑ์ คำตอบอื่นที่ใช้พิสูจน์จึงต้องอยู่ฝั่งเดิมของเกณฑ์
+  const big = parts.filter(([name, arr]) => {
+    const yes = bigIds ? bigIds.has(name) : arr.length >= PART_MIN;
+    Object.assign(S.cells.get(`${name}.n`), yes ? { min: PART_MIN } : { below: PART_MIN });
+    return yes;
+  }), few = parts.filter(p => !big.includes(p));
+  if (!big.length) return new Set();
+  const rest = few.flatMap(([, arr]) => arr);
+  S.cell("d.few.n", rest.length, { free: true, any: true });
+  S.line("d.few.n", few.map(([name]) => `${name}.n`));
+  addParts(S, "other", [...big, ["d.few", rest, true]]);
+  return new Set(big.map(([name]) => name));
+}
+
+/** ยอดแยก walk-in / มาตามนัด: สองฝั่งบวกกันได้ยอด OPD ทุกช่อง จึงต้องซ่อนพร้อมกับยอด OPD และยอดนัดที่หน้า /details แสดง */
+function addSplit(S, items, known) {
+  const k = x => `${SPLIT}.${x}`, opd = items.filter(x => x.clinic === SPLIT), rest = items.filter(x => x.clinic !== SPLIT);
+  const parts = VISIT_TYPES.map(([t, is]) => [k(t), opd.filter(is)]);
+  parts.forEach(([name, arr]) => S.cell(`${name}.n`, arr.length, { pri: 1 }));
+  S.line(k("n"), parts.map(([name]) => `${name}.n`));
+  addParts(S, SPLIT, parts);
   if (!known?.appt) return;
   // หน้า /details แสดงยอดนัดทั้ง รพ. รายวันและรวมทุกวัน ลบ OPD ออกจะเหลือยอดนัดของหน่วยอื่น จึงต้องปกป้องด้วย
   VISIT_TYPES.forEach(([t, is]) => S.cell(`rest.${t}`, count(rest, is)));
@@ -390,8 +427,8 @@ function addShared(S, items, known) {
   grid("hr", 24, x => x.hour);
   grid("day", known.days.length, x => known.days.indexOf(x.day));
   if (known.out) OUTCOMES.forEach((o, i) => {
-    S.cell(`d.out.${o}`, count(items, x => x.outStatus === o && (x.clinic === "c0100" || x.clinic === "other")), { known: known.out.OTHER[i] });
-    S.line(`d.out.${o}`, [`c0100.out.${o}`, `other.out.${o}`]);
+    S.cell(`d.out.${o}`, count(items, x => x.outStatus === o && !["10100", "20100"].includes(x.clinic)), { known: known.out.OTHER[i] });
+    S.line(`d.out.${o}`, UNITS.filter(u => u !== "10100" && u !== "20100").map(u => `${u}.out.${o}`));
   });
   for (const [key, code] of [["lab", known.lab], ["xr", known.xr], ["rx", known.rx]]) if (code !== null) {
     S.cell(`d.${key}`, UNITS.reduce((n, u) => n + S.cells.get(`${u}.${key}`).v, 0), { known: code });
@@ -413,16 +450,18 @@ const timing = (items, key) => {
   return st;
 };
 
-/** มุมมองแยก: จำนวนครั้ง สัดส่วนใน 120 นาที และค่าเวลาแต่ละช่วงเท่านั้น ยิ่งแยกหลายยอดยิ่งต้องซ่อนมาก */
-const summarizeSplit = (S, items) => Object.fromEntries(VISIT_TYPES.map(([t, is]) => {
-  const arr = items.filter(is), route = r => arr.filter(x => x.route === r);
-  return [t, {
-    n: S.out(`${SPLIT}.${t}.n`), rx120: S.out(`${SPLIT}.${t}.p120`),
+/** มุมมองย่อย: จำนวนครั้ง สัดส่วนใน 120 นาที และค่าเวลาแต่ละช่วงเท่านั้น ยิ่งแยกหลายยอดยิ่งต้องซ่อนมาก */
+function summarizePart(S, name, arr) {
+  if (S.cells.get(`${name}.n`).below) return { n: S.out(`${name}.n`), few: true, rx120: null, ...Object.fromEntries(["regToHx", "hxToDr", "regToDr", "regToRx", "lab", "labToDr", "xr", "xrToDr"].map(k => [k, timing([], k)])) };
+  const route = r => arr.filter(x => x.route === r);
+  return {
+    n: S.out(`${name}.n`), few: false, rx120: S.out(`${name}.p120`),
     regToHx: timing(arr, "regToHx"), hxToDr: timing(arr, "hxToDr"), regToDr: timing(arr, "regToDr"), regToRx: timing(arr, "regToRx"),
     lab: timing(arr.filter(x => x.labMin >= 5), "labMin"), labToDr: timing(route("lab_only"), "dxAtToDr"),
     xr: timing(arr.filter(x => x.xrAttempted), "xrMin"), xrToDr: timing(route("xr_only"), "dxAtToDr"),
-  }];
-}));
+  };
+}
+const summarizeSplit = (S, items) => Object.fromEntries(VISIT_TYPES.map(([t, is]) => [t, summarizePart(S, `${SPLIT}.${t}`, items.filter(is))]));
 
 function summarizeClinic(S, id, label, items) {
   const get = x => S.out(`${id}.${x}`);
@@ -498,16 +537,32 @@ function summarizeClinic(S, id, label, items) {
     heatmap,
     bands,
     split: S.cells.has(`${id}.appt.n`) ? summarizeSplit(S, items) : null, // null = หน่วยนี้ไม่แยก หรืออ่านข้อมูลนัดไม่ได้
+    parts: id === "other" ? PARTS.map(([pid, name]) => ({ id: pid, label: name, ...summarizePart(S, partKey(pid), items.filter(x => partOf(x) === pid)) })) : null,
   };
 }
 
 /** ยอดทั้งหมดของรอบนี้ที่ซ่อนพร้อมกันแล้ว report คือผลหน้า /details ช่วงเดียวกัน */
 export function secureJourney(items, report) {
-  const S = new Suppressor(), known = knownOf(report);
-  UNITS.forEach(u => addClinic(S, u, items.filter(x => x.clinic === u), known));
-  addShared(S, items, known);
-  if (canSplit(items)) addSplit(S, items, known);
-  return S.secure();
+  const known = knownOf(report), split = canSplit(items);
+  const build = (list, bigIds) => {
+    const S = new Suppressor();
+    UNITS.forEach(u => addClinic(S, u, list.filter(x => x.clinic === u), known));
+    addShared(S, list, known);
+    const big = addOther(S, list, bigIds);
+    if (split) addSplit(S, list, known);
+    return { S, big };
+  };
+  const { S, big } = build(items);
+  // ช่องที่แต่ละครั้งถูกนับ: สร้างยอดจากครั้งเดียวแล้วดูว่าช่องไหนเป็น 1 ครั้งที่นับเหมือนกันเก็บชุดเดียว
+  return S.secure(function* () {
+    const seen = new Map();
+    for (const x of items) {
+      const keys = [...build([x], big).S.cells.values()].filter(c => c.on && c.v).map(c => c.key);
+      seen.set(keys.join(), new Set(keys.map(k => S.cells.get(k))));
+      yield;
+    }
+    return [...seen.values()];
+  });
 }
 
 /** รวมผลทั้งหมดเป็นโครงสร้าง NYFlow Journey (Zero-PII + ซ่อนกลุ่มเล็กทั้งชุด) */
@@ -528,7 +583,7 @@ export async function aggregateJourney(rawRows, { from, until, capabilities, rep
 }
 
 // มีนัดในวันที่มา: นิยามเดียวกับยอดนัดในหน้า /details (report.mjs)
-const APPT = `
+export const APPT = `
   EXISTS(SELECT 1 FROM oapp a WHERE a.hn=o.hn AND a.fudate=DATE(o.vstdttm) AND a.vstdate<a.fudate) AS is_appt,`;
 
 // คิวรีแบบเต็ม (เมื่อบัญชี nyflow มีสิทธิ์คอลัมน์ Journey ครบ)
@@ -567,7 +622,7 @@ const SQL_BASE = appt => `SELECT${appt}
 FROM ovst o
 WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 
-const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FIELD)|ACCESS_DENIED/.test(e?.code || "");
+export const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FIELD)|ACCESS_DENIED/.test(e?.code || "");
 
 /** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 4 บรรทัด */
 export async function buildJourney(q, from, to, onSkip = () => {}, report = null) {

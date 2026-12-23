@@ -17,22 +17,27 @@ const clinic = (id, label, step, er = false) => ({
 });
 const report = { from: "2026-01-05", until: "2026-01-05", capabilities: { hasTimeCols: true }, clinics: [{ id: "all", label: "ทุกหน่วย", n: 300 }, clinic("10100", "OPD", 20), clinic("c0100", "NCD", 70), clinic("20100", "ER", 200, true)] };
 
-async function page({ scan, tv = false, hash = "", click = null, type = null, rep = report }) {
+async function page({ scan, tv = false, hash = "", click = null, type = null, part = false, mode = null, rep = report }) {
   const els = {};
   const el = () => ({ innerHTML: "", textContent: "", className: "", on: {}, setAttribute() {}, addEventListener(k, f) { this.on[k] = f; }, querySelectorAll: () => [] });
   const cls = new Set(tv ? ["tv"] : []);
   const seg = el(), btns = ["20100"].map(clin => Object.assign(el(), { dataset: { clin } }));
+  seg.querySelector = () => null;
   seg.querySelectorAll = s => s.includes("clin") ? btns : [];
   const typeBtns = ["all", "walkin", "appt"].map(t => Object.assign(el(), { dataset: { type: t } })), types = { ...el(), querySelectorAll: () => typeBtns, querySelector: () => null };
-  const get = id => id === "typeSeg" ? (els.view?.innerHTML.includes('id="typeSeg"') ? types : null) : id === "flowClinSeg" ? (els.view?.innerHTML.includes(id) ? seg : null) : id === "flowModeSeg" ? null : els[id] ||= el();
+  const places = [], partBtns = ["x0100"].map(part => Object.assign(el(), { dataset: { part } })), partSeg = { ...el(), querySelectorAll: () => partBtns, querySelector: () => null };
+  const modeBtn = Object.assign(el(), { dataset: { mode } }), modes = { ...el(), querySelectorAll: () => [modeBtn], querySelector: () => null };
+  const get = id => id === "partSeg" ? (els.view?.innerHTML.includes(id) ? partSeg : null) : id === "typeSeg" ? (els.view?.innerHTML.includes('id="typeSeg"') ? types : null) : id === "flowClinSeg" ? (els.view?.innerHTML.includes(id) ? seg : null) : id === "flowModeSeg" ? (mode && els.view?.innerHTML.includes(id) ? modes : null) : els[id] ||= el();
   const document = { getElementById: get, querySelectorAll: () => [], body: { classList: { contains: c => cls.has(c), toggle: (c, on) => on ? cls.add(c) : cls.delete(c) } } };
   const ok = v => ({ ok: true, json: async () => v });
   const fetch = async u => u === "/api/journey" ? ok({ status: {}, today: rep, week: rep }) : scan === "fail" ? { ok: false, status: 500 } : ok({ scan });
-  vm.runInNewContext(code, { document, fetch, location: { hash }, history: { replaceState() {} }, window: { addEventListener() {} }, setInterval() {}, console });
+  vm.runInNewContext(code, { document, fetch, location: { hash }, history: { replaceState(a, b, to) { places.push(to); } }, window: { addEventListener() {} }, setInterval() {}, console });
   await new Promise(r => setTimeout(r, 5));
   if (click) btns[0].on.click();
   if (type) typeBtns.find(b => b.dataset.type === type).on.click();
-  return { view: els.view.innerHTML, alert: els.alert.innerHTML };
+  if (mode) modeBtn.on.click();
+  if (part) partBtns[0].on.click();
+  return { places, view: els.view.innerHTML, alert: els.alert.innerHTML };
 }
 const off = { state: "off", rooms: [], receive: null, days: [] };
 const on = { state: "ok", rooms: ["pharmacy"], receive: { today: null, week: null }, days: [] };
@@ -70,9 +75,9 @@ test("จุดที่รอนานนับเกณฑ์แล็บต�
   };
   for (const [slow, post, n, want] of [
     [44, 24, 0, []],
-    [44, 25, 1, [/OPD: ผลแล็บออกแล้วรอพบแพทย์ ค่ากลาง 25 นาที/, /หลังผลแล็บ 25 นาที/]],
+    [44, 25, 1, [/OPD: ผลแล็บออกถึงแพทย์ตรวจเสร็จ ค่ากลาง 25 นาที/, /หลังผลแล็บ 25 นาที/]],
     [45, 24, 1, [/OPD: ตรวจแล็บค่ากลาง 45 นาที</, /ตรวจแล็บ 45 นาที/]],
-    [60, 41, 1, [/OPD: ตรวจแล็บค่ากลาง 60 นาที · ผลแล็บออกแล้วรอพบแพทย์ ค่ากลาง 41 นาที/]],
+    [60, 41, 1, [/OPD: ตรวจแล็บค่ากลาง 60 นาที · ผลแล็บออกถึงแพทย์ตรวจเสร็จ ค่ากลาง 41 นาที/]],
     [null, null, 0, []],
   ]) {
     const rep = lab(slow, post), { view } = await page({ scan: off, rep });
@@ -81,9 +86,9 @@ test("จุดที่รอนานนับเกณฑ์แล็บต�
     for (const w of want) assert.match(waits, w);
     assert.doesNotMatch(waits, /ER/);
     const map = (await page({ scan: off, rep, hash: "#flow" })).view;
-    assert.equal(/class="st-box hot"><span class="mut">3A/.test(map), n > 0, "ผังกับรายการต้องตรงกัน");
+    assert.deepEqual([...map.matchAll(/class="st-leg hot" data-leg="(\w+)"/g)].map(m => m[1]), [slow >= 45 ? "lab" : "", post >= 25 ? "labDr" : ""].filter(Boolean), "ลูกศรแดงกับรายการต้องตรงกัน");
   }
-  assert.match((await page({ scan: off, rep: lab(20, 41), tv: true })).view, /class="tv-one high">OPD: ผลแล็บออกแล้วรอพบแพทย์/);
+  assert.match((await page({ scan: off, rep: lab(20, 41), tv: true })).view, /class="tv-one high">OPD: ผลแล็บออกถึงแพทย์ตรวจเสร็จ/);
 });
 
 test("ตารางรอแต่ละช่วงมีแล็บและเอกซเรย์ พร้อมไอคอนที่มีชื่อกำกับ", async () => {
@@ -91,7 +96,7 @@ test("ตารางรอแต่ละช่วงมีแล็บแล�
   const set = (c, l, x, post) => ({ ...c, lab: { ...c.lab, geFive: st(l) }, xr: { ...c.xr, stats: st(x) }, routes: routes(post, 77), bottlenecks: { ...c.bottlenecks, postLabMed: post, postLabP80: post } });
   const rep = (l, x, post) => ({ ...report, clinics: [report.clinics[0], set(clinic("10100", "OPD", 20), l, x, post), report.clinics[2], set(clinic("20100", "ER", 20, true), l, x, post)] });
   const rowOf = (view, name) => view.split("<tr>").find(r => r.includes(`<span>${name}</span>`))?.split("</tr>")[0];
-  const LAB = "รับสิ่งส่งตรวจ → ผลแล็บออก", LAB2 = "ผลแล็บออก → พบแพทย์", XR = "สั่งเอกซเรย์ → ถ่ายภาพ", XR2 = "ถ่ายภาพ → พบแพทย์";
+  const LAB = "รับสิ่งส่งตรวจ → ผลแล็บออก", LAB2 = "ผลแล็บออก → แพทย์ตรวจเสร็จ", XR = "สั่งเอกซเรย์ → ถ่ายภาพ", XR2 = "ถ่ายภาพ → แพทย์ตรวจเสร็จ";
   const { view } = await page({ scan: off, rep: rep(45, 300, 24), hash: "#opd" });
   assert.match(rowOf(view, LAB), /45 นาที.*จุดติดตาม.*ไม่ถึง 5 นาที \(10%\)/);
   assert.match(rowOf(view, LAB2), /24 นาที/);
@@ -149,4 +154,69 @@ test("หน้า OPD เลือกดู walk-in หรือมาตาม
   const none = (await page({ scan: off, hash: "#opd" })).view;
   assert.match(none, /อ่านข้อมูลนัดจาก HiWin ไม่ได้/);
   assert.doesNotMatch(none, /id="typeSeg"/);
+});
+
+test("หน่วยไตเทียมแยกออกมา และหน่วยอื่นกดดูทีละคลินิกได้ โดยไม่ตัดสินสี", async () => {
+  const none = st(null);
+  const part = (id, label, n, m) => ({ id, label, n, few: false, rx120: pct(m), regToHx: st(m), hxToDr: st(m + 1), regToDr: st(m + 2), regToRx: st(m + 3), lab: none, labToDr: none, xr: none, xrToDr: none });
+  const small = { ...part("a0100", "กายภาพบำบัด", 7, 0), few: true, rx120: null, regToHx: none, hxToDr: none, regToDr: none, regToRx: none };
+  const slow = c => ({ ...c, lab: { ...c.lab, geFive: st(300) }, bottlenecks: { ...c.bottlenecks, postLabMed: 300 } });
+  const rep = { ...report, clinics: [...report.clinics, slow(clinic("z0200", "หน่วยไตเทียม", 240)), { ...slow(clinic("other", "หน่วยอื่นรวมกัน", 175)), parts: [part("40100", "ทันตกรรม", 63, 31), part("x0100", "สุขภาพจิต", 40, 81), small, part("unnamed", "หน่วยที่ยังไม่มีชื่อในระบบ", 50, 21)] }] };
+  const red = /จุดติดตาม<\/span>|กรอบแดง|st-box hot|class="ax (hot|over)|hm-cell hm-l[134]|undefined|NaN/;
+
+  const hosp = (await page({ scan: off, rep })).view;
+  assert.match(hosp, /<b>70 นาที<\/b><small><strong>NCD/, "ไตเทียมและหน่วยอื่นต้องไม่แข่งช่วงที่รอนานสุด");
+  assert.match(hosp, /href="#flow\/z0200">หน่วยไตเทียม/);
+  assert.match(hosp, /href="#flow\/other">ดูแยกคลินิก/);
+  assert.doesNotMatch(hosp.split("<h2>จุดที่รอนาน</h2>")[1].split("<h2>คุณภาพข้อมูล</h2>")[0], /ไตเทียม|หน่วยอื่น/);
+
+  const hd = (await page({ scan: off, rep, hash: "#flow/z0200" })).view;
+  assert.match(hd, /data-clin="z0200" aria-pressed="true"/);
+  assert.match(hd, /อยู่นานเพราะการรักษา ไม่ใช่การรอ/);
+  assert.doesNotMatch(hd, red);
+  assert.doesNotMatch(hd, /partSeg/);
+
+  const all = (await page({ scan: off, rep, hash: "#flow/other" })).view;
+  for (const x of ["40100", "x0100", "a0100", "unnamed"]) assert.match(all, new RegExp(`href="#flow/other/${x}"`));
+  assert.match(all, /<strong>34 นาที<\/strong>/);
+  assert.match(all, /7 ครั้ง · น้อยกว่า 10 ครั้ง ยังไม่แสดงเวลา/);
+  assert.match(all, /ต้องขอรายชื่อหน่วยจาก IT/);
+  assert.doesNotMatch(all, red);
+
+  // กดเลือก กับเปิดจากที่อยู่ ต้องได้หน้าเดียวกัน
+  const tap = await page({ scan: off, rep, hash: "#flow/other", part: true });
+  assert.deepEqual(tap.places, ["#flow/other/x0100"]);
+  assert.equal((await page({ scan: off, rep, hash: "#flow/other/x0100" })).view, tap.view);
+  assert.match(tap.view, /data-part="x0100" aria-pressed="true"/);
+  for (const m of [81, 82, 84]) assert.match(tap.view, new RegExp(`${m} นาที`));
+  assert.doesNotMatch(tap.view, /(31|32|34|175) นาที/);
+  assert.doesNotMatch(tap.view, red);
+  const few = (await page({ scan: off, rep, hash: "#flow/other/a0100" })).view;
+  assert.match(few, /รับบริการ 7 ครั้ง · น้อยกว่า 10 ครั้ง/);
+  assert.doesNotMatch(few, /class="step"|undefined|NaN/);
+  // ที่อยู่ที่ไม่มีจริงกลับไปหน้ารวม และเปลี่ยนหน่วยแล้วคลินิกที่เลือกต้องล้าง
+  assert.match((await page({ scan: off, rep, hash: "#flow/other/zzz" })).view, /data-part="" aria-pressed="true"/);
+  assert.deepEqual((await page({ scan: off, rep, hash: "#flow/other/x0100", click: true })).places, ["#flow/20100"]);
+});
+
+test("ผังการไหล: ช่องมีแต่ชื่อ เวลาอยู่บนลูกศร และ ER ไม่แสดงช่วงหลังผล", async () => {
+  const opd = (await page({ scan: off, hash: "#flow/10100" })).view, er = (await page({ scan: off, hash: "#flow/20100" })).view;
+  const boxes = [...opd.matchAll(/class="st-box [^"]*">([^<]*)<\/div>/g)].map(m => m[1]);
+  assert.deepEqual(boxes, ["1. ลงทะเบียน", "2. ซักประวัติ", "3A. ห้องแล็บ", "3B. เอกซเรย์", "4. ห้องตรวจแพทย์", "5. รับยา"]);
+  assert.match(opd, /data-leg="hx"><b>10 นาที/);
+  assert.match(opd, /data-leg="dr"><b>20 นาที<\/b><small>ซักประวัติถึงตรวจเสร็จ \(ทุกคน\)/);
+  assert.match(er, /data-leg="labDr"><b>ไม่แสดง/);
+  assert.doesNotMatch(er, /st-leg hot|st-sum hot/);
+});
+
+test("4 เส้นทางบนจอแคบเป็นสี่แถว และกลุ่มที่ซ่อนไม่มีแถบหรือเปอร์เซ็นต์", async () => {
+  const c = clinic("10100", "OPD", 20);
+  c.flow.routes = { no_dx: 60, lab_only: -2, xr_only: -1, lab_xr: 0 };
+  const view = (await page({ scan: off, rep: { ...report, clinics: [report.clinics[0], c, ...report.clinics.slice(2)] }, hash: "#flow/10100", mode: "sankey" })).view;
+  const rows = view.split('class="route-rows"')[1].match(/<li>.*?<\/li>/g);
+  assert.equal(rows.length, 4);
+  assert.match(rows[0], /<b>60 ครั้ง \(60%\)<\/b>.*width:60%/);
+  assert.match(rows[1], /<b>ซ่อน<\/b>/);
+  assert.match(rows[2], /<b>&lt;5 ครั้ง<\/b>/);
+  for (const r of rows.slice(1)) assert.doesNotMatch(r, /width:/);
 });
