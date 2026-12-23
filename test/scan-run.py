@@ -91,7 +91,7 @@ try:
     # เลื่อนเวลาสแกนที่หาไม่พบให้เกิน 60 นาที แล้วต้องลบ HN
     dc('stop');edit="const f=require('fs'),p='/data/scan-queue.json',q=JSON.parse(f.readFileSync(p));q.pending.forEach(x=>x.at-=36e5);f.writeFileSync(p,JSON.stringify(q))";vol=P+'_nyflow-data'
     run('docker','run','--rm','-v',vol+':/data','--entrypoint','node',IMG,'-e',edit);dc('start');app_id=dc('ps','-q').stdout.strip();wait(lambda:not json.loads(files()['scan-queue.json'][0])['pending'],100);wait(lambda:'"miss":-1' in files()['scan-report.json'][0])
-    F=files();allt='\n'.join(x[0] for x in F.values());ok(sorted(F)==['latest.json','scan-queue.json','scan-report.json'] and not leak(allt) and '"hn"' not in allt and '"vn"' not in allt,'no HN/VN/prescription number in any file',(sorted(F),leak(allt)))
+    F=files();allt='\n'.join(x[0] for x in F.values());ok(sorted(F)==['compare.json','latest.json','scan-queue.json','scan-report.json'] and not leak(allt) and '"hn"' not in allt and '"vn"' not in allt,'no HN/VN/prescription number in any file',(sorted(F),leak(allt)))
     lg=dc('logs','--no-color').stdout;ok(not leak(lg+json.dumps([n1,n2])) and not any(x in lg for x in(ro,sro,view,rxk,erk,'สมมติ')),'no HN/VN/secrets in log or screens',leak(lg))
     ok('ERROR 1143' in cli('SELECT pname FROM hisim.ovst','nyflow_scan_ro',sro,False).stderr and cli("UPDATE hisim.ovst SET cln='1'",'nyflow_scan_ro',sro,False).returncode and cli('SELECT * FROM hisim.lbbk','nyflow_scan_ro',sro,False).returncode,'scan account limited')
     # ฐานล่ม: ยังรับสแกนได้
