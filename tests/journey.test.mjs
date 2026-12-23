@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseHHMM, diffMinutes, statsOf, pass120Of, aggregateJourney, buildJourney, JOURNEY_WORDS } from "../nyflow-insight/app/journey.mjs";
+import { parseHHMM, diffMinutes, statsOf, aggregateJourney, buildJourney, JOURNEY_WORDS } from "../nyflow-insight/app/journey.mjs";
 import { assertAggregate, wordsFor } from "../nyflow-insight/app/report.mjs";
 
 test("parseHHMM handles int(4), varchar(4), colon format and rejects invalid values", () => {
@@ -90,8 +90,8 @@ function makeOpdRows() {
   return rows;
 }
 
-test("aggregateJourney suppresses <5 cells, separates lab 0-4m vs >=5m, flags ER retrospective, and passes Zero-PII gate", () => {
-  const res = aggregateJourney(makeOpdRows(), {
+test("aggregateJourney suppresses <5 cells, separates lab 0-4m vs >=5m, flags ER retrospective, and passes Zero-PII gate", async () => {
+  const res = await aggregateJourney(makeOpdRows(), {
     from: "2026-12-23", until: "2026-12-23",
     capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true },
   });
@@ -111,7 +111,9 @@ test("aggregateJourney suppresses <5 cells, separates lab 0-4m vs >=5m, flags ER
   const noDx = opd.routes.find(r => r.id === "no_dx");
   const labOnly = opd.routes.find(r => r.id === "lab_only");
   const xrOnly = opd.routes.find(r => r.id === "xr_only");
-  assert.equal(noDx.n, 10);
+  // 23 - 10 - 10 จะได้กลุ่ม X-ray 3 คนพอดี จึงต้องซ่อนจำนวนของอีกกลุ่มหนึ่งด้วย แต่เวลายังแสดงได้
+  assert.equal(noDx.n, -2);
+  assert.equal(opd.flow.routes.no_dx, -2);
   assert.equal(noDx.hxToDr.med, 30);
   assert.equal(labOnly.n, 10);
   assert.equal(labOnly.hxToDr.med, 70);
@@ -121,18 +123,18 @@ test("aggregateJourney suppresses <5 cells, separates lab 0-4m vs >=5m, flags ER
 
   // Small-cell suppression for xr_only (n=3 -> -1, all percentiles null)
   assert.equal(xrOnly.n, -1);
-  assert.equal(xrOnly.regToDr.n, -1);
+  assert.equal("n" in xrOnly.regToDr, false); // จำนวนที่มีเวลาไม่ส่งออก เอาไปลบหากลุ่มเล็กได้
   assert.equal(xrOnly.regToDr.med, null);
   assert.equal(opd.flow.routes.xr_only, -1);
   // Hour 11 has only 3 visits -> suppressed
   const h11 = opd.heatmap.find(h => h.h === 11);
   assert.equal(h11.n, -1);
+  assert.equal(opd.heatmap.find(h => h.h === 8).n, -2); // ไม่ให้ลบรายชั่วโมงแล้วได้ 3
   assert.equal(h11.regToDr.med, null);
 
   // Lab 0-4m separation: 5 fast (2m) + 5 normal (30m) = 50% in 0-4m, geFive median = 30m
   assert.equal(opd.lab.total, 10);
-  assert.equal(opd.lab.zeroToFour, 5);
-  assert.equal(opd.lab.pctZeroToFour, 50);
+  assert.deepEqual(opd.lab.zeroToFour, { pct: 50, bound: 0, hid: false });
   assert.equal(opd.lab.geFive.med, 30);
 
   // ER retrospective flag
@@ -170,48 +172,14 @@ test("buildJourney falls back gracefully to v1.1.0 base SQL on column permission
   assert.equal(opd.overall.regToRx.med, 80);
 });
 
-const mins = (pass, over) => [...Array(pass).fill(60), ...Array(over).fill(150)];
-
-test("pass120Of enforces n<5 suppression, whole-number percent and 1-4 bounds", () => {
-  assert.deepEqual(pass120Of([]), { pct: null, bound: 0, over: 0 });
-  assert.deepEqual(pass120Of(mins(2, 2)), { pct: null, bound: 0, over: -1 });
-  assert.deepEqual(pass120Of(mins(60, 0)), { pct: 100, bound: 0, over: 0 });
-  assert.deepEqual(pass120Of(mins(0, 6)), { pct: 0, bound: 0, over: 6 });
-  assert.deepEqual(pass120Of(mins(59, 1)), { pct: 93, bound: 1, over: -1 }); // เดิมส่ง 98.3
-  assert.deepEqual(pass120Of(mins(2, 38)), { pct: 10, bound: -1, over: -2 });
-  assert.deepEqual(pass120Of(mins(5, 1)), { pct: null, bound: 0, over: -2 });
-  assert.deepEqual(pass120Of(mins(10, 5)), { pct: 67, bound: 0, over: 5 });
-  assert.deepEqual(pass120Of([...mins(10, 0), 120, ...mins(0, 5)]), { pct: 69, bound: 0, over: 5 });
-  assert.equal(pass120Of(mins(1995, 5)).pct, 99); // ไม่ปัดเป็น 100% ทั้งที่มีคนเกิน
-  assert.equal(pass120Of(mins(5, 1995)).pct, 1);
-});
-
-test("pass120Of output never tells which 1-4 count is hidden, and always passes the privacy gate", () => {
-  for (let n = 5; n <= 400; n++) {
-    const seen = new Map();
-    for (let over = 0; over <= n; over++) {
-      const out = pass120Of(mins(n - over, over));
-      assert.doesNotThrow(() => assertAggregate(out, new Set()), `n=${n} over=${over}`);
-      if (out.bound > 0) assert.ok((n - over) / n >= out.pct / 100);
-      if (out.bound < 0) assert.ok((n - over) / n <= out.pct / 100);
-      const k = JSON.stringify(out);
-      seen.set(k, [...(seen.get(k) || []), over]);
-    }
-    for (const overs of seen.values()) {
-      const small = overs.some(o => (o > 0 && o < 5) || (n - o > 0 && n - o < 5));
-      if (small) assert.ok(overs.length >= 4, `n=${n} เดาได้: ${overs}`);
-    }
-  }
-});
-
-test("a full Journey report with uneven pass rates passes the privacy gate", () => {
+test("a full Journey report with uneven pass rates passes the privacy gate", async () => {
   const allowed = new Set([...wordsFor([]), ...JOURNEY_WORDS]);
   for (const late of [1, 2, 4, 5, 7, 30, 56, 58]) {
     const rows = Array.from({ length: 59 }, (_, i) => ({
       vstdttm: "2026-12-23 08:00", cln: ["10100", "c0100", "20100"][i % 3], ovstost: 1,
       nrxtime: 820, drxtime: i < late ? 1030 : 900, has_lab: i % 2, has_xr: 0,
     }));
-    const res = aggregateJourney(rows, { from: "2026-12-23", until: "2026-12-23", capabilities: { hasTimeCols: true } });
+    const res = await aggregateJourney(rows, { from: "2026-12-23", until: "2026-12-23", capabilities: { hasTimeCols: true } });
     assert.doesNotThrow(() => assertAggregate(res, allowed), `late=${late}`);
   }
 });

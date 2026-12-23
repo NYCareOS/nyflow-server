@@ -3,7 +3,10 @@
 // 1. ตัวชี้วัดเวลารอชุดเดียว: Median (P50), IQR (P25-P75), P80 (ไม่ใช้ P90/P95)
 // 2. ซ่อนกลุ่มเล็ก n < 5 ทุกมุมมอง (n = -1 และค่าเปอร์เซ็นไทล์ทั้งหมดเป็น null)
 // 3. ห้ามเก็บหรือส่งออก HN, VN หรือข้อความดิบจากฐานข้อมูล (ผ่าน assertAggregate เสมอ)
+// 2.1 ยอดที่บวกลบกันได้ซ่อนพร้อมกันทั้งชุด รวมกับยอดที่หน้า /details แสดงแล้ว (suppress.mjs)
 // 4. ติดป้ายความน่าเชื่อถือของเวลา: แยกแล็บ 0-4 น. กับ >=5 น., เตือน ER คีย์ย้อนหลัง
+
+import { Suppressor } from "./suppress.mjs";
 
 const CLN_EXPR = "LOWER(TRIM(o.cln))";
 const IN_RANGE = "o.vstdttm>=? AND o.vstdttm<?";
@@ -27,8 +30,6 @@ export const JOURNEY_WORDS = new Set([
   "lab_only_delta", "post_lab_wait", "peak_hour", "reg_to_rx",
   "nrxtime", "drxtime", "lbbk_dates", "xryrqt_rqttime",
 ]);
-
-const mask = n => (n > 0 && n < 5 ? -1 : n);
 
 /** แปลงค่า HHMM (int(4) เช่น 830 หรือ varchar เช่น "0830", "08:30") เป็นนาทีตั้งแต่ 00:00 น. (0..1439) หรือ null */
 export function parseHHMM(val) {
@@ -122,27 +123,6 @@ export function statsOf(values) {
   const p75 = percentile(clean, 0.75);
   const p80 = percentile(clean, 0.80);
   return { n, med, p25, p75, iqr: p75 - p25, p80 };
-}
-
-/**
- * สัดส่วนผ่านเป้า สธ. ≤120 นาที เป็นจำนวนเต็มเสมอ (assertAggregate ไม่รับทศนิยม)
- * bound: 0 = ค่าจริงปัดเศษ, 1 = "อย่างน้อย pct", -1 = "ไม่เกิน pct"
- * เมื่อฝั่งเกินหรือฝั่งผ่านมี 1-4 ราย pct คิดจาก n อย่างเดียว จึงคำนวณย้อนหาจำนวนจริงไม่ได้
- * over: -1 = มี 1-4 ราย, -2 = ซ่อนเพิ่ม เพราะ n - over จะบอกจำนวนฝั่งผ่านที่มี 1-4 ราย
- */
-export function pass120Of(values) {
-  const clean = values.filter(v => Number.isFinite(v) && v >= 0 && v < 1e5);
-  const n = clean.length;
-  if (n === 0) return { pct: null, bound: 0, over: 0 };
-  if (n < 5) return { pct: null, bound: 0, over: -1 };
-  const over = clean.filter(v => v > 120).length, pass = n - over;
-  if (over === 0) return { pct: 100, bound: 0, over };
-  if (pass === 0) return { pct: 0, bound: 0, over };
-  if (n < 9) return { pct: null, bound: 0, over: -2 }; // กลุ่ม 5-8 ราย ขอบเขตแคบจนเดาจำนวนได้
-  if (over < 5) return { pct: Math.floor((100 * (n - 4)) / n), bound: 1, over: -1 };
-  if (pass < 5) return { pct: Math.ceil(400 / n), bound: -1, over: -2 };
-  // ปัดเศษแล้วต้องไม่กลายเป็น 0% หรือ 100% ทั้งที่มีทั้งสองฝั่ง
-  return { pct: Math.min(99, Math.max(1, Math.round((100 * pass) / n))), bound: 0, over };
 }
 
 export function bandOfHour(hour) {
@@ -259,6 +239,8 @@ export function rowToMetrics(r) {
 
   return {
     clinic,
+    unit: clnRaw,
+    day: vstDay,
     hour,
     band: bandOfHour(hour),
     route,
@@ -276,144 +258,211 @@ export function rowToMetrics(r) {
   };
 }
 
-function summarizeClinic(id, label, items) {
-  const byRoute = Object.fromEntries(ROUTES.map(r => [r, []]));
-  const byHour = Array.from({ length: 24 }, () => []);
-  const byBand = Object.fromEntries(BANDS.map(b => [b, []]));
-  const outCounts = { home: 0, admit: 0, refer: 0, open: 0, other: 0 };
-  const routeRx = Object.fromEntries(ROUTES.map(r => [r, 0]));
-  const labValid = [], labGeFive = [], xrValid = [];
-  let labTotal = 0, labZeroToFour = 0, xrTotal = 0;
+const OUTCOMES = ["home", "admit", "refer", "open", "other"];
+const UNITS = ["10100", "c0100", "20100", "other"];
+const range = n => Array.from({ length: n }, (_, i) => i);
+const count = (items, test) => items.reduce((n, x) => n + (test(x) ? 1 : 0), 0);
+const has = k => x => Number.isFinite(x[k]) && x[k] >= 0;
+const PASS_MAX = 120; // เป้า สธ. พบแพทย์ภายใน 120 นาที
 
-  for (const x of items) {
-    byRoute[x.route].push(x);
-    byHour[x.hour].push(x);
-    byBand[x.band].push(x);
-    outCounts[x.outStatus] = (outCounts[x.outStatus] || 0) + 1;
-    if (x.hasRx) routeRx[x.route] += 1;
-    if (x.labAttempted) {
-      labTotal += 1;
-      if (x.labMin !== null) {
-        labValid.push(x.labMin);
-        if (x.labMin < 5) labZeroToFour += 1;
-        else labGeFive.push(x.labMin);
-      }
-    }
-    if (x.xrAttempted) {
-      xrTotal += 1;
-      if (x.xrMin !== null) xrValid.push(x.xrMin);
-    }
+/** ลงทะเบียนยอดของหนึ่งคลินิก pri: ลำดับที่ยอมซ่อนเพิ่ม (น้อยซ่อนก่อน) */
+function addClinic(S, id, items, known) {
+  const k = x => `${id}.${x}`;
+  const put = (key, test, opt) => S.cell(k(key), count(items, test), opt);
+  // หน้า /details แสดงยอดนี้ไปแล้ว ต้องซ่อนตรงกันและถือว่าคนดูรู้แล้ว
+  const seen = (key, test, pri, code) => put(key, test, code === undefined ? { pri } : { known: code });
+  const hasDr = has("regToDr"), pass = x => hasDr(x) && x.regToDr <= PASS_MAX, over = x => hasDr(x) && x.regToDr > PASS_MAX;
+  // 'other' ของ /details คือหน่วยนอกรายชื่อ คนละกลุ่มกับ 'other' ของ Journey (ดู addShared)
+  const K = KNOWN_CLINICS.has(id) ? known?.clin[id] : undefined, KO = known?.out?.[{ 10100: "OPD", 20100: "ER" }[id]];
+
+  seen("n", () => true, 6, K?.n);
+  range(24).forEach(h => seen(`hr.${h}`, x => x.hour === h, 0, K?.hr[h]));
+  S.line(k("n"), range(24).map(h => k(`hr.${h}`)));
+  OUTCOMES.forEach((o, i) => seen(`out.${o}`, x => x.outStatus === o, 1, KO?.[i]));
+  S.line(k("n"), OUTCOMES.map(o => k(`out.${o}`)));
+
+  // ความครบของเวลา: ฝั่งที่ไม่มีเวลานับเป็นกลุ่มด้วย
+  const split = (name, whole, yes, no, pri) => {
+    put(`${name}.yes`, yes, { size: true }); put(`${name}.no`, no);
+    S.line(whole, [k(`${name}.yes`), k(`${name}.no`)]);
+    S.share(k(name), k(`${name}.yes`), k(`${name}.no`), pri);
+  };
+  split("hx", k("n"), has("regToHx"), x => !has("regToHx")(x), 3);
+  split("dr", k("n"), hasDr, x => !hasDr(x), 3);
+
+  put("pass", pass); put("over", over, { pri: 1 });
+  S.line(k("dr.yes"), [k("pass"), k("over")]);
+  S.share(k("p120"), k("pass"), k("over"), 6);
+  for (const b of BANDS) {
+    const inB = x => x.band === b, B = x => `${b}.${x}`;
+    put(B("n"), inB, { pri: 2 });
+    S.line(k(B("n")), range(24).filter(h => bandOfHour(h) === b).map(h => k(`hr.${h}`)));
+    put(B("dr"), x => inB(x) && hasDr(x), { free: true, size: true }); put(B("nodr"), x => inB(x) && !hasDr(x), { free: true });
+    S.line(k(B("n")), [k(B("dr")), k(B("nodr"))]);
+    put(B("pass"), x => inB(x) && pass(x)); put(B("over"), x => inB(x) && over(x));
+    S.line(k(B("dr")), [k(B("pass")), k(B("over"))]);
+    S.share(k(B("p120")), k(B("pass")), k(B("over")), 3);
   }
+  for (const x of ["dr.yes", "pass", "over"]) S.line(k(x), BANDS.map(b => k(`${b}.${x === "dr.yes" ? "dr" : x}`)));
+  S.line(k("n"), BANDS.map(b => k(`${b}.n`)));
 
+  put("rx", x => x.hasRx, { pri: 3 }); put("norx", x => !x.hasRx);
+  for (const r of ROUTES) {
+    put(`rt.${r}`, x => x.route === r, { pri: 2 });
+    put(`rx.${r}`, x => x.route === r && x.hasRx, { pri: 0 }); put(`norx.${r}`, x => x.route === r && !x.hasRx);
+    S.line(k(`rt.${r}`), [k(`rx.${r}`), k(`norx.${r}`)]);
+  }
+  for (const x of ["rx", "norx"]) S.line(k(x), ROUTES.map(r => k(`${x}.${r}`)));
+  S.line(k("n"), ROUTES.map(r => k(`rt.${r}`)));
+  S.line(k("n"), [k("rx"), k("norx")]);
+
+  put("lab", x => x.labAttempted, { pri: 3 }); put("xr", x => x.xrAttempted, { pri: 3 });
+  S.line(k("lab"), [k("rt.lab_only"), k("rt.lab_xr")]);
+  S.line(k("xr"), [k("rt.xr_only"), k("rt.lab_xr")]);
+  const labOk = x => x.labAttempted && x.labMin !== null, xrOk = x => x.xrAttempted && x.xrMin !== null;
+  split("labOk", k("lab"), labOk, x => x.labAttempted && !labOk(x), 3);
+  split("xrOk", k("xr"), xrOk, x => x.xrAttempted && !xrOk(x), 3);
+  put("lab04", x => labOk(x) && x.labMin < 5); put("lab5", x => labOk(x) && x.labMin >= 5, { size: true });
+  S.line(k("labOk.yes"), [k("lab04"), k("lab5")]);
+  S.share(k("lab04p"), k("lab04"), k("lab5"), 2);
+}
+
+/** ยอดที่ข้ามคลินิก และยอดที่หน้า /details แสดงแล้วซึ่งต่อกับ Journey ได้ */
+function addShared(S, items, known) {
+  S.cell("all.n", items.length, known?.clin?.all ? { known: known.clin.all.n } : { pri: 7 });
+  S.line("all.n", UNITS.map(u => `${u}.n`));
+  if (!known) return;
+  const units = Object.keys(known.clin).filter(u => u !== "all"), rest = units.filter(u => !KNOWN_CLINICS.has(u));
+  const unitOf = x => (KNOWN_CLINICS.has(x.unit) || units.includes(x.unit) ? x.unit : "other");
+  const name = u => (KNOWN_CLINICS.has(u) ? u : `d.${u}`);
+  const grid = (kind, size, at) => {
+    range(size).forEach(i => {
+      for (const u of units) if (kind !== "hr" || !KNOWN_CLINICS.has(u)) S.cell(`${name(u)}.${kind}.${i}`, count(items, x => unitOf(x) === u && at(x) === i), { known: known.clin[u][kind][i] });
+      S.cell(`d.all.${kind}.${i}`, count(items, x => at(x) === i), { known: known.clin.all[kind][i] });
+      S.line(`d.all.${kind}.${i}`, units.map(u => `${name(u)}.${kind}.${i}`));
+      if (kind === "hr") S.line(`other.hr.${i}`, rest.map(u => `${name(u)}.hr.${i}`));
+    });
+    S.line("all.n", range(size).map(i => `d.all.${kind}.${i}`));
+    for (const u of units) if (kind !== "hr" || !KNOWN_CLINICS.has(u)) S.line(`${name(u)}.n`, range(size).map(i => `${name(u)}.${kind}.${i}`));
+  };
+  for (const u of rest) S.cell(`${name(u)}.n`, count(items, x => unitOf(x) === u), { known: known.clin[u].n });
+  S.line("other.n", rest.map(u => `${name(u)}.n`));
+  grid("hr", 24, x => x.hour);
+  grid("day", known.days.length, x => known.days.indexOf(x.day));
+  if (known.out) OUTCOMES.forEach((o, i) => {
+    S.cell(`d.out.${o}`, count(items, x => x.outStatus === o && (x.clinic === "c0100" || x.clinic === "other")), { known: known.out.OTHER[i] });
+    S.line(`d.out.${o}`, [`c0100.out.${o}`, `other.out.${o}`]);
+  });
+  for (const [key, code] of [["lab", known.lab], ["xr", known.xr], ["rx", known.rx]]) if (code !== null) {
+    S.cell(`d.${key}`, UNITS.reduce((n, u) => n + S.cells.get(`${u}.${key}`).v, 0), { known: code });
+    S.line(`d.${key}`, UNITS.map(u => `${u}.${key}`));
+  }
+}
+
+/** ยอดที่หน้า /details ส่งออกแล้ว (ซ่อนกลุ่มเล็กแล้ว) ในรูปที่ Journey ใช้เทียบ */
+const knownOf = report => report && {
+  days: report.days,
+  clin: Object.fromEntries(report.clin.map(c => [c.id, c])),
+  out: report.out, lab: report.lab ? report.lab.v : null, xr: report.xr ? report.xr.v : null, rx: report.rx ? report.rx.t : null,
+};
+
+/** ค่าเวลา: ไม่บอกจำนวน เพราะเอาไปลบกับยอดอื่นหากลุ่มเล็กได้ ค่าว่าง = มีเวลาไม่ถึง 5 ครั้ง (รวมไม่มีเลย) */
+const timing = (items, key) => {
+  const { n, ...st } = statsOf(items.map(x => x[key]));
+  return st;
+};
+
+function summarizeClinic(S, id, label, items) {
+  const get = x => S.out(`${id}.${x}`);
   const routes = ROUTES.map(rid => {
-    const arr = byRoute[rid];
+    const arr = items.filter(x => x.route === rid);
     return {
       id: rid,
-      n: mask(arr.length),
-      rxN: mask(routeRx[rid]),
-      regToHx: statsOf(arr.map(x => x.regToHx)),
-      hxToDr: statsOf(arr.map(x => x.hxToDr)),
-      regToDr: statsOf(arr.map(x => x.regToDr)),
-      pass120: pass120Of(arr.map(x => x.regToDr)),
-      dxAtToDr: statsOf(arr.map(x => x.dxAtToDr)),
-      regToRx: statsOf(arr.map(x => x.regToRx)),
+      n: get(`rt.${rid}`),
+      rxN: get(`rx.${rid}`),
+      regToHx: timing(arr, "regToHx"),
+      hxToDr: timing(arr, "hxToDr"),
+      regToDr: timing(arr, "regToDr"),
+      dxAtToDr: timing(arr, "dxAtToDr"),
+      regToRx: timing(arr, "regToRx"),
     };
   });
-
-  const labExcluded = labTotal - labValid.length;
-  const xrExcluded = xrTotal - xrValid.length;
-  const lab = {
-    total: mask(labTotal),
-    valid: mask(labValid.length),
-    excluded: mask(labExcluded),
-    zeroToFour: mask(labZeroToFour),
-    pctZeroToFour: labValid.length >= 5 ? Math.round((100 * labZeroToFour) / labValid.length) : null,
-    allValid: statsOf(labValid),
-    geFive: statsOf(labGeFive),
-  };
-  const xr = {
-    total: mask(xrTotal),
-    valid: mask(xrValid.length),
-    excluded: mask(xrExcluded),
-    stats: statsOf(xrValid),
-  };
-
-  const heatmap = byHour.map((arr, h) => ({
-    h,
-    n: mask(arr.length),
-    regToDr: statsOf(arr.map(x => x.regToDr)),
-    hxToDr: statsOf(arr.map(x => x.hxToDr)),
-  }));
-
+  const heatmap = range(24).map(h => {
+    const arr = items.filter(x => x.hour === h);
+    return { h, n: get(`hr.${h}`), regToDr: timing(arr, "regToDr"), hxToDr: timing(arr, "hxToDr") };
+  });
   const bands = BANDS.map(bid => {
-    const arr = byBand[bid];
+    const arr = items.filter(x => x.band === bid);
     return {
       id: bid,
-      n: mask(arr.length),
-      regToDr: statsOf(arr.map(x => x.regToDr)),
-      pass120: pass120Of(arr.map(x => x.regToDr)),
-      hxToDr: statsOf(arr.map(x => x.hxToDr)),
-      dxAtToDr: statsOf(arr.map(x => x.dxAtToDr)),
-      regToRx: statsOf(arr.map(x => x.regToRx)),
+      n: get(`${bid}.n`),
+      regToDr: timing(arr, "regToDr"),
+      pass120: get(`${bid}.p120`),
+      hxToDr: timing(arr, "hxToDr"),
+      dxAtToDr: timing(arr, "dxAtToDr"),
+      regToRx: timing(arr, "regToRx"),
     };
   });
-
-  const flow = {
-    total: mask(items.length),
-    routes: Object.fromEntries(ROUTES.map(r => [r, mask(byRoute[r].length)])),
-    rxByRoute: Object.fromEntries(ROUTES.map(r => [r, mask(routeRx[r])])),
-    rxTotal: mask(items.filter(x => x.hasRx).length),
-    outcomes: Object.fromEntries(Object.entries(outCounts).map(([k, v]) => [k, mask(v)])),
-  };
 
   // สรุปคอขวดสำคัญ (เฉพาะเมื่อ n >= 5 และไม่รวม ER คีย์ย้อนหลังในส่วน hxToDr)
   const erRetrospective = id === "20100";
   const noDx = routes.find(r => r.id === "no_dx");
   const labOnly = routes.find(r => r.id === "lab_only");
-  const labDeltaHx = !erRetrospective && noDx.hxToDr.med !== null && labOnly.hxToDr.med !== null
-    ? labOnly.hxToDr.med - noDx.hxToDr.med : null;
-  const labDeltaReg = !erRetrospective && noDx.regToDr.med !== null && labOnly.regToDr.med !== null
-    ? labOnly.regToDr.med - noDx.regToDr.med : null;
-  let peakHour = null, peakN = 0;
-  for (const h of byHour.keys()) {
-    if (byHour[h].length >= 5 && byHour[h].length > peakN) { peakN = byHour[h].length; peakHour = h; }
-  }
+  const delta = key => (!erRetrospective && noDx[key].med !== null && labOnly[key].med !== null ? labOnly[key].med - noDx[key].med : null);
+  // ชั่วโมงหนาแน่นสุดดูจากยอดที่แสดงเท่านั้น ถ้ามีชั่วโมงที่ซ่อนไว้และมากกว่า จะไม่บอกว่าชั่วโมงใด
+  const peak = heatmap.reduce((a, x) => (x.n >= 5 && x.n > (a?.n ?? 0) ? x : a), null);
+  const busiest = Math.max(...range(24).map(h => S.cells.get(`${id}.hr.${h}`).v));
 
   return {
     id,
     label,
-    n: mask(items.length),
+    n: get("n"),
     erRetrospective,
     overall: {
-      regToHx: statsOf(items.map(x => x.regToHx)),
-      hxToDr: statsOf(items.map(x => x.hxToDr)),
-      regToDr: statsOf(items.map(x => x.regToDr)),
-      pass120: pass120Of(items.map(x => x.regToDr)),
-      dxAtToDr: statsOf(items.map(x => x.dxAtToDr)),
-      regToRx: statsOf(items.map(x => x.regToRx)),
+      regToHx: timing(items, "regToHx"),
+      hxToDr: timing(items, "hxToDr"),
+      regToDr: timing(items, "regToDr"),
+      hxCov: get("hx"),
+      drCov: get("dr"),
+      pass120: { ...get("p120"), over: get("over") },
+      dxAtToDr: timing(items, "dxAtToDr"),
+      regToRx: timing(items, "regToRx"),
     },
     bottlenecks: {
-      labDeltaHx,
-      labDeltaReg,
+      labDeltaHx: delta("hxToDr"),
+      labDeltaReg: delta("regToDr"),
       postLabMed: labOnly.dxAtToDr.med,
       postLabP80: labOnly.dxAtToDr.p80,
-      peakHour,
-      peakN: mask(peakN),
+      peakHour: peak && peak.n === busiest ? peak.h : null,
+      peakN: peak && peak.n === busiest ? peak.n : null,
     },
-    flow,
+    flow: {
+      total: get("n"),
+      routes: Object.fromEntries(ROUTES.map(r => [r, get(`rt.${r}`)])),
+      rxByRoute: Object.fromEntries(ROUTES.map(r => [r, get(`rx.${r}`)])),
+      rxTotal: get("rx"),
+      outcomes: Object.fromEntries(OUTCOMES.map(o => [o, get(`out.${o}`)])),
+    },
     routes,
-    lab,
-    xr,
+    lab: { total: get("lab"), cov: get("labOk"), zeroToFour: get("lab04p"), geFive: timing(items.filter(x => x.labMin >= 5), "labMin") },
+    xr: { total: get("xr"), cov: get("xrOk"), stats: timing(items.filter(x => x.xrAttempted), "xrMin") },
     heatmap,
     bands,
   };
 }
 
-/** รวมผลทั้งหมดเป็นโครงสร้าง NYFlow Journey (Zero-PII + Small-cell Suppression n < 5) */
-export function aggregateJourney(rawRows, { from, until, capabilities }) {
+/** ยอดทั้งหมดของรอบนี้ที่ซ่อนพร้อมกันแล้ว report คือผลหน้า /details ช่วงเดียวกัน */
+export function secureJourney(items, report) {
+  const S = new Suppressor(), known = knownOf(report);
+  UNITS.forEach(u => addClinic(S, u, items.filter(x => x.clinic === u), known));
+  addShared(S, items, known);
+  return S.secure();
+}
+
+/** รวมผลทั้งหมดเป็นโครงสร้าง NYFlow Journey (Zero-PII + ซ่อนกลุ่มเล็กทั้งชุด) */
+export async function aggregateJourney(rawRows, { from, until, capabilities, report }) {
   const items = rawRows.map(rowToMetrics).filter(Boolean);
-  const byClinic = { all: items, "10100": [], c0100: [], "20100": [], other: [] };
-  for (const x of items) byClinic[x.clinic].push(x);
+  const S = await secureJourney(items, report);
   return {
     from,
     until,
@@ -422,7 +471,8 @@ export function aggregateJourney(rawRows, { from, until, capabilities }) {
       hasLabDates: Boolean(capabilities?.hasLabDates),
       hasXrReq: Boolean(capabilities?.hasXrReq),
     },
-    clinics: JOURNEY_CLINICS.map(([id, label]) => summarizeClinic(id, label, byClinic[id])),
+    // ทุกหน่วยส่งเฉพาะยอดรวม ถ้าส่งรายละเอียดด้วยจะเอายอดคลินิกอื่นมาลบหากันได้
+    clinics: JOURNEY_CLINICS.map(([id, label]) => (id === "all" ? { id, label, n: S.out("all.n") } : summarizeClinic(S, id, label, items.filter(x => x.clinic === id)))),
   };
 }
 
@@ -465,15 +515,15 @@ WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FIELD)|ACCESS_DENIED/.test(e?.code || "");
 
 /** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 4 บรรทัด */
-export async function buildJourney(q, from, to, onSkip = () => {}) {
+export async function buildJourney(q, from, to, onSkip = () => {}, report = null) {
   const until = new Date(Date.parse(to + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
   try {
     const rows = await q(SQL_FULL, [from, to]);
-    return aggregateJourney(rows, { from, until, capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true } });
+    return aggregateJourney(rows, { from, until, report, capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true } });
   } catch (e) {
     if (e.fatal || !isPermOrFieldErr(e)) throw e;
     onSkip("journey_full", e);
     const rows = await q(SQL_BASE, [from, to]);
-    return aggregateJourney(rows, { from, until, capabilities: { hasTimeCols: false, hasLabDates: false, hasXrReq: false } });
+    return aggregateJourney(rows, { from, until, report, capabilities: { hasTimeCols: false, hasLabDates: false, hasXrReq: false } });
   }
 }

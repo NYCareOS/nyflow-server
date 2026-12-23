@@ -2,13 +2,15 @@
 const $ = i => document.getElementById(i);
 const f = n => n === null || n === undefined ? "—" : n === -2 ? "ซ่อน" : n < 0 ? "&lt;5" : n.toLocaleString("en-US");
 const p = (a, b) => a === null || b === null || a < 0 || b < 0 ? "ซ่อน" : b ? Math.round(100 * a / b) + "%" : "—";
-const covPct = (v, a) => v === null || a === null || v < 0 || a < 0 || !a ? null : Math.round((1000 * v) / a) / 10;
-// สัดส่วนผ่านเป้า: bound 1 = อย่างน้อย, -1 = ไม่เกิน (กลุ่มย่อย 1-4 ครั้งไม่บอกค่าตรง)
-const passTxt = x => x?.pct == null ? "—" : `${x.bound > 0 ? "≥" : x.bound < 0 ? "≤" : ""}${x.pct}%`;
+// สัดส่วน { pct, bound, hid }: bound 1 = อย่างน้อย, -1 = ไม่เกิน, 2 = ประมาณ (ปัดทีละ 5), hid = มีข้อมูลแต่ซ่อนเพราะย้อนหากลุ่ม 1-4 ครั้งได้
+const passTxt = x => x?.hid ? "ซ่อน" : x?.pct == null ? "—" : `${{ 1: "≥", "-1": "≤", 2: "ราว " }[x.bound] || ""}${x.pct}%`;
+const lowCov = x => x?.pct != null && x.bound !== 1 && x.pct < 80; // แน่ใจว่าต่ำกว่าเกณฑ์
+const highFast = x => x?.pct != null && x.bound !== -1 && x.pct >= 40;
+const fastTxt = x => highFast(x) ? `<span class="pill warn">${passTxt(x)}</span>` : passTxt(x);
 // ให้สีเฉพาะเมื่อขอบเขตที่รู้พอจะตัดสินได้ เช่น "≥43%" อาจดีหรือแย่ก็ได้
-const passClsOf = x => x?.pct == null ? "" : x.bound > 0 ? (x.pct >= 80 ? "good" : "") : x.bound < 0 ? (x.pct < 50 ? "bad" : "") : x.pct >= 80 ? "good" : x.pct < 50 ? "bad" : "warn";
+const passClsOf = x => x?.pct == null ? "" : x.bound === 1 ? (x.pct >= 80 ? "good" : "") : x.bound < 0 ? (x.pct < 50 ? "bad" : "") : x.pct >= 80 ? "good" : x.pct < 50 ? "bad" : "warn";
 const passCol = x => ({ good: "#146c3a", warn: "#b45309", bad: "#9f1f17" })[passClsOf(x)] || "#94a3b8";
-const passBar = x => x?.pct == null ? '<span class="mut">—</span>' : `<span class="bar-wrap"><span class="bar-bg"><span class="bar-fill" style="width:${Math.min(100, x.pct)}%;background:${passCol(x)}"></span></span><b>${passTxt(x)}</b></span>`;
+const passBar = x => x?.pct == null ? `<span class="mut">${passTxt(x)}</span>` : `<span class="bar-wrap"><span class="bar-bg"><span class="bar-fill" style="width:${Math.min(100, x.pct)}%;background:${passCol(x)}"></span></span><b>${passTxt(x)}</b></span>`;
 
 function bnFlags(c) {
   const drHot = (c.overall.hxToDr.med ?? 0) >= 50 || (c.overall.regToDr.med ?? 0) >= 90;
@@ -53,15 +55,16 @@ const OUT_LABEL = [
   ["other", "อื่น ๆ", "#94a3b8"],
 ];
 
-function fmtStat(st) {
-  if (!st || st.n === 0) return '<span class="mut">—</span>';
-  if (st.n < 0 || st.med === null) return '<span class="mut">&lt;5 (ซ่อน)</span>';
+// ไม่มีค่ากลาง = มีเวลาไม่ถึง 5 ครั้ง (รวมไม่มีเลย) n = ยอดของกลุ่มนั้น
+const noStat = n => n === 0 ? "—" : "ไม่ถึง 5";
+
+function fmtStat(st, n) {
+  if (st?.med == null) return `<span class="mut">${noStat(n)}</span>`;
   return `<strong>${f(st.med)} น.</strong> <small>(${f(st.p25)}–${f(st.p75)}) · P80 ${f(st.p80)}</small>`;
 }
 
-function fmtCompact(st) {
-  if (!st || st.n === 0) return "—";
-  if (st.n < 0 || st.med === null) return "&lt;5";
+function fmtCompact(st, n) {
+  if (st?.med == null) return noStat(n);
   return `${f(st.med)} / P80 ${f(st.p80)} น.`;
 }
 
@@ -74,9 +77,8 @@ function table(h, rows) {
   return `<div class="scroll" tabindex="0"><table><thead><tr>${h.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 
-function covBadge(pct) {
-  if (pct === null) return '<span class="mut">—</span>';
-  return pct < 80 ? `<span class="pill bad">${pct}% ⚠</span>` : `${pct}%`;
+function covBadge(x) {
+  return lowCov(x) ? `<span class="pill bad">${passTxt(x)} ⚠</span>` : x?.pct == null ? `<span class="mut">${passTxt(x)}</span>` : passTxt(x);
 }
 
 function stepperHTML(c) {
@@ -87,8 +89,8 @@ function stepperHTML(c) {
   const postLab = c.bottlenecks?.postLabMed;
   const pass = c.overall.pass120;
   const { drHot, labHot, labCause } = bnFlags(c);
-  const v = st => st && st.med !== null ? f(st.med) : (st && st.n < 0 ? "&lt;5" : "—");
-  const p80 = st => st && st.p80 !== null ? `P80 ${f(st.p80)} น.` : "รอข้อมูล ≥5";
+  const v = st => st?.med != null ? f(st.med) : noStat(c.n);
+  const p80 = st => st?.p80 != null ? `P80 ${f(st.p80)} น.` : "รอข้อมูล ≥5";
 
   return `<div class="stepper">
     <div class="step-item"><div class="step-circle"><b>${v(regHx)}</b><span>นาที</span></div><div class="step-name">ลงทะเบียน → ซักประวัติ</div><div class="step-meta">${p80(regHx)}</div></div>
@@ -122,13 +124,11 @@ function drawSankey(c) {
   const paths = [];
   const nodes = [];
 
-  const hxCov = covPct(c.overall.regToHx.n, c.n);
-  const drCov = covPct(c.overall.regToDr.n, c.n);
   nodes.push(`<rect x="${leftX}" y="62" width="164" height="126" rx="10" fill="#102e42"/>`);
   nodes.push(`<text x="${leftX + 12}" y="94" fill="#9ad8d5" font-size="12.5" font-weight="700">ลงทะเบียน (vstdttm)</text>`);
   nodes.push(`<text x="${leftX + 12}" y="124" fill="#ffffff" font-size="22" font-weight="700">${f(fl.total)} ครั้ง</text>`);
-  nodes.push(`<text x="${leftX + 12}" y="150" fill="#cbd5e1" font-size="11.5">มีเวลาซักประวัติ: ${hxCov != null ? hxCov + "%" : "—"}</text>`);
-  nodes.push(`<text x="${leftX + 12}" y="170" fill="#cbd5e1" font-size="11.5">มีเวลาพบแพทย์: ${drCov != null ? drCov + "%" : "—"}</text>`);
+  nodes.push(`<text x="${leftX + 12}" y="150" fill="#cbd5e1" font-size="11.5">มีเวลาซักประวัติ: ${passTxt(c.overall.hxCov)}</text>`);
+  nodes.push(`<text x="${leftX + 12}" y="170" fill="#cbd5e1" font-size="11.5">มีเวลาพบแพทย์: ${passTxt(c.overall.drCov)}</text>`);
 
   routes.forEach(([rid, label, color], i) => {
     const val = fl.routes[rid] ?? 0;
@@ -164,7 +164,6 @@ function drawSankey(c) {
 function drawStations(c) {
   const { drHot, labHot, labCause } = bnFlags(c);
   const pass = c.overall.pass120;
-  const drCov = covPct(c.overall.regToDr.n, c.n);
   const noDxN = c.flow.routes?.no_dx ?? 0;
   const labN = c.lab.total ?? 0;
   const xrN = c.xr.total ?? 0;
@@ -192,14 +191,14 @@ function drawStations(c) {
   };
 
   const regSub = pass?.pct != null ? `ถึงแพทย์ ≤120 น.: ${passTxt(pass)}` : "ยอดรวม Zero-PII";
-  const hxMain = c.overall.regToHx.med != null ? `P50 ${f(c.overall.regToHx.med)} น.` : (c.overall.regToHx.n < 0 ? "&lt;5" : "—");
+  const hxMain = c.overall.regToHx.med != null ? `P50 ${f(c.overall.regToHx.med)} น.` : noStat(c.n);
   const hxSub = c.overall.regToHx.p80 != null ? `P80 ${f(c.overall.regToHx.p80)} น.` : "รอข้อมูล ≥5";
-  const labMain = c.lab.geFive.med != null ? `P50 ${f(c.lab.geFive.med)} น.` : (c.lab.geFive.n < 0 ? "&lt;5" : "—");
-  const labSub = c.bottlenecks?.postLabMed != null ? `หลังผลรอแพทย์ ${f(c.bottlenecks.postLabMed)} น.` : `0–4 น. ${c.lab.pctZeroToFour ?? "—"}% · n=${f(labN)}`;
-  const xrMain = c.xr.stats.med != null ? `P50 ${f(c.xr.stats.med)} น.` : (c.xr.stats.n < 0 ? "&lt;5" : "—");
+  const labMain = c.lab.geFive.med != null ? `P50 ${f(c.lab.geFive.med)} น.` : noStat(labN);
+  const labSub = c.bottlenecks?.postLabMed != null ? `หลังผลรอแพทย์ ${f(c.bottlenecks.postLabMed)} น.` : `0–4 น. ${passTxt(c.lab.zeroToFour)} · n=${f(labN)}`;
+  const xrMain = c.xr.stats.med != null ? `P50 ${f(c.xr.stats.med)} น.` : noStat(xrN);
   const xrSub = c.xr.stats.p80 != null ? `P80 ${f(c.xr.stats.p80)} น. · n=${f(xrN)}` : `n=${f(xrN)} ครั้ง`;
-  const drMain = c.overall.hxToDr.med != null ? `P50 ${f(c.overall.hxToDr.med)} น.` : (c.overall.hxToDr.n < 0 ? "&lt;5" : "—");
-  const drSub = c.overall.regToDr.med != null ? `สะสมถึงแพทย์ ${f(c.overall.regToDr.med)} น.` : (drCov != null ? `ครบ ${drCov}%` : "—");
+  const drMain = c.overall.hxToDr.med != null ? `P50 ${f(c.overall.hxToDr.med)} น.` : noStat(c.n);
+  const drSub = c.overall.regToDr.med != null ? `สะสมถึงแพทย์ ${f(c.overall.regToDr.med)} น.` : `เวลาครบ ${passTxt(c.overall.drCov)}`;
   const rxSub = c.flow.rxTotal > 0 ? `พิมพ์ใบยา ${f(c.flow.rxTotal)} ครั้ง` : "สแกนจ่ายยาแยกต่างหาก";
 
   // Editorial Orthogonal SVG (desktop) + accessible vertical station list (mobile <=960px)
@@ -276,24 +275,22 @@ function buildRules(J) {
           : "เทียบเส้นทางสั่งแล็บอย่างเดียวกับไม่สั่งตรวจ",
       });
     }
-    const labCov = covPct(c.lab.valid, c.lab.total);
-    if ((labCov != null && labCov < 80) || (c.lab.pctZeroToFour != null && c.lab.pctZeroToFour >= 40)) {
+    if (lowCov(c.lab.cov) || highFast(c.lab.zeroToFour)) {
       rules.push({
         sev: "med",
         badge: "คุณภาพข้อมูล",
-        title: `${c.label}: แล็บ lbbk ครบ ${labCov != null ? labCov + "%" : "—"} · กลุ่ม 0–4 น. ${c.lab.pctZeroToFour ?? "—"}%`,
+        title: `${c.label}: แล็บ lbbk ครบ ${passTxt(c.lab.cov)} · กลุ่ม 0–4 น. ${passTxt(c.lab.zeroToFour)}`,
         desc: "ควรอ่านเวลาแล็บจากกลุ่ม ≥5 น. เสมอ และทบทวนจุดกดรับสิ่งส่งตรวจใน HiWin",
       });
     }
   }
   const er = J.clinics.find(c => c.erRetrospective);
   if (er) {
-    const erLabCov = covPct(er.lab.valid, er.lab.total);
-    if (erLabCov != null && erLabCov < 80) {
+    if (lowCov(er.lab.cov)) {
       rules.push({
         sev: "med",
         badge: "คุณภาพข้อมูล",
-        title: `ฉุกเฉิน ER: เวลาแล็บ lbbk จับคู่ได้เพียง ${erLabCov}%`,
+        title: `ฉุกเฉิน ER: เวลาแล็บ lbbk จับคู่ได้เพียง ${passTxt(er.lab.cov)}`,
         desc: "ข้อมูล ER บันทึกย้อนหลังบ่อย ควรใช้ NYFlow Link ER / HiwinScan ER วัดเวลารอจริง",
       });
     }
@@ -306,19 +303,18 @@ function unitView(c, span) {
   const over = c.overall.pass120?.over;
   const passCls = passClsOf(pass);
   const b08 = c.bands.find(b => b.id === "before08");
-  const drCov = covPct(c.overall.regToDr.n, c.n);
   const bn = c.bottlenecks || {};
 
   return `
     <div class="kpis">
-      <div class="kpi ${passCls}"><span>พบแพทย์ใน 120 น. (ยังไม่รวมรับยา)</span><b>${passTxt(pass)}</b><small>ทั้งหมด ${f(c.n)} ครั้ง${over > 0 || pass?.bound > 0 ? ` (เกิน 120 น. ${f(over)})` : ""}</small></div>
-      <div class="kpi teal"><span>ลงทะเบียน → พบแพทย์</span><b>${c.overall.regToDr.med != null ? f(c.overall.regToDr.med) + " น." : (c.overall.regToDr.n < 0 ? "&lt;5" : "—")}</b><small>${c.overall.regToDr.p80 != null ? `P25–P75: ${f(c.overall.regToDr.p25)}–${f(c.overall.regToDr.p75)} · P80: ${f(c.overall.regToDr.p80)} น.` : span}</small></div>
-      <div class="kpi"><span>มาก่อน 08:00 น.</span><b>${b08?.regToDr?.med != null ? f(b08.regToDr.med) + " น." : (b08?.n < 0 ? "&lt;5" : "—")}</b><small>${b08?.pass120?.pct != null ? `พบแพทย์ ≤120 น.: ${passTxt(b08.pass120)} (n=${f(b08.n)})` : `n=${f(b08?.n ?? 0)}`}</small></div>
+      <div class="kpi ${passCls}"><span>พบแพทย์ใน 120 น. (ยังไม่รวมรับยา)</span><b>${passTxt(pass)}</b><small>ทั้งหมด ${f(c.n)} ครั้ง${over > 0 || pass?.bound === 1 ? ` (เกิน 120 น. ${f(over)})` : ""}</small></div>
+      <div class="kpi teal"><span>ลงทะเบียน → พบแพทย์</span><b>${c.overall.regToDr.med != null ? f(c.overall.regToDr.med) + " น." : noStat(c.n)}</b><small>${c.overall.regToDr.p80 != null ? `P25–P75: ${f(c.overall.regToDr.p25)}–${f(c.overall.regToDr.p75)} · P80: ${f(c.overall.regToDr.p80)} น.` : span}</small></div>
+      <div class="kpi"><span>มาก่อน 08:00 น.</span><b>${b08?.regToDr?.med != null ? f(b08.regToDr.med) + " น." : noStat(b08?.n)}</b><small>${b08?.pass120?.pct != null ? `พบแพทย์ ≤120 น.: ${passTxt(b08.pass120)} (n=${f(b08.n)})` : `n=${f(b08?.n ?? 0)}`}</small></div>
       <div class="kpi"><span>ภาระเมื่อสั่งแล็บ</span><b>${fmtDelta(bn.labDeltaHx)}</b><small>${bn.postLabMed != null ? `หลังผลออกรอแพทย์ต่อ ${f(bn.postLabMed)} น.` : "รอข้อมูล ≥5 ครั้งต่อเส้นทาง"}</small></div>
     </div>
 
     <div class="card">
-      <div class="head"><h2>ระยะเวลารายขั้นตอน (${c.label})</h2><span class="pill ${drCov != null && drCov < 80 ? "bad" : ""}">ความครบพบแพทย์ ${drCov != null ? drCov + "%" : "—"}</span></div>
+      <div class="head"><h2>ระยะเวลารายขั้นตอน (${c.label})</h2><span class="pill ${lowCov(c.overall.drCov) ? "bad" : ""}">ความครบพบแพทย์ ${passTxt(c.overall.drCov)}</span></div>
       ${stepperHTML(c)}
     </div>
 
@@ -330,7 +326,7 @@ function unitView(c, span) {
           c.bands.map(b => [
             `<strong>${BAND_LABEL[b.id]}</strong>`,
             f(b.n),
-            fmtStat(b.regToDr),
+            fmtStat(b.regToDr, b.n),
             passBar(b.pass120),
           ])
         )}
@@ -342,9 +338,9 @@ function unitView(c, span) {
           c.routes.map(r => [
             `<strong>${ROUTE_LABEL[r.id]}</strong>`,
             f(r.n),
-            fmtStat(r.hxToDr),
-            fmtStat(r.regToDr),
-            fmtStat(r.dxAtToDr),
+            fmtStat(r.hxToDr, r.n),
+            fmtStat(r.regToDr, r.n),
+            fmtStat(r.dxAtToDr, r.id === "no_dx" ? 0 : r.n),
           ])
         )}
       </div>
@@ -416,7 +412,6 @@ function draw() {
         ${table(
           ["จุดบริการ", "ครั้ง", "ซักประวัติ→แพทย์", "ลงทะเบียน→แพทย์", "P80", "พบแพทย์ ≤120 น.", "แล็บครบ"],
           J.clinics.filter(x => x.id !== "all").map(x => {
-            const lb = covPct(x.lab.valid, x.lab.total);
             return [
               `<strong>${x.label}</strong>${x.erRetrospective ? ' <span class="pill bad">คีย์ย้อนหลัง</span>' : ""}`,
               f(x.n),
@@ -424,7 +419,7 @@ function draw() {
               x.overall.regToDr.med != null ? `<strong>${f(x.overall.regToDr.med)} น.</strong>` : "—",
               x.overall.regToDr.p80 != null ? `${f(x.overall.regToDr.p80)} น.` : "—",
               x.erRetrospective ? '<span class="mut">ดู ER Mode</span>' : passBar(x.overall.pass120),
-              covBadge(lb),
+              covBadge(x.lab.cov),
             ];
           })
         )}
@@ -489,21 +484,20 @@ function draw() {
         ${table(
           ["คลินิก", "แล็บทั้งหมด", "แล็บครบ", "กลุ่ม 0–4 น.", "แล็บ ≥5 น. (P50 / P80)", "เอกซเรย์ (P50 / P80)"],
           J.clinics.filter(x => x.id !== "all").map(x => {
-            const lb = covPct(x.lab.valid, x.lab.total);
             return [
               `<strong>${x.label}</strong>`,
               f(x.lab.total),
-              covBadge(lb),
-              x.lab.pctZeroToFour != null ? (x.lab.pctZeroToFour >= 40 ? `<span class="pill warn">${x.lab.pctZeroToFour}%</span>` : `${x.lab.pctZeroToFour}%`) : "—",
-              fmtStat(x.lab.geFive),
-              fmtStat(x.xr.stats),
+              covBadge(x.lab.cov),
+              fastTxt(x.lab.zeroToFour),
+              fmtStat(x.lab.geFive, x.lab.total),
+              fmtStat(x.xr.stats, x.xr.total),
             ];
           })
         )}
       </div>
       <div class="msg good"><strong>ห้องยาจริง (HiwinScan):</strong> ${scanSummary} (ไม่ใช้ <code>prtdttm</code> แทนเวลาออกจาก รพ. ดูตารางสแกนย้อนหลังเต็มได้ที่ <a href="/details">ภาพรวมประจำวัน</a>)</div>`;
   } else if (view === "flow") {
-    const fc = J.clinics.find(x => x.id === flowClinic) || opd || all;
+    const fc = J.clinics.find(x => x.id === flowClinic) || opd;
     const hours = fc.heatmap.filter(x => x.h >= 6 && x.h <= 20);
     html = `
       ${capBanner}
@@ -521,7 +515,7 @@ function draw() {
       <div class="card">
         <div class="head"><h2>Heatmap รายชั่วโมง 06:00–20:00 น. (${fc.label})</h2><small class="mut">สีตามค่ากลาง: เขียว &lt;75 · เหลือง 75–120 · แดง &gt;120 น. · ${fc.bottlenecks?.peakHour != null ? `หนาแน่นสุด ${String(fc.bottlenecks.peakHour).padStart(2, "0")}:00 น. (${f(fc.bottlenecks.peakN)} ครั้ง)` : ""}</small></div>
         <div class="hm-grid">
-          ${hours.map(x => `<div class="hm-cell ${heatLevel(x.regToDr.med)}"><div>${String(x.h).padStart(2, "0")}:00</div><b>${f(x.n)} ครั้ง</b><small>${fmtCompact(x.regToDr)}</small></div>`).join("")}
+          ${hours.map(x => `<div class="hm-cell ${heatLevel(x.regToDr.med)}"><div>${String(x.h).padStart(2, "0")}:00</div><b>${f(x.n)} ครั้ง</b><small>${fmtCompact(x.regToDr, x.n)}</small></div>`).join("")}
         </div>
       </div>`;
   } else if (view === "audit") {
@@ -534,11 +528,11 @@ function draw() {
           J.clinics.filter(x => x.id !== "all").map(x => [
             `<strong>${x.label}</strong>`,
             f(x.n),
-            covBadge(covPct(x.overall.regToHx.n, x.n)),
-            covBadge(covPct(x.overall.regToDr.n, x.n)),
-            covBadge(covPct(x.lab.valid, x.lab.total)),
-            x.lab.pctZeroToFour != null ? (x.lab.pctZeroToFour >= 40 ? `<span class="pill warn">${x.lab.pctZeroToFour}%</span>` : `${x.lab.pctZeroToFour}%`) : "—",
-            covBadge(covPct(x.xr.valid, x.xr.total)),
+            covBadge(x.overall.hxCov),
+            covBadge(x.overall.drCov),
+            covBadge(x.lab.cov),
+            fastTxt(x.lab.zeroToFour),
+            covBadge(x.xr.cov),
           ])
         )}
       </div>
@@ -546,7 +540,7 @@ function draw() {
         <div class="head"><h2>สถานะสิทธิ์ฐานข้อมูลและหลักความเป็นส่วนตัว</h2><span class="pill ${caps.hasTimeCols ? "good" : "warn"}">${caps.hasTimeCols ? "สิทธิ์ครบเต็มรูปแบบ" : "โหมดสิทธิ์พื้นฐาน v1.1.0"}</span></div>
         <p class="mut">• คอลัมน์เวลาซักประวัติ/พบแพทย์ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 4 บรรทัด"}</strong><br>
         • วันที่/เวลาห้องแล็บ (<code>lbbk</code>) และคำขอเอกซเรย์ (<code>xryrqt.rqttime</code>): <strong>${caps.hasLabDates && caps.hasXrReq ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์"}</strong><br>
-        • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ซ่อนกลุ่มเล็ก &lt;5 ทุกมุมมอง · ใช้เฉพาะ Median · P25–P75 · P80</p>
+        • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ซ่อนกลุ่มเล็ก &lt;5 และซ่อนหรือปัดยอดอื่น ("ซ่อน", "ราว") ที่ใช้ลบย้อนหากลุ่มเล็กได้ · ใช้เฉพาะ Median · P25–P75 · P80</p>
       </div>`;
   }
 
