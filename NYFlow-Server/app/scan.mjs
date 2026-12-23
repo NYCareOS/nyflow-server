@@ -174,6 +174,7 @@ const readBody = req => new Promise((ok, fail) => {
 /** rooms: {pharmacy:{key, ips:[], screens:[]}, er:{...}} ห้องมาจาก IP ของกล่อง ไม่เชื่อชื่อจุดที่กล่องส่งมา */
 export function createScanServer({ rooms, store, log = () => {}, degraded = () => false, now = Date.now }) {
   const feeds = Object.fromEntries(Object.keys(rooms).map(r => [r, createFeed(r, now)]));
+  const warned = new Map(); // ห้อง -> เวลาที่เตือนเรื่อง IP ล่าสุด
   const server = http.createServer(async (req, res) => {
     const send = (code, body) => {
       if (res.headersSent || res.destroyed) return;
@@ -188,6 +189,13 @@ export function createScanServer({ rooms, store, log = () => {}, degraded = () =
       return send(200, feeds[room].since(Math.max(0, Number(url.searchParams.get("since")) || 0)));
     }
     const room = Object.keys(rooms).find(r => rooms[r].ips.includes(ip));
+    if (!room && route === "POST /api/dispense") {
+      // กล่องทิ้งสแกนเมื่อได้ 403 แต่เก็บไว้ส่งใหม่เมื่อได้ 401 กล่องที่ IP เปลี่ยนจึงต้องได้ 401 (ไม่บันทึกและไม่บอกว่ารหัสถูกไหม)
+      const owner = Object.keys(rooms).find(r => goodKey(rooms[r].key) && timingSafeEqual(digest(req.headers["x-scanner-key"]), digest(rooms[r].key))) ?? null;
+      if (owner) feeds[owner].add("key_rejected"); // รหัสถูกแต่ IP ไม่ตรง: เตือนที่จอของห้องนั้น
+      if (now() - (warned.get(owner) ?? -Infinity) >= MIN) { warned.set(owner, now()); log("scan_ip_rejected", { ip, room: owner }); }
+      return send(401, { ok: false, reason: "scanner_key_rejected" });
+    }
     if (!room) return send(403, { ok: false, error: "IP นี้ไม่ได้รับอนุญาต" });
     const { key } = rooms[room], keyOk = goodKey(key) && timingSafeEqual(digest(req.headers["x-scanner-key"]), digest(key));
     if (route === "GET /health") return send(200, { mode: "scan_only", status: degraded() ? "degraded" : "ok" });
