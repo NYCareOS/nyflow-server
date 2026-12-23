@@ -25,6 +25,7 @@ for path in git("ls-tree", "-rz", "--name-only", commit).decode().split("\0"):
             "source.json",
             "it.sha",
             "IT-START-TH.md",
+            "VM-RESULTS-TH.md",
         }:
             continue
         name = Path(path).name
@@ -43,6 +44,7 @@ assert {
     "it.sha",
     "source.json",
     "IT-START-TH.md",
+    "VM-RESULTS-TH.md",
     "suite/notify-tunnel.py",
 } <= items.keys()
 items["SHA256SUMS"] = "".join(
