@@ -10,7 +10,7 @@ import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scan
 import { MODES, keepState, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
-import { thai, minsSince, replicaLag, statusOf, healthWord } from "./health.mjs";
+import { thai, minsSince, replicaLag, statusOf, healthWord, hiwinBadge } from "./health.mjs";
 
 const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const env = process.env, FILE = "/data/latest.json", PUB = new URL("./public/", import.meta.url);
@@ -97,7 +97,7 @@ if (checkMode) {
 }
 
 const RULES = 7; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
-let state = { rules: RULES, mode, scanWeek: null, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
+let state = { rules: RULES, mode, scanWeek: null, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null, tried = false;
 try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = keepState(old, mode); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
 
 async function fetchJourneySafe(q, from, to, report, merge) {
@@ -143,6 +143,7 @@ async function fetchAll() {
     error = problem(e);
     log("fetch_failed", { problem: error, code: e.code || "UNKNOWN", ...(e.privileges && { privileges: e.privileges }) });
   }
+  tried = true;
   if (!error) await fillCompare();
   setTimeout(fetchAll, every * 6e4);
 }
@@ -195,7 +196,8 @@ http.createServer((req, res) => {
   const path = req.url.split("?")[0];
   if (boxFiles[path] || path === "/api/boxes") return boxPages(req, path, send);
   if (req.method !== "GET") return send(405, "text/plain", "GET only");
-  if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: healthWord(s, state.today), fetchedAt: s.fetchedAt, scan: scanHealth() })); }
+  if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: healthWord(s, state.today), fetchedAt: s.fetchedAt, scan: scanHealth(), hiwin: hiwinBadge(s, state.today, { demo: db.host === "sample", tried }) })); }
+  if (path === "/hiwin.js") return send(200, "text/javascript", fs.readFileSync(new URL("hiwin.js", PUB))); // ไม่มีข้อมูลในไฟล์ ใช้ร่วมกันทุกหน้าที่รหัสต่างกัน
   if (path === "/" || path === "/overview.js" || path === "/api/overview") {
     if (permitted(req.headers)) {
       if (path === "/api/overview") return send(200, "application/json", JSON.stringify(overview(state.today, status(), db.host === "sample")));

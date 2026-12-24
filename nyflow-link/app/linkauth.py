@@ -23,7 +23,7 @@ MAX_FAILS, FAIL_WINDOW_S = 5, 300
 POINT_NAMES = {"er": "ห้องฉุกเฉิน (ER)", "reg": "ห้องบัตร"}
 HOME = {"er": "/triage", "reg": "/"}
 # Paths that need no cookie: login itself, health for Docker, and bridge calls that carry their own token.
-PUBLIC = {"/login", "/logout", "/auth.js", "/presence.js", "/staff.js", "/api/health", "/api/bridge/heartbeat", "/api/tap"}
+PUBLIC = {"/login", "/logout", "/auth.js", "/presence.js", "/staff.js", "/hiwin.js", "/api/health", "/api/bridge/heartbeat", "/api/tap"}
 ER_PATHS = {"/triage", "/er-summary", "/staff"}
 ER_PREFIXES = ("/api/triage/", "/api/er/", "/api/staff/")
 ANY_POINT = {"/api/staff/me"}
