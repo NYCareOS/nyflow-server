@@ -577,7 +577,7 @@ function draw() {
   const er = J.clinics.find(x => x.id === "20100");
 
   const capBanner = !caps.hasTimeCols
-    ? '<div class="msg warn"><strong>โหมดสิทธิ์พื้นฐาน (v1.1.0):</strong> บัญชีฐานข้อมูลยังไม่ได้เพิ่มสิทธิ์คอลัมน์ <code>ovst.nrxtime/drxtime</code> และ <code>lbbk.senddate/sendtime/srvdate/srvtime/approvedate</code> จึงแสดงเส้นทางและเวลาจาก <code>ovstdr.srvdttm</code> ก่อน (เป็นเวลาที่แพทย์บันทึกครั้งแรก ไม่ใช่ตรวจเสร็จ) เมื่อ IT รันเพิ่มสิทธิ์ 4 บรรทัดระบบจะปลดล็อกครบอัตโนมัติ</div>'
+    ? '<div class="msg warn"><strong>โหมดสิทธิ์พื้นฐาน (v1.1.0):</strong> บัญชีฐานข้อมูลยังไม่ได้เพิ่มสิทธิ์คอลัมน์ <code>ovst.nrxtime/drxtime</code>, <code>lbbk.senddate/sendtime/srvdate/srvtime/approvedate</code> และ <code>xryrqt.rqttime</code> จึงแสดงเส้นทางและเวลาจาก <code>ovstdr.srvdttm</code> ก่อน (เป็นเวลาที่แพทย์บันทึกครั้งแรก ไม่ใช่ตรวจเสร็จ) เมื่อ IT รันเพิ่มสิทธิ์ 3 บรรทัดระบบจะปลดล็อกครบอัตโนมัติ</div>'
     : "";
 
   let html = "";
@@ -726,7 +726,7 @@ function draw() {
       </div>
       <div class="card">
         <div class="head"><h2>สถานะสิทธิ์ฐานข้อมูลและหลักความเป็นส่วนตัว</h2><span class="pill ${caps.hasTimeCols ? "good" : "warn"}">${caps.hasTimeCols ? "สิทธิ์ครบเต็มรูปแบบ" : "โหมดสิทธิ์พื้นฐาน v1.1.0"}</span></div>
-        <p class="mut">• คอลัมน์เวลาซักประวัติ/แพทย์ตรวจเสร็จ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 4 บรรทัด"}</strong><br>
+        <p class="mut">• คอลัมน์เวลาซักประวัติ/แพทย์ตรวจเสร็จ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 3 บรรทัด"}</strong><br>
         • วันที่/เวลาห้องแล็บ (<code>lbbk</code>) และคำขอเอกซเรย์ (<code>xryrqt.rqttime</code>): <strong>${caps.hasLabDates && caps.hasXrReq ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์"}</strong><br>
         • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ซ่อนกลุ่มเล็ก &lt;5 และซ่อนหรือปัดยอดอื่น ("ซ่อน", "ราว") ที่ใช้ลบย้อนหากลุ่มเล็กได้ · ใช้เฉพาะค่ากลาง · P25–P75 · P80</p>
       </div>`;

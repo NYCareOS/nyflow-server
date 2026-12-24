@@ -15,7 +15,7 @@ TH=(datetime.now(timezone.utc)+timedelta(hours=7)).replace(tzinfo=None,microseco
 DDL="""CREATE DATABASE hisim CHARACTER SET tis620;USE hisim;SET sql_mode='';
 CREATE TABLE ovst(vn int primary key,hn int,vstdttm datetime,cln varchar(5),ovstost int,pname varchar(80),nrxtime int,drxtime int,key(vstdttm),key(hn));CREATE TABLE ovstdr(vn int,dct varchar(5),srvdttm datetime,key(vn));CREATE TABLE optriage(vn int,triage varchar(1));
 CREATE TABLE oapp(hn int,vstdate date,fudate date);CREATE TABLE q4u_queue(service_point_id int,date_create datetime,datestart datetime,is_cancel char(1),cancelled_at datetime);CREATE TABLE ipt(ward varchar(2),rgtdate date,dchdate date);
-CREATE TABLE lbbk(vn int,ln int,senddate date,sendtime int,srvdate date,srvtime int,approvedate date,approvetime int);CREATE TABLE xryrqt(vn int,rqttime int);CREATE TABLE cln(cln varchar(5),namecln varchar(80));CREATE TABLE xryrgt(vn int,xrytime int);CREATE TABLE prsc(vn int,prscno int,key(vn),key(prscno));CREATE TABLE prscpoint(prscno int,prtdttm datetime,key(prscno));
+CREATE TABLE lbbk(vn int,ln int,senddate date,sendtime int,srvdate date,srvtime int,approvedate date,approvetime int);CREATE TABLE xryrqt(vn int,rqttime int);CREATE TABLE xryrgt(vn int,xrytime int);CREATE TABLE prsc(vn int,prscno int,key(vn),key(prscno));CREATE TABLE prscpoint(prscno int,prtdttm datetime,key(prscno));
 CREATE TABLE rcpt(vn int,rcpttime varchar(4));CREATE TABLE dt(vn int,dn int);CREATE TABLE dtdx(id int primary key,dn int,dtxtime int);SET NAMES utf8mb4;"""
 fill=lambda name,pw:(PKG/'sql'/name).read_text().replace('<DB>','hisim').replace('<APP_IP>','%').replace('<PASSWORD>',pw)
 tmp=pathlib.Path(tempfile.mkdtemp(prefix='nysc'));app=tmp/'app';db=None;boxes=[]
