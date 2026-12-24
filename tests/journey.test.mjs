@@ -196,3 +196,30 @@ test("buildJourney ใช้นิยามนัดเดียวกับห�
   await buildJourney(q, "2026-12-23", "2026-12-24", () => {}, { days: ["2026-12-23"], clin: [], out: null, lab: null, xr: null, rx: null, appt: null, total: {} }).catch(() => {});
   assert.doesNotMatch(seen[1], /oapp|is_appt/);
 });
+
+test("ER: เวลาพยาบาลไม่ถูกใช้แทนแพทย์ตรวจเสร็จ และนับแยกว่ามีบันทึกแพทย์หรือไม่", async () => {
+  const rows = (cln, extra) => Array.from({ length: 16 }, (_, i) => ({ vstdttm: "2026-12-23 09:00", cln, ovstost: 1, has_lab: 1, lab_approvetime: "0910", has_xr: 0, dr_srvdttm: "2026-12-23 09:12", dr_rows: i < 6 ? 2 : 0, ...extra }));
+  const run = async list => (await aggregateJourney(list, { from: "2026-12-23", until: "2026-12-23" })).clinics;
+  const er = (await run(rows("20100", {}))).find(c => c.id === "20100");
+  assert.equal(er.overall.regToDr.med, null, "ไม่มี drxtime ต้องว่าง ไม่ใช่ 12 นาทีจากแถวแรกใน ovstdr");
+  assert.equal(er.overall.dxAtToDr.med, null);
+  assert.deepEqual(er.drRecord, { yes: 6, no: 10 });
+  const full = (await run(rows("20100", { nrxtime: 905, drxtime: 940 }))).find(c => c.id === "20100");
+  assert.equal(full.overall.regToDr.med, 40, "ใช้ drxtime ทุกราย ทั้งที่มีและไม่มีบันทึกแพทย์");
+  assert.equal((await run(rows("20100", { dr_rows: undefined }))).find(c => c.id === "20100").drRecord, null, "ไม่รู้ต้องไม่นับเป็นไม่มี");
+  const opd = (await run(rows("10100", {}))).find(c => c.id === "10100");
+  assert.equal(opd.overall.regToDr.med, 12);
+  assert.equal(opd.drRecord, null);
+});
+
+test("ER: ผลเช็กว่าเวลาตรวจเสร็จตรงกับบันทึกของใคร", async () => {
+  const mk = (n, dr_rows, dr_same, nr_same, drxtime = 940) => Array.from({ length: n }, () => ({ vstdttm: "2026-12-23 09:00", cln: "20100", ovstost: 1, has_lab: 0, has_xr: 0, nrxtime: 905, drxtime, dr_rows, dr_same, nr_same }));
+  const run = async list => (await aggregateJourney(list, { from: "2026-12-23", until: "2026-12-23" })).clinics.find(c => c.id === "20100");
+  const er = await run([...mk(10, 1, 1, 0), ...mk(11, 2, 0, 1), ...mk(12, 1, 1, 1), ...mk(13, 1, 0, 0), ...mk(14, 1, 0, 0, null), ...mk(20, 0, 0, 1), ...mk(21, 0, 0, 0), ...mk(22, 0, 0, 0, 0)]);
+  assert.deepEqual(er.drRecord, { yes: 60, no: 63 });
+  assert.deepEqual(er.stamp, { yes: { dr: 10, nr: 11, both: 12, neither: 13, noTime: 14 }, no: { nr: 20, neither: 21, noTime: 22 } });
+  assert.equal((await run([...mk(10, 1, 1, 0), ...mk(1, 1, undefined, undefined)])).stamp, null, "อ่านไม่ได้ต้องไม่นับเป็นไม่ตรง");
+  const small = await run([...mk(10, 1, 1, 0), ...mk(20, 0, 0, 1), ...mk(2, 0, 0, 0)]);
+  assert.equal(small.stamp.no.neither, -1);
+  assert.ok(small.stamp.no.nr === -2 || small.drRecord.no === -2, "กลุ่ม 2 ครั้งต้องลบย้อนหาไม่ได้");
+});

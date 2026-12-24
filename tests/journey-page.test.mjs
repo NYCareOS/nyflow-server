@@ -221,3 +221,27 @@ test("4 เส้นทางบนจอแคบเป็นสี่แถว
   assert.match(rows[2], /<b>&lt;5 ครั้ง<\/b>/);
   for (const r of rows.slice(1)) assert.doesNotMatch(r, /width:/);
 });
+
+test("หน้า ER แสดงจำนวนที่มีและไม่มีบันทึกแพทย์ และเว้นว่างเมื่อผลชุดเก่าไม่มีช่องนี้", async () => {
+  const withRec = r => ({ ...report, clinics: report.clinics.map(c => c.id === "20100" ? { ...c, drRecord: r } : c) });
+  const er = async rep => (await page({ scan: off, hash: "#er", rep })).view;
+  const v = await er(withRec({ yes: 249, no: 309 }));
+  assert.match(v, /มี 249 ครั้ง · ไม่มี 309 ครั้ง/);
+  assert.match(v, /ยังไม่ทราบว่าใครเป็นผู้บันทึกเวลา/);
+  assert.doesNotMatch(v, /พยาบาลกดแทน/);
+  for (const rep of [report, withRec(null)]) assert.doesNotMatch(await er(rep), /บันทึกของแพทย์ใน HiWin/);
+});
+
+test("หน้า ER แสดงผลเช็กเวลาตรวจเสร็จ และบอกเหตุผลเมื่อไม่มีผล", async () => {
+  const er = async (x, caps = report.capabilities) => (await page({ scan: off, hash: "#er", rep: { ...report, capabilities: caps, clinics: report.clinics.map(c => c.id === "20100" ? { ...c, ...x } : c) } })).view;
+  const v = await er({ drRecord: { yes: 249, no: 309 }, stamp: { yes: { dr: 200, nr: 20, both: 9, neither: 20, noTime: 0 }, no: { nr: 280, neither: -2, noTime: -1 } } });
+  const row = name => v.split(`<td>${name}</td>`)[1].split("</tr>")[0].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  assert.equal(row("ตรงกับพยาบาล"), "20 ครั้ง 8% 280 ครั้ง 91%");
+  assert.equal(row("ตรงกับแพทย์"), "200 ครั้ง 80% —");
+  assert.equal(row("ไม่ตรงกับใคร"), "20 ครั้ง 8% ซ่อน");
+  assert.equal(row("ไม่มีเวลาตรวจเสร็จ"), "0 ครั้ง &lt;5 ครั้ง");
+  assert.match(v, /ยังไม่ยืนยันว่าใครเป็นคนกด/);
+  assert.match(v, /รอ IT ยืนยัน/);
+  assert.match(await er({}), /เผยแพร่ก่อนมีผลเช็ก|ยังไม่มีผลเช็กของวันนี้/);
+  assert.match(await er({}, { hasTimeCols: false }), /ยังอ่านเวลาตรวจเสร็จไม่ได้/);
+});

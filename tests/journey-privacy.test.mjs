@@ -21,14 +21,16 @@ function rng(a) {
 const pad = x => String(x).padStart(2, "0"), hm = m => Math.floor(m / 60) * 100 + (m % 60), clock = m => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 
 function visits(seed, n, days = 1) {
-  const r = rng(seed), ra = rng(seed + 9e6); // สุ่มนัดแยกชุด
+  const r = rng(seed), ra = rng(seed + 9e6), rd = rng(seed + 7e6); // สุ่มนัดและบันทึกแพทย์แยกชุด
+  // สองช่องนี้มีเฉพาะ ER ในคิวรีจริง ที่นี่ใส่ทุกหน่วยเพื่อพิสูจน์ว่าหน่วยอื่นไม่ส่งออก
+  const stampRow = dr_rows => ({ dr_rows, dr_same: dr_rows && +(rd() < 0.7), nr_same: +(rd() < [0.8, 0.5, 0.04][seed % 3]) });
   return range(n).map(() => {
     const u = r(), cln = u < 0.4 ? "10100" : u < 0.65 ? "c0100" : u < 0.85 ? "20100" : UNITS[Math.floor(r() * 10)];
     const m = Math.min(1380, Math.floor(cln === "20100" ? r() * 1380 : 390 + Math.abs(r() + r() - 0.7) * 400));
     const d = addDays(TODAY, -Math.floor(r() * days)), hx = m + 5 + Math.floor(r() * 30), dr = hx + 10 + Math.floor(r() * r() * 160);
     const lab = r() < 0.4, xr = r() < 0.15, ok = x => x < 1439 && r() < 0.95;
     return {
-      vstdttm: `${d} ${clock(m)}`, cln, is_appt: +(ra() < (cln === "c0100" ? 0.8 : [0.05, 0.35, 0.6, 0.95][seed % 4])), ovstost: r() < 0.8 ? 1 : [0, 3, 4, 2][Math.floor(r() * 4)],
+      vstdttm: `${d} ${clock(m)}`, cln, is_appt: +(ra() < (cln === "c0100" ? 0.8 : [0.05, 0.35, 0.6, 0.95][seed % 4])), ...stampRow(+(rd() < [0.03, 0.45, 0.9][seed % 3])), ovstost: r() < 0.8 ? 1 : [0, 3, 4, 2][Math.floor(r() * 4)],
       nrxtime: ok(hx) ? hm(hx) : null, drxtime: ok(dr) ? hm(dr) : null, has_lab: +lab, has_xr: +xr,
       lab_srvtime: lab && ok(hx) ? hm(hx) : null, lab_approvetime: lab && ok(dr) ? String(hm(r() < 0.4 ? hx + 2 : dr)) : null,
       xr_rqttime: xr ? hm(hx) : null, xr_xrytime: xr && ok(dr) ? hm(dr) : null,
@@ -75,6 +77,8 @@ function attack(res, rep) {
     OUT.forEach(o => put(k(o), c.flow.outcomes[o]));
     ROUTES.forEach(r => { put(k(r), c.flow.routes[r]); put(k(`rx.${r}`), c.flow.rxByRoute[r]); put(k(`no.${r}`)); add(k(r), [k(`rx.${r}`), k(`no.${r}`)]); });
     c.bands.forEach(b => { put(k(b.id), b.n); add(k(b.id), range(24).filter(BANDS[b.id]).map(h => k(`h${h}`))); });
+    if (c.drRecord) { put(k("doc.yes"), c.drRecord.yes); put(k("doc.no"), c.drRecord.no); add(k("n"), [k("doc.yes"), k("doc.no")]); }
+    if (c.stamp) for (const g of ["yes", "no"]) { const st = Object.keys(c.stamp[g]); st.forEach(x => put(k(`st.${g}.${x}`), c.stamp[g][x])); add(k(`doc.${g}`), st.map(x => k(`st.${g}.${x}`))); }
     put(k("rx"), c.flow.rxTotal); put(k("lab"), c.lab.total); put(k("xr"), c.xr.total);
     add(k("n"), range(24).map(h => k(`h${h}`))); add(k("n"), OUT.map(k)); add(k("n"), ROUTES.map(k)); add(k("n"), c.bands.map(b => k(b.id)));
     add(k("rx"), ROUTES.map(r => k(`rx.${r}`))); add(k("lab"), [k("lab_only"), k("lab_xr")]); add(k("xr"), [k("xr_only"), k("lab_xr")]);
@@ -86,6 +90,7 @@ function attack(res, rep) {
       R.set(k(key), [Math.min(...fit), Math.max(...fit)]);
       if (s.bound === 0 && s.pct > 0 && s.pct < 100) masked.push(k(`${key}.no`));
     }
+    if (c.stamp) add(k("dr.no"), [k("st.yes.noTime"), k("st.no.noTime")]);
   }
   const { parts } = units.find(c => c.id === "other");
   for (const x of parts) put(`other.${x.id}.n`, x.n);
@@ -138,6 +143,13 @@ function assertFits(res, at, note) {
     fits(k("n"), c.n); c.heatmap.forEach(x => fits(k(`hr.${x.h}`), x.n));
     OUT.forEach(o => fits(k(`out.${o}`), c.flow.outcomes[o]));
     ROUTES.forEach(r => { fits(k(`rt.${r}`), c.flow.routes[r]); fits(k(`rx.${r}`), c.flow.rxByRoute[r]); assert.ok(at(k(`rx.${r}`)) <= at(k(`rt.${r}`))); });
+    assert.equal(c.drRecord !== null, c.id === "20100", `${note}: แยกบันทึกแพทย์เฉพาะ ER`);
+    if (c.drRecord) { fits(k("doc.yes"), c.drRecord.yes); fits(k("doc.no"), c.drRecord.no); add("n", ["doc.yes", "doc.no"]); }
+    assert.equal(c.stamp !== null, c.id === "20100", `${note}: ผลเช็กเวลาตรวจเสร็จเฉพาะ ER`);
+    if (c.stamp) {
+      for (const g of ["yes", "no"]) { const st = Object.keys(c.stamp[g]); st.forEach(x => fits(k(`st.${g}.${x}`), c.stamp[g][x])); add(`doc.${g}`, st.map(x => `st.${g}.${x}`)); }
+      add("dr.no", ["st.yes.noTime", "st.no.noTime"]);
+    }
     fits(k("rx"), c.flow.rxTotal); fits(k("lab"), c.lab.total); fits(k("xr"), c.xr.total); fits(k("over"), c.overall.rx120.over);
     add("n", range(24).map(h => `hr.${h}`)); add("n", OUT.map(o => `out.${o}`)); add("n", ROUTES.map(r => `rt.${r}`)); add("rx", ROUTES.map(r => `rx.${r}`));
     add("lab", ["rt.lab_only", "rt.lab_xr"]); add("xr", ["rt.xr_only", "rt.lab_xr"]);
