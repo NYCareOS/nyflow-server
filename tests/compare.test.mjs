@@ -298,12 +298,12 @@ test("หน้าเว็บ: รับปี พ.ศ. และรอพิ�
   assert.equal(p.els.cmpBarTxt.textContent, "เลือกวันเริ่มเปลี่ยน");
 });
 
-test("หน้าเว็บ: ผลที่ยังไม่ชัดมีก้าวต่อไป และ ER เตือนเรื่องคีย์ย้อนหลังเสมอ", async () => {
+test("หน้าเว็บ: ผลที่ยังไม่ชัดมีก้าวต่อไป และ ER เตือนข้อจำกัดของเวลาเสมอ", async () => {
   const [weeks, o] = planted({ seed: 9, effect: -20, flat: true });
   assert.match((await page({ hash: at(o), answer: from(weeks) })).out, /data-act="goto" data-to="ctl">เลือกหน่วยเทียบ</);
   const k = Object.keys(weeks), week = await page({ hash: `#cmp/ab/20100/all/none/${k.at(-20)}/1/${k.at(-15)}/1`, answer: p => ({ ...from(weeks)(p), unit: "20100", verdict: "unsure", trust: "none", why: [] }) });
   assert.match(week.out, /data-act="longer" data-to="4">ลองดูเป็นเดือน/, "ยาวได้เท่าที่ไม่ทับกัน");
-  assert.match(week.out, /ER อาจคีย์ย้อนหลัง/);
+  assert.match(week.out, /ER อาจรวมเวลาตรวจรักษาและการบันทึกย้อนหลัง/);
   assert.match(week.out, /ยังไม่รวมรอรับยา จึงไม่ใช่ผลตามเกณฑ์/);
   assert.match((await page({ hash: at({ ...o, date: "2026-12-21", wash: 0 }), answer: from(weeks) })).out, /ดูผลเบื้องต้นได้ตั้งแต่ 28 ธ\.ค\. 2569/);
   const odd = await page({ hash: at({ ...o, unit: "99999" }), answer: from(weeks) });

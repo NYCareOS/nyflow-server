@@ -55,7 +55,7 @@ try:
         except urllib.error.HTTPError as e: ok(e.code==401,'รหัสผู้ดูแลผิดเข้าไม่ได้')
         port=d('port',S,'8080').splitlines()[0];H={'Authorization':'Basic '+base64.b64encode(f'it:{pw}it'.encode()).decode()}
         page=lambda u:urllib.request.urlopen(urllib.request.Request(f'http://{port}{u}',headers=H),timeout=5).read().decode()
-        refs=re.findall(r'(?:href|src)="(/[^"]+)"',page('/boxes'));ok(len(refs)==2 and all(page(u) for u in refs),'หน้าเว็บเปิดครบทุกไฟล์ด้วยรหัสผู้ดูแลอย่างเดียว',refs)
+        refs=re.findall(r'(?:href|src)="(/[^"]+\.(?:css|js))"',page('/boxes'));ok(len(refs)==3 and all(page(u) for u in refs),'หน้าเว็บเปิดครบทุกไฟล์ด้วยรหัสผู้ดูแลอย่างเดียว',refs)
         v=api(user='rx');ok(not v['admin'] and len(v['boxes'])==3 and not {'audit','strangers','envIps'}&set(v),'ห้องยาเห็นสถานะกล่องครบ แต่ไม่เห็นประวัติ')
         codes=[]
         for x in(dict(action='add',name='x',room='er',ip=ip(77),screens=[]),*[dict(action=a,id=b1['id']) for a in('edit','off','on','replace','remove')]):
