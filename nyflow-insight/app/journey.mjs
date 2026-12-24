@@ -119,6 +119,19 @@ function percentile(sorted, q) {
   return Math.round(val);
 }
 
+const ER = "20100";
+// เช็กว่าเวลา "ตรวจเสร็จ" ของ ER ตรงกับบันทึกของใคร แยกตามกลุ่มที่มี/ไม่มีบันทึกของแพทย์
+const STAMPS = { yes: ["dr", "nr", "both", "neither", "noTime"], no: ["nr", "neither", "noTime"] };
+const STAMP_GAP = 1; // นาที: สองช่องบันทึกห่างกันไม่กี่วินาทีอาจข้ามนาทีได้
+
+/** dr = ตรงกับบันทึกแพทย์, nr = พยาบาล, both = ตรงทั้งคู่, neither = ไม่ตรงกับใคร, noTime = ไม่มีเวลาที่ใช้ได้, null = ไม่ได้อ่านมา */
+function stampOf(r, regToDr) {
+  if (r.dr_rows == null || r.dr_same == null || r.nr_same == null) return null;
+  if (regToDr === null) return "noTime";
+  const dr = Number(r.dr_same) > 0, nr = Number(r.nr_same) > 0;
+  return dr && nr ? "both" : dr ? "dr" : nr ? "nr" : "neither";
+}
+
 /** คำนวณชุดตัวชี้วัดมาตรฐาน Median / P25 / P75 / IQR / P80 พร้อมซ่อนกลุ่มเล็ก n < 5 */
 export function statsOf(values) {
   const clean = values.filter(v => Number.isFinite(v) && v >= 0 && v < 1e5);
@@ -165,7 +178,8 @@ export function rowToMetrics(r) {
 
   const nrx = parseHHMM(r.nrxtime);
   const drx = parseHHMM(r.drxtime);
-  const drSrvMin = parseDateTimeMin(r.dr_srvdttm);
+  // ER ไม่ใช้เวลาใน ovstdr แทน drxtime เพราะแถวแรกมักเป็นของพยาบาล (คนละเหตุการณ์กับแพทย์ตรวจเสร็จ)
+  const drSrvMin = clinic === ER ? null : parseDateTimeMin(r.dr_srvdttm);
   const rxPrtMin = parseDateTimeMin(r.rx_prtdttm);
 
   // ช่วงเวลาซักประวัติและแพทย์ตรวจเสร็จ (drxtime = ตรวจเสร็จ ไม่ใช่เริ่มตรวจ; ต้องมี nrxtime/drxtime หรือ fallback ไป dr_srvdttm สำหรับ reg_to_dr เมื่อไม่มี drxtime)
@@ -255,6 +269,8 @@ export function rowToMetrics(r) {
     hasRx: rxPrtMin !== null,
     outStatus: outcomeOf(r.ovstost),
     appt: r.is_appt === undefined || r.is_appt === null ? null : Number(r.is_appt) > 0, // null = ไม่รู้ว่ามีนัดหรือไม่
+    drRecord: r.dr_rows === undefined || r.dr_rows === null ? null : Number(r.dr_rows) > 0, // null = ไม่รู้ว่ามีบันทึกของแพทย์หรือไม่
+    stamp: clinic === ER ? stampOf(r, regToDr) : null,
     regToHx,
     hxToDr,
     regToDr,
@@ -298,6 +314,17 @@ function addClinic(S, id, items, known) {
   };
   split("hx", k("n"), has("regToHx"), x => !has("regToHx")(x), 3);
   split("dr", k("n"), hasDr, x => !hasDr(x), 3);
+  if (id === ER && items.every(x => x.drRecord !== null)) {
+    put("doc.yes", x => x.drRecord, { pri: 2 }); put("doc.no", x => !x.drRecord, { pri: 2 });
+    S.line(k("n"), [k("doc.yes"), k("doc.no")]);
+    if (items.every(x => x.stamp !== null)) {
+      for (const [g, list] of Object.entries(STAMPS)) {
+        list.forEach(s => put(`st.${g}.${s}`, x => x.drRecord === (g === "yes") && x.stamp === s, { pri: 1 }));
+        S.line(k(`doc.${g}`), list.map(s => k(`st.${g}.${s}`)));
+      }
+      S.line(k("dr.no"), Object.keys(STAMPS).map(g => k(`st.${g}.noTime`))); // หน้าเว็บแสดงความครบของเวลาตรวจเสร็จด้วย จึงลบหากันได้
+    }
+  }
 
   put("pass", pass); put("over", over, { pri: 1 });
   put("rxt", atRx, { size: true }); put("norxt", x => x.hasRx && !atRx(x));
@@ -493,7 +520,7 @@ function summarizeClinic(S, id, label, items) {
   });
 
   // สรุปคอขวดสำคัญ (เฉพาะเมื่อ n >= 5 และไม่รวม ER คีย์ย้อนหลังในส่วน hxToDr)
-  const erRetrospective = id === "20100";
+  const erRetrospective = id === ER;
   const noDx = routes.find(r => r.id === "no_dx");
   const labOnly = routes.find(r => r.id === "lab_only");
   const delta = key => (!erRetrospective && noDx[key].med !== null && labOnly[key].med !== null ? labOnly[key].med - noDx[key].med : null);
@@ -506,6 +533,8 @@ function summarizeClinic(S, id, label, items) {
     label,
     n: get("n"),
     erRetrospective,
+    drRecord: S.cells.has(`${id}.doc.yes`) ? { yes: get("doc.yes"), no: get("doc.no") } : null, // เฉพาะ ER: จำนวนที่มี/ไม่มีบันทึกของแพทย์
+    stamp: S.cells.has(`${id}.st.no.nr`) ? Object.fromEntries(Object.entries(STAMPS).map(([g, list]) => [g, Object.fromEntries(list.map(s => [s, get(`st.${g}.${s}`)]))])) : null,
     overall: {
       regToHx: timing(items, "regToHx"),
       hxToDr: timing(items, "hxToDr"),
@@ -587,6 +616,12 @@ export async function aggregateJourney(rawRows, { from, until, capabilities, rep
 export const APPT = `
   EXISTS(SELECT 1 FROM oapp a WHERE a.hn=o.hn AND a.fudate=DATE(o.vstdttm) AND a.vstdate<a.fudate) AS is_appt,`;
 
+// บันทึกของแพทย์ในวันเดียวกับที่ลงทะเบียน: รหัส 5 หลัก = แพทย์, 4 หลัก = พยาบาล (ข้อตกลงของทีม รอ IT ยืนยัน)
+const staffRows = (len, more = "") => `(SELECT COUNT(*) FROM ovstdr d WHERE d.vn=o.vn AND LENGTH(TRIM(d.dct))=${len} AND DATE(d.srvdttm)=DATE(o.vstdttm)${more})`;
+const DR_ROWS = staffRows(5);
+// นับเฉพาะ ER เพื่อไม่เพิ่มงานให้ฐานสำรองกับหน่วยที่ไม่ใช้
+const sameTime = len => `IF(${CLN_EXPR}='${ER}',${staffRows(len, ` AND ABS(HOUR(d.srvdttm)*60+MINUTE(d.srvdttm)-FLOOR(o.drxtime/100)*60-MOD(o.drxtime,100))<=${STAMP_GAP}`)},NULL)`;
+
 // คิวรีแบบเต็ม (เมื่อบัญชี nyflow มีสิทธิ์คอลัมน์ Journey ครบ)
 const SQL_FULL = appt => `SELECT${appt}
   DATE_FORMAT(o.vstdttm,'%Y-%m-%d %H:%i') AS vstdttm,
@@ -595,6 +630,9 @@ const SQL_FULL = appt => `SELECT${appt}
   o.nrxtime,
   o.drxtime,
   (SELECT DATE_FORMAT(MIN(d.srvdttm),'%Y-%m-%d %H:%i') FROM ovstdr d WHERE d.vn=o.vn AND d.srvdttm>='1000-01-01') AS dr_srvdttm,
+  ${DR_ROWS} AS dr_rows,
+  ${sameTime(5)} AS dr_same,
+  ${sameTime(4)} AS nr_same,
   (SELECT COUNT(*) FROM lbbk l WHERE l.vn=o.vn) AS has_lab,
   (SELECT MIN(DATE_FORMAT(l.senddate,'%Y-%m-%d')) FROM lbbk l WHERE l.vn=o.vn AND l.senddate>='1000-01-01') AS lab_senddate,
   (SELECT MIN(NULLIF(l.sendtime,0)) FROM lbbk l WHERE l.vn=o.vn) AS lab_sendtime,
@@ -615,6 +653,7 @@ const SQL_BASE = appt => `SELECT${appt}
   ${CLN_EXPR} AS cln,
   COALESCE(o.ovstost,0) AS ovstost,
   (SELECT DATE_FORMAT(MIN(d.srvdttm),'%Y-%m-%d %H:%i') FROM ovstdr d WHERE d.vn=o.vn AND d.srvdttm>='1000-01-01') AS dr_srvdttm,
+  ${DR_ROWS} AS dr_rows,
   (SELECT COUNT(*) FROM lbbk l WHERE l.vn=o.vn) AS has_lab,
   (SELECT MAX(NULLIF(TRIM(l.approvetime),'')) FROM lbbk l WHERE l.vn=o.vn) AS lab_approvetime,
   (SELECT COUNT(*) FROM xryrqt x WHERE x.vn=o.vn) AS has_xr,

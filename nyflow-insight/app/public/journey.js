@@ -68,6 +68,20 @@ function bnFlags(c) {
 const ER_TAG = '<span class="pill warn">อาจรวมเวลาตรวจรักษา</span>';
 const ER_TIME_WARNING = "เวลา ER อ้างอิงจากเวลาที่บันทึกใน HiWin ซึ่งอาจรวมระยะเวลาตรวจรักษาและการบันทึกย้อนหลัง จึงไม่ควรใช้ประเมินระยะเวลารอพบแพทย์โดยตรง";
 const ER_NOTE = `<div class="msg warn">${ER_TIME_WARNING}</div>`;
+// ผลสัปดาห์ที่เผยแพร่ก่อนมีช่องนี้ไม่ถูกคิดใหม่ จึงไม่มีจำนวนให้แสดง
+const drRecordHTML = c => c.drRecord ? `<p><strong>บันทึกของแพทย์ใน HiWin:</strong> มี ${cnt(c.drRecord.yes)} · ไม่มี ${cnt(c.drRecord.no)}<br><span class="mut">นับเฉพาะบันทึกในวันที่ลงทะเบียน กลุ่มที่ไม่มีบันทึกยังไม่ทราบว่าใครเป็นผู้บันทึกเวลา "แพทย์ตรวจเสร็จ"</span></p>` : "";
+const STAMP_COLS = [["dr", "ตรงกับแพทย์"], ["nr", "ตรงกับพยาบาล"], ["both", "ตรงทั้งคู่"], ["neither", "ไม่ตรงกับใคร"], ["noTime", "ไม่มีเวลาตรวจเสร็จ"]];
+/** ผลเช็กว่าเวลาตรวจเสร็จของ ER ตรงกับบันทึกของใคร ไม่มีผลให้บอกเหตุผล ไม่ปล่อยว่าง */
+function stampHTML(c, caps) {
+  const cell = (n, all) => n === undefined ? "—" : `${cnt(n)}${n > 0 && all > 0 ? `<br><small class="mut">${p(n, all)}</small>` : ""}`;
+  const none = !caps.hasTimeCols ? "บัญชีฐานข้อมูลยังอ่านเวลาตรวจเสร็จไม่ได้ จึงยังเช็กไม่ได้" : live ? "ยังไม่มีผลเช็กของวันนี้" : "สัปดาห์นี้เผยแพร่ก่อนมีผลเช็ก จะเริ่มแสดงในสัปดาห์ถัดไป ระหว่างนี้ดูที่ \"วันนี้\" ได้";
+  return `<div class="card">
+        <div class="head"><h2>เวลา "ตรวจเสร็จ" ตรงกับบันทึกของใคร</h2><span class="pill plain">ผลเช็กข้อมูล</span></div>
+        ${c.stamp && c.drRecord ? `${table(["เวลาตรวจเสร็จ", "มีบันทึกแพทย์", "ไม่มีบันทึกแพทย์"], [["<strong>ทั้งหมด</strong>", cnt(c.drRecord.yes), cnt(c.drRecord.no)], ...STAMP_COLS.map(([s, name]) => [name, ...["yes", "no"].map(g => cell(c.stamp[g][s], c.drRecord[g]))])])}
+        <p class="mut"><strong>วิธีอ่าน:</strong> ดูช่อง "ไม่มีบันทึกแพทย์" ถ้าส่วนใหญ่ "ตรงกับพยาบาล" เวลานี้น่าจะเกิดพร้อมการบันทึกของพยาบาล แต่ยังไม่ยืนยันว่าใครเป็นคนกด<br>
+        "ตรง" = ห่างกันไม่เกิน 1 นาทีในวันที่ลงทะเบียน · แยกแพทย์กับพยาบาลจากจำนวนหลักของรหัสผู้บันทึก (5 หลัก = แพทย์, 4 หลัก = พยาบาล) ซึ่งยังรอ IT ยืนยัน</p>` : `<p class="mut">${none}</p>`}
+      </div>`;
+}
 const unitName = c => `<strong>${c.label}</strong>${c.erRetrospective ? ` ${ER_TAG}` : ""}`;
 
 // ช่วงที่รอนานสุด เทียบเฉพาะช่วงที่วัดตรงได้ ไม่เอาค่ากลางสองตัวมาลบกัน
@@ -721,7 +735,9 @@ function draw() {
       <div class="card">
         <div class="head"><h2>เวลาใน ER จาก HiWin</h2>${ER_TAG}</div>
         ${stepsHTML(er)}
+        ${drRecordHTML(er)}
       </div>
+      ${stampHTML(er, caps)}
       <div class="card">
         <div class="head"><h2>4 เส้นทางบริการใน ER</h2></div>
         ${table(
