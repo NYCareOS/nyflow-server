@@ -180,6 +180,13 @@ function chart(r, width) {
   return `<svg class="run" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="ค่ากลางรายสัปดาห์ ${A} ${r.a.med} นาที ${B} ${r.b.med} นาที ตัวเลขรายสัปดาห์อยู่ใต้กราฟ">${out.join("")}</svg>${lo ? `<p class="mut">แกนตั้งเริ่มที่ ${lo} นาที ไม่ใช่ 0</p>` : ""}`;
 }
 
+const checksOf = r => {
+  const t = r.trend, c = r.control;
+  return [
+    t && `<strong>${r.mode === "ba" ? "แนวโน้มก่อนเริ่ม" : `แนวโน้มก่อนถึง${names(r)[1]}`}:</strong> ${t.sig ? `${t.ten < 0 ? "เร็วขึ้น" : "ช้าลง"}อยู่แล้วราว ${Math.abs(t.ten)} นาทีต่อ 10 สัปดาห์` : "ไม่พบแนวโน้มที่ชัด"} · ถ้าลากเส้นเดิมต่อ ${r.mode === "ba" ? "ช่วงหลัง" : `${names(r)[1]} `}${t.gap ? `${t.gap < 0 ? "ต่ำกว่า" : "สูงกว่า"}เส้นนั้น ${Math.abs(t.gap)} นาที` : "ตรงกับเส้นนั้น"} (น่าจะอยู่ระหว่าง ${rangeTxt(t, "line")})`,
+    c && `<strong>หน่วยเทียบ ${UNITS[r.ctl]}:</strong> จาก ${c.a} เป็น ${c.b} นาที (${faster(c.diff)}) · เมื่อหักออกแล้ว ${UNITS[r.unit]} ${faster(c.net)}${c.lo === null ? "" : ` (${rangeTxt(c)})`}`,
+  ].filter(Boolean);
+};
 const PART = () => { const [A, B] = names(); return { base: "ก่อนหน้านั้น", a: A, wash: "ปรับตัว (ไม่นับ)", b: B }; };
 function resultHTML(r) {
   const until = r.have.until ? `ตอนนี้มีข้อมูล ${dFull(r.have.from)} ถึง ${dFull(r.have.until)}` : "ระบบกำลังเติมข้อมูลย้อนหลัง ลองใหม่ในอีกไม่กี่นาที";
@@ -188,11 +195,8 @@ function resultHTML(r) {
   if (r.state === "overlap") return stop("สองช่วงทับกัน", "เลือกวันเริ่มหรือความยาวใหม่ให้ไม่ทับกัน ระบบนับเป็นสัปดาห์เต็ม");
   if (r.state === "notyet") return stop("ยังเทียบไม่ได้", `${r.mode === "ba" ? `ช่วง${names(r)[1]}` : names(r)[1]}ยังไม่มีสัปดาห์ที่จบครบสักสัปดาห์ ${until}`);
   if (r.state === "nodata") return stop("ข้อมูลไม่พอ", `มีช่วงที่ไม่มีข้อมูล หรือมีไม่ถึง 10 ครั้งต่อสัปดาห์ ${until}`);
-  const why = r.why.map(c => WHY(r)[c]).filter(Boolean), warns = warnTxt(r).filter(t => !why.includes(t)), [cls, trust] = TRUST[r.trust], t = r.trend, c = r.control;
-  const checks = [
-    t && `<strong>${r.mode === "ba" ? "แนวโน้มก่อนเริ่ม" : `แนวโน้มก่อนถึง${names(r)[1]}`}:</strong> ${t.sig ? `${t.ten < 0 ? "เร็วขึ้น" : "ช้าลง"}อยู่แล้วราว ${Math.abs(t.ten)} นาทีต่อ 10 สัปดาห์` : "ไม่พบแนวโน้มที่ชัด"} · ถ้าลากเส้นเดิมต่อ ${r.mode === "ba" ? "ช่วงหลัง" : `${names(r)[1]} `}${t.gap ? `${t.gap < 0 ? "ต่ำกว่า" : "สูงกว่า"}เส้นนั้น ${Math.abs(t.gap)} นาที` : "ตรงกับเส้นนั้น"} (น่าจะอยู่ระหว่าง ${rangeTxt(t, "line")})`,
-    c && `<strong>หน่วยเทียบ ${UNITS[r.ctl]}:</strong> จาก ${c.a} เป็น ${c.b} นาที (${faster(c.diff)}) · เมื่อหักออกแล้ว ${UNITS[r.unit]} ${faster(c.net)}${c.lo === null ? "" : ` (${rangeTxt(c)})`}`,
-  ].filter(Boolean);
+  const why = r.why.map(c => WHY(r)[c]).filter(Boolean), warns = warnTxt(r).filter(t => !why.includes(t)), [cls, trust] = TRUST[r.trust];
+  const checks = checksOf(r);
   return `<div class="card cmp-sum ${r.verdict}"><p class="cmp-trust"><span class="pill ${cls}">${r.verdict === "same" ? "ต่างกันไม่ถึง 5 นาที" : `${CLAIM[r.mode]}: ${trust}`}</span></p><h2 id="cmpHead" tabindex="-1">${headline(r)}</h2>
       ${r.diff.lo === null ? "" : `<p>ส่วนต่างจริงน่าจะอยู่ระหว่าง ${rangeTxt(r.diff)}</p>`}
       ${why.length ? `<p>เพราะ</p><ul>${why.map(x => `<li>${x}</li>`).join("")}</ul>` : ""}
@@ -205,8 +209,42 @@ function resultHTML(r) {
       <p class="mut cmp-key"><span><i class="k-a"></i>${names()[0]}</span><span><i class="k-b"></i>${names()[1]}</span><span><i class="k-base"></i>สัปดาห์ก่อนหน้า</span>${r.wash ? '<span><i class="k-wash"></i>ช่วงปรับตัว ไม่นับ</span>' : ""}${r.change ? '<span><i class="k-cut"></i>วันเริ่มเปลี่ยน</span>' : ""}<span>เส้นหนา = ค่ากลางทั้งช่วง (นาที)</span></p>
       <details><summary>ดูตัวเลขรายสัปดาห์</summary><div class="scroll" tabindex="0"><table><thead><tr><th>สัปดาห์เริ่ม</th><th>ช่วง</th><th>ค่ากลาง</th></tr></thead><tbody>${r.weeks.map(w => `<tr><td>${dFull(w.w)}</td><td>${PART()[w.part]}</td><td>${w.med === null ? "—" : `${w.med} นาที`}</td></tr>`).join("")}</tbody></table></div></details></div>
     ${checks.length ? `<div class="card"><h2>ตรวจซ้ำอีกทาง</h2>${checks.map(x => `<p>${x}</p>`).join("")}</div>` : ""}
-    <p class="mut">นับจากลงทะเบียนถึงใบยาถึงห้องยา ยังไม่รวมรอรับยา · ${until}</p>`;
+    <p class="mut">นับจากลงทะเบียนถึงใบยาถึงห้องยา ยังไม่รวมรอรับยา · ${until}</p>
+    ${window.nyflowReport?.bar(() => cmpReport(r), ["pdf", "csv", "png"], "ใช้เฉพาะสัปดาห์ที่จบแล้ว") ?? ""}`;
 }
+
+/** รายงานของผลที่เห็นอยู่ */
+const DEF_T = "ลงทะเบียนถึงพิมพ์ใบยาที่ห้องยา ยังไม่รวมรอรับยา";
+function cmpReport(r) {
+  const { VAL, plain } = window.nyflowReport, N = names(r), num = v => VAL.time(v, 0), unit = UNITS[r.unit], ctl = UNITS[r.ctl], sp = [r.spanA, r.spanB];
+  // ชื่อที่พิมพ์เองอาจมี HN หรือเบอร์โทรปน ถ้ามีเลขยาวให้ตัดชื่อออกทั้งชื่อ
+  const kept = st.name, unsafe = /[0-9\u0e50-\u0e59](?:[\s\-/.]?[0-9\u0e50-\u0e59]){4,}/.test(kept);
+  if (unsafe) st.name = "";
+  try {
+    const head = headline(r), why = r.why.map(c => WHY(r)[c]).filter(Boolean), warns = warnTxt(r), [, trust] = TRUST[r.trust], claim = r.verdict === "same" ? "ต่างกันไม่ถึง 5 นาที" : `${CLAIM[r.mode]}: ${trust}`;
+    const filter = `${unit} · ${TYPES[r.type]} · หน่วยเทียบ: ${ctl || "ไม่ใช้"}`, both = `${N[0]} ${spanTxt(r.spanA)} · ${N[1]} ${spanTxt(r.spanB)}`, ends = [r.spanA.from, r.spanB.until].sort();
+    const warn = [...new Set([claim, ...why, ...warns])].join(" · "), rows = [], add = (part, from, until, u, metric, val, of, def) => rows.push({ part, from, until, unit: u, filter: TYPES[r.type], metric, val, of, def, warn });
+    [r.a, r.b].forEach((x, i) => { const s = sp[i]; for (const [m, v, of, d] of [["ค่ากลาง", num(x.med), "นาที", "ครึ่งหนึ่งไม่เกินนี้"], ["8 ใน 10 ไม่เกิน", num(x.p80), "นาที", "P80"], ["ถึงห้องยาใน 120 นาที", num(x.pass), "%", "ไม่ใช่ผลตามเกณฑ์"], ["จำนวนครั้งที่ใช้คิด", VAL.about(x.n), "ครั้ง", "ปัดทีละ 5 ต่อสัปดาห์"]]) add(N[i], s.from, s.until, unit, m, v, of, `${DEF_T} · ${d}`); });
+    const df = (m, v, of, d = "ช่วงใหม่ลบช่วงเก่า ติดลบ = เร็วขึ้น") => add("ส่วนต่าง", ends[0], ends[1], unit, m, num(v), of, d);
+    df("ค่ากลาง", r.diff.med, "นาที"); df("ค่ากลาง ขอบล่างที่น่าจะเป็น", r.diff.lo, "นาที"); df("ค่ากลาง ขอบบนที่น่าจะเป็น", r.diff.hi, "นาที"); df("8 ใน 10 ไม่เกิน", r.diff.p80, "นาที"); df("ถึงห้องยาใน 120 นาที", r.diff.pass, "จุดเปอร์เซ็นต์", "ช่วงใหม่ลบช่วงเก่า ติดลบ = น้อยลง");
+    if (r.control) { const c = r.control; add(N[0], r.spanA.from, r.spanA.until, ctl, "ค่ากลาง (หน่วยเทียบ)", num(c.a), "นาที", DEF_T); add(N[1], r.spanB.from, r.spanB.until, ctl, "ค่ากลาง (หน่วยเทียบ)", num(c.b), "นาที", DEF_T); df("ค่ากลาง หลังหักหน่วยเทียบ", c.net, "นาที"); }
+    for (const w of r.weeks) add(`รายสัปดาห์: ${PART()[w.part]}`, w.w, addDays(w.w, 6), unit, "ค่ากลางรายสัปดาห์", w.med === null ? ["", "ไม่มีข้อมูล"] : num(w.med), "นาที", DEF_T);
+    const svg = chart(r, 1100), third = Math.ceil(r.weeks.length / 3), weeks = [0, 1, 2].map(i => r.weeks.slice(i * third, (i + 1) * third)).filter(x => x.length);
+    const checks = checksOf(r);
+    return {
+      file: `NYFlow-เปรียบเทียบสองช่วง-${r.unit}-${ends[0]}_${ends[1]}`, title: "เปรียบเทียบสองช่วง", range: both, filter, dataAt: r.have.until, dataTxt: `ถึงสิ้นวัน ${dFull(r.have.until)}`, flags: unsafe ? ["ตัดชื่อสิ่งที่เปลี่ยนออก เพราะมีเลขยาวที่อาจเป็น HN หรือเบอร์โทร"] : [],
+      body: `<section class="rep-sum"><p class="rep-claim">${claim}</p><h2>${head}</h2>${r.diff.lo === null ? "" : `<p>ส่วนต่างจริงน่าจะอยู่ระหว่าง ${rangeTxt(r.diff)}</p>`}${why.length ? `<p>เพราะ</p><ul>${why.map(x => `<li>${x}</li>`).join("")}</ul>` : ""}</section>
+        <section><h2>สองช่วงต่างกันแค่ไหน</h2>${tableHTML(r)}</section>
+        <section><h2>ค่ากลางรายสัปดาห์</h2><div class="rep-chart">${svg}</div><p><small>${KEY_TXT(r)}</small></p></section>
+        ${checks.length ? `<section><h2>ตรวจซ้ำอีกทาง</h2>${checks.map(x => `<p>${x}</p>`).join("")}</section>` : ""}
+        <section class="rep-weeks"><h2>ตัวเลขรายสัปดาห์</h2><div>${weeks.map(l => `<table><thead><tr><th>สัปดาห์เริ่ม</th><th>ช่วง</th><th>ค่ากลาง</th></tr></thead><tbody>${l.map(w => `<tr><td>${dFull(w.w)}</td><td>${PART()[w.part]}</td><td>${w.med === null ? "—" : `${w.med} นาที`}</td></tr>`).join("")}</tbody></table>`).join("")}</div></section>`,
+      notes: [`ผลนี้บอกว่าเวลาเปลี่ยนหรือไม่ แต่ไม่ได้พิสูจน์ว่า${r.mode === "ba" ? "สิ่งที่เริ่มทำ" : "เรื่องใด"}เป็นสาเหตุ`, ...warns.filter(x => !why.includes(x)), "ใช้เฉพาะสัปดาห์เต็ม จันทร์ถึงอาทิตย์ ที่จบแล้ว"],
+      defs: [["เวลาถึงห้องยา", DEF_T], ["ค่ากลาง", "ครึ่งหนึ่งใช้เวลาไม่เกินนี้"], ["8 ใน 10 ไม่เกิน", "8 ใน 10 ครั้งใช้เวลาไม่เกินนี้ (P80)"], ["จำนวนครั้ง", "ปัดทีละ 5 ต่อสัปดาห์ สัปดาห์ที่มีกลุ่มไม่ถึง 10 ครั้งไม่ถูกนับ"]],
+      chart: svg, chartTitle: plain(head), chartNotes: [KEY_TXT(r), claim, ...why, ...warns.filter(x => !why.includes(x)), `${DEF_T} · ผลนี้ไม่ได้พิสูจน์สาเหตุ`], rows,
+    };
+  } finally { st.name = kept; }
+}
+const KEY_TXT = r => { const [A, B] = names(r); return [`จุดน้ำตาล = ${A}`, `จุดเขียว = ${B}`, "จุดเทา = สัปดาห์ก่อนหน้า", r.wash ? "พื้นเทา = ช่วงปรับตัว ไม่นับ" : "", r.change ? "เส้นประ = วันเริ่มเปลี่ยน" : "", "เส้นหนา = ค่ากลางทั้งช่วง (นาที)"].filter(Boolean).join(" · "); };
 
 /** ก้าวต่อไปอย่างเดียวที่ช่วยให้ตอบได้ชัดขึ้น: [คำอธิบาย, ปุ่ม, คำสั่ง, ค่า] */
 function nextOf(r) {

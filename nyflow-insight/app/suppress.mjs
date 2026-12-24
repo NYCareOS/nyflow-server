@@ -14,20 +14,22 @@ export const mask = v => (small(v) ? -1 : v);
  * สัดส่วนเป็นจำนวนเต็มเสมอ (assertAggregate ไม่รับทศนิยม)
  * bound: 0 = ค่าจริงปัดเศษ, 1 = อย่างน้อย pct, -1 = ไม่เกิน pct, 2 = ประมาณ
  * hid: มีข้อมูลแต่ซ่อน; level: 0 ละเอียด, 1 หยาบ (ทีละ 5), 2 ซ่อน
+ * merge: ไม่บอกว่าฝั่งใดเป็น 0 หรือ 1-4 (ใช้กับวันนี้) หยาบกว่าแบบปกติเสมอ การซ่อนที่คำนวณไว้จึงยังใช้ได้
  */
-export function shareOut(yes, no, level = 0) {
+export function shareOut(yes, no, level = 0, merge = false) {
   const n = yes + no, out = (pct, bound = 0) => ({ pct, bound, hid: false }), hidden = { pct: null, bound: 0, hid: true };
   if (level === 2) return hidden;
   if (level === 1) { // คิดต่อจากแบบละเอียดเท่านั้น สิ่งที่แยกไม่ออกในแบบละเอียดจึงแยกไม่ออกในแบบหยาบด้วย
-    const x = shareOut(yes, no);
+    const x = shareOut(yes, no, 0, merge);
     if (x.pct === null || (!x.bound && x.pct % 100 === 0)) return x;
     if (x.bound) return out(5 * (x.bound > 0 ? Math.floor(x.pct / 5) : Math.ceil(x.pct / 5)), x.bound);
     return out(Math.min(95, Math.max(5, 5 * Math.round(x.pct / 5))), 2);
   }
+  if (merge && n < 9) return hidden;
   if (n === 0) return out(null);
   if (n < 5) return hidden;
-  if (no === 0) return out(100);
-  if (yes === 0) return out(0);
+  if (no === 0 && !merge) return out(100);
+  if (yes === 0 && !merge) return out(0);
   if (n < 9) return hidden; // กลุ่ม 5-8 ครั้ง ขอบเขตแคบจนเดาจำนวนได้
   if (no < 5) return out(Math.floor((100 * (n - 4)) / n), 1);
   if (yes < 5) return out(Math.ceil(400 / n), -1);
@@ -37,6 +39,7 @@ export function shareOut(yes, no, level = 0) {
 const sameShare = (a, b) => a.pct === b.pct && a.bound === b.bound && a.hid === b.hid;
 
 export class Suppressor {
+  merge = false; // ใช้เฉพาะตอนส่งออกสัดส่วน ดู shareOut
   constructor() { this.cells = new Map(); this.lines = []; this.shares = []; this.items = []; }
 
   /**
@@ -244,7 +247,7 @@ export class Suppressor {
   /** ค่าที่ส่งออกได้: -1 = 1-4 ครั้ง, -2 = ซ่อน */
   out(key) {
     const c = this.cells.get(key);
-    if (c.yes) return shareOut(c.yes.v, c.no.v, c.level);
+    if (c.yes) return shareOut(c.yes.v, c.no.v, c.level, this.merge);
     if (c.known !== undefined && c.known !== null && c.known < 0) return c.known;
     return c.level ? -2 : mask(c.v);
   }

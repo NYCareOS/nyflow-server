@@ -78,6 +78,20 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
     assert.match(text, /ส่วนข้อมูลที่ขาด: lab/);
   });
 
+  it("says the counts are approximate when Insight rounds today's counts", () => {
+    const text = renderDailyBrief({
+      generatedAtIso: "2026-12-21T01:00:00Z", opdCumulative: 130, erCumulative: -1, occupiedBeds: 80, openBeds: 90, rounded: true,
+      fetchedAtLabel: "2026-12-21 07:59", qualityStatus: "VALID", missingParts: [],
+    });
+    assert.match(text, /OPD สะสม: ราว 130 ราย \| ER สะสม: < 5/);
+    assert.match(text, /เตียงใช้งาน: ราว 80\/90 \(ราว 90%\) \| ว่าง: ราว 10/);
+    const few = renderDailyBrief({
+      generatedAtIso: "2026-12-21T01:00:00Z", opdCumulative: 130, erCumulative: -3, occupiedBeds: 80, openBeds: 90, rounded: true,
+      fetchedAtLabel: "2026-12-21 07:59", qualityStatus: "VALID", missingParts: [],
+    });
+    assert.match(few, /ER สะสม: 0-4 ราย/);
+  });
+
   it("enforces template variable allowlist and blocks PHI in rendered text", () => {
     const blockedVar = renderCustomTemplate({
       body: "Unit {{unit}} has {{secret_col}}",

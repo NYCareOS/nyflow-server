@@ -602,3 +602,49 @@ body.cmp :is(.tb-group, .tb-pill.target) { display: none; } /* หน้าน�
   .cmp-t th, .cmp-t td { border: 0; padding: 3px 0; }
   .cmp-t td::before { content: attr(data-l) ": "; color: var(--mut); }
 }
+
+/* ออกรายงาน: หน้าจอเห็นแค่ปุ่ม เอกสาร #report โผล่เฉพาะตอนพิมพ์ */
+.rep-bar { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin: 0 0 14px; }
+#report { display: none; }
+@media print {
+  body.reporting { background: #fff; overflow: visible; font-size: 10.5pt; line-height: 1.4; }
+  html:has(body.reporting) { overflow: visible; }
+  body.reporting > :not(#report) { display: none !important; }
+  body.reporting #report { display: block; padding: 0 1px; color: var(--ink); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  #report h1 { margin: 0; font-size: 17pt; line-height: 1.3; color: var(--navy); }
+  #report h2 { margin: 0 0 4px; font-size: 12pt; color: var(--navy); break-after: avoid; }
+  #report small { font-size: 9pt; line-height: 1.35; }
+  #report p { margin: 2px 0 4px; }
+  #report ul { margin: 2px 0; padding-left: 20px; }
+  #report section { margin-top: 9px; }
+  #report :is(li, tr, .rep-chart, .rep-kpis, .rep-flag, .rep-sum, .rep-notes, .rep-weeks) { break-inside: avoid; }
+  #report thead { display: table-header-group; }
+  #report .rep-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding-bottom: 6px; border-bottom: 2px solid var(--navy); }
+  #report .rep-range { max-width: 52%; margin: 0; text-align: right; font-weight: 700; }
+  #report .rep-flag { margin: 8px 0 0; padding: 4px 10px; border: 1.5px solid var(--red); color: var(--red); font-weight: 700; }
+  #report dl, #report dd { margin: 0; }
+  #report .rep-meta { display: flex; flex-wrap: wrap; gap: 2px 22px; margin-top: 8px; font-size: 9pt; }
+  #report .rep-meta div { display: flex; gap: 6px; }
+  #report .rep-meta dt { color: var(--mut); }
+  #report .rep-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+  #report .rep-kpis div { border-top: 1px solid var(--line); padding-top: 5px; }
+  #report .rep-kpis dt { font-size: 9pt; color: var(--mut); }
+  #report .rep-kpis small { display: block; }
+  #report .rep-kpis dd { font-size: 16pt; font-weight: 700; line-height: 1.3; color: var(--navy); }
+  #report .rep-chart svg { display: block; width: 100%; height: auto; }
+  #report .run text { font-size: 15px; }
+  #report .run .num { font-size: 19px; }
+  #report .rep-key i { display: inline-block; width: 14px; height: 9px; margin: 0 4px 0 8px; background: #0f6e66; }
+  #report .rep-key .p { opacity: .28; }
+  #report .rep-key .t { width: 0; height: 12px; background: none; border-left: 2px dashed var(--navy); vertical-align: -2px; }
+  #report .scroll { overflow: visible; }
+  #report table { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+  #report :is(th, td) { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: right; vertical-align: top; white-space: normal; background: none; color: inherit; }
+  #report :is(th, td):first-child { text-align: left; }
+  #report :is(th, td) small { display: block; font-weight: 400; }
+  #report .rep-weeks > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 18px; align-items: start; }
+  #report .rep-weeks table { font-size: 8.5pt; }
+  #report .rep-weeks :is(th, td) { padding: 2px 4px; }
+  #report .rep-claim { font-weight: 700; color: var(--amber); }
+  #report .rep-notes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; font-size: 9pt; }
+}

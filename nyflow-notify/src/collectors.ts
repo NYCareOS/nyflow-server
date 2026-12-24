@@ -33,6 +33,8 @@ export interface NyflowServerData {
     } | null;
     readonly missing?: readonly string[];
     readonly balanced?: boolean;
+    /** Insight rounds today's counts to the nearest 5 (TODAY_COUNTS=round5). */
+    readonly rounded?: boolean;
   } | null;
 }
 
@@ -198,6 +200,7 @@ export function mapNyflowServerToSnapshots(args: {
       opdCumulative: findClin("10100"),
       erCumulative: findClin("20100"),
       occupiedBeds: usedBeds,
+      rounded: today.rounded === true,
       openBeds: openBeds > 0 ? openBeds : null,
       fetchedAtLabel: st.fetchedAt ?? health.fetchedAt ?? null,
       qualityStatus: briefQuality,

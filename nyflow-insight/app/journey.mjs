@@ -565,10 +565,11 @@ export function secureJourney(items, report) {
   });
 }
 
-/** รวมผลทั้งหมดเป็นโครงสร้าง NYFlow Journey (Zero-PII + ซ่อนกลุ่มเล็กทั้งชุด) */
-export async function aggregateJourney(rawRows, { from, until, capabilities, report }) {
+/** รวมผลทั้งหมดเป็นโครงสร้าง NYFlow Journey (Zero-PII + ซ่อนกลุ่มเล็กทั้งชุด) merge: สัดส่วนไม่บอกว่าเป็น 0 หรือ 1-4 */
+export async function aggregateJourney(rawRows, { from, until, capabilities, report, merge = false }) {
   const items = rawRows.map(rowToMetrics).filter(Boolean);
   const S = await secureJourney(items, report);
+  S.merge = merge;
   return {
     from,
     until,
@@ -625,16 +626,16 @@ WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 export const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FIELD)|ACCESS_DENIED/.test(e?.code || "");
 
 /** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 3 บรรทัด */
-export async function buildJourney(q, from, to, onSkip = () => {}, report = null) {
+export async function buildJourney(q, from, to, onSkip = () => {}, report = null, merge = false) {
   const until = new Date(Date.parse(to + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
   const appt = report?.appt === null ? "" : APPT; // หน้า /details อ่านตารางนัดไม่ได้ในรอบนี้ Journey จึงไม่แยก แต่ส่วนอื่นยังทำงาน
   try {
     const rows = await q(SQL_FULL(appt), [from, to]);
-    return aggregateJourney(rows, { from, until, report, capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true } });
+    return aggregateJourney(rows, { from, until, report, merge, capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true } });
   } catch (e) {
     if (e.fatal || !isPermOrFieldErr(e)) throw e;
     onSkip("journey_full", e);
     const rows = await q(SQL_BASE(appt), [from, to]);
-    return aggregateJourney(rows, { from, until, report, capabilities: { hasTimeCols: false, hasLabDates: false, hasXrReq: false } });
+    return aggregateJourney(rows, { from, until, report, merge, capabilities: { hasTimeCols: false, hasLabDates: false, hasXrReq: false } });
   }
 }

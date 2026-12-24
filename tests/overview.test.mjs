@@ -25,7 +25,7 @@ const report = { from: "2026-12-22", balanced: true,
   wait: [1,2,3,4,0], er: [["3", 9, "private"]], ward: { used: -2, rows: [["private", 30, 50]] },
   hn: "private", details: ["private"] };
 test("emit only fixed totals and suppress protected values", () => {
-  assert.deepEqual(overview(report, status, true), { at: status.fetchedAt, demo: true, state: "ready",
+  assert.deepEqual(overview(report, status, true), { at: status.fetchedAt, demo: true, rounded: false, state: "ready",
     visits: [62,null,null], wait: [null,null,null,null,0], levels: [null,9,null,null,null], beds: null });
 });
 test("no figures on failed refresh, unbalanced report or day change", () => {

@@ -1,7 +1,8 @@
 const el = id => document.getElementById(id);
-const number = n => n == null ? "—" : n.toLocaleString("th-TH");
+let rough = false; // ยอดปัดทีละ 5 มาจาก server
+const number = n => n == null ? "—" : n === -3 ? "0–4" : n.toLocaleString("th-TH"), about = n => (rough && n > 0 ? "ราว " : "") + number(n);
 function chart(id, labels, values) {
-  const max = Math.max(1, ...values);
+  const max = Math.max(1, ...values); // -3 (0–4) และ null ไม่มีแท่ง
   el(id).replaceChildren(...labels.map((label, i) => {
     const row = document.createElement("div");
     row.className = "row";
@@ -9,9 +10,9 @@ function chart(id, labels, values) {
     name.textContent = label;
     const bar = document.createElement("meter");
     bar.max = max;
-    bar.value = values[i] ?? 0;
+    bar.value = Math.max(0, values[i] ?? 0);
     bar.setAttribute("aria-hidden", "true");
-    if (values[i] === null) bar.style.visibility = "hidden";
+    if (values[i] === null || values[i] < 0) bar.style.visibility = "hidden";
     const value = document.createElement("output");
     value.textContent = number(values[i]);
     row.append(name, bar, value);
@@ -25,12 +26,15 @@ function draw(d) {
   el("status").className = d.state === "ready" ? "" : "warn";
   el("status").textContent = [labels[d.state], d.at].filter(Boolean).join(" ");
   if (!d.visits) return;
-  ["total", "opd", "er"].forEach((id, i) => el(id).textContent = number(d.visits[i]));
+  rough = d.rounded === true;
+  el("rounded").hidden = !rough;
+  ["total", "opd", "er"].forEach((id, i) => el(id).textContent = about(d.visits[i]));
   const b = d.beds;
-  el("occupancy").textContent = b ? Math.round(100 * b.used / b.capacity) + "%" : "—";
-  el("capacity").textContent = !b ? "เฉพาะหอที่ระบุเตียง" : b.used > b.capacity
-    ? "เกินความจุ " + number(b.used - b.capacity) + " เตียง"
-    : "ว่าง " + number(b.capacity - b.used) + " จาก " + number(b.capacity) + " เตียง";
+  el("occupancy").textContent = !b ? "—" : b.used < 0 ? "น้อย" : rough && b.used ? "ราว " + Math.round(100 * b.used / b.capacity) + "%" : Math.round(100 * b.used / b.capacity) + "%";
+  el("capacity").textContent = !b ? "เฉพาะหอที่ระบุเตียง" : b.used < 0 ? "ใช้ 0–4 จาก " + number(b.capacity) + " เตียง" : b.used > b.capacity
+    ? "เกินความจุ " + about(b.used - b.capacity) + " เตียง"
+    : rough && b.used === b.capacity ? "เต็มหรือเกือบเต็ม จาก " + number(b.capacity) + " เตียง"
+    : "ว่าง " + about(b.capacity - b.used) + " จาก " + number(b.capacity) + " เตียง";
   chart("wait", ["ต่ำกว่า 10 นาที", "10–29 นาที", "30–59 นาที", "60 นาทีขึ้นไป", "ไม่มีเวลาเริ่ม"], d.wait);
   chart("levels", ["ระดับ 1–2", "ระดับ 3", "ระดับ 4", "ระดับ 5", "ไม่ระบุระดับ"], d.levels);
   el("board").hidden = false;

@@ -80,6 +80,7 @@ function qualityLabelThai(status: QualityStatus): string {
 
 function formatCount(value: number | null): string {
   if (value === null) return "ไม่พร้อม";
+  if (value === -3) return "0-4 ราย";
   if (value < 0) return "< 5 (ซ่อนตามนโยบาย)";
   return `${value} ราย`;
 }
@@ -89,6 +90,8 @@ export interface DailyBriefInput {
   readonly opdCumulative: number | null;
   readonly erCumulative: number | null;
   readonly occupiedBeds: number | null;
+  /** Counts are rounded to the nearest 5 at the source, so the text says "ราว". */
+  readonly rounded?: boolean | undefined;
   readonly openBeds: number | null;
   readonly fetchedAtLabel: string | null;
   readonly qualityStatus: QualityStatus;
@@ -101,22 +104,25 @@ export interface DailyBriefInput {
  * Never substitutes 0 for missing or suppressed (<5) counts.
  */
 export function renderDailyBrief(input: DailyBriefInput): string {
+  const about = input.rounded ? "ราว " : "";
+  const count = (n: number | null): string => (n !== null && n > 0 ? about : "") + formatCount(n);
   const bedLine =
     input.occupiedBeds !== null &&
     input.occupiedBeds >= 0 &&
     input.openBeds !== null &&
     input.openBeds > 0
       ? (() => {
-          const pct = ((input.occupiedBeds / input.openBeds) * 100).toFixed(1);
+          const ratio = (input.occupiedBeds / input.openBeds) * 100;
+          const pct = input.rounded ? 5 * Math.round(ratio / 5) : ratio.toFixed(1);
           const free = Math.max(0, input.openBeds - input.occupiedBeds);
-          return `เตียงใช้งาน: ${input.occupiedBeds}/${input.openBeds} (${pct}%) | ว่าง: ${free}`;
+          return `เตียงใช้งาน: ${about}${input.occupiedBeds}/${input.openBeds} (${about}${pct}%) | ว่าง: ${about}${free}`;
         })()
       : "เตียงใช้งาน: ข้อมูลไม่พร้อม (ไม่แสดงค่า 0 แทน)";
 
   const lines = [
     "[NYFlow Insight | DAILY BRIEF]",
     `รพ.น้ำยืน ${formatBangkokDateTime(input.generatedAtIso)}`,
-    `OPD สะสม: ${formatCount(input.opdCumulative)} | ER สะสม: ${formatCount(input.erCumulative)}`,
+    `OPD สะสม: ${count(input.opdCumulative)} | ER สะสม: ${count(input.erCumulative)}`,
     bedLine,
     `ข้อมูลล่าสุด: ${input.fetchedAtLabel ?? "ไม่พร้อม"} | คุณภาพ: ${qualityLabelThai(input.qualityStatus)}`,
   ];
