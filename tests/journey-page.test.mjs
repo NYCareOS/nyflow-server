@@ -57,13 +57,14 @@ test("เวลา ER แสดงพร้อมคำเตือน และ
   assert.match(view, /<b>70 นาที<\/b><small><strong>NCD/, "ช่วงที่รอนานสุดต้องเป็น NCD ไม่ใช่ ER 200 นาที");
   const [waits, quality] = view.split("<h2>จุดที่รอนาน</h2>")[1].split("<h2>คุณภาพข้อมูล</h2>");
   assert.doesNotMatch(waits, /ER/);
-  assert.match(quality, /ER: เวลาอาจคีย์ย้อนหลัง/);
+  assert.match(quality, /ER: เวลาอาจรวมเวลาตรวจรักษา/);
   const er = (await page({ scan: off, hash: "#er" })).view;
   assert.match(er, /200 นาที/);
-  assert.match(er, /อาจคีย์ย้อนหลัง/);
+  const warning = "เวลา ER อ้างอิงจากเวลาที่บันทึกใน HiWin ซึ่งอาจรวมระยะเวลาตรวจรักษาและการบันทึกย้อนหลัง จึงไม่ควรใช้ประเมินระยะเวลารอพบแพทย์โดยตรง";
+  assert.ok(er.includes(warning));
   assert.doesNotMatch(er, /จุดติดตาม<\/span>|class="ax hot|class="ax over/);
   const flow = (await page({ scan: off, hash: "#flow", click: true })).view;
-  assert.match(flow, /เวลาของ ER อาจคีย์ย้อนหลัง/);
+  assert.ok(flow.includes(warning));
   assert.match(flow, /<div>04:00 น\.<\/div><b>20 ครั้ง/, "ชั่วโมงที่คนมามากสุดต้องอยู่ในตาราง");
 });
 
@@ -133,7 +134,7 @@ test("โหมดทีวีเป็นกระดานแยก ไม่�
   const { view } = await page({ scan: off, tv: true });
   assert.match(view, /class="tvb"/);
   assert.doesNotMatch(view, /<button|<a |คลิก|กดชื่อ/);
-  assert.match(view, /เวลาอาจคีย์ย้อนหลัง/);
+  assert.match(view, /เวลาอาจรวมเวลาตรวจรักษา/);
 });
 
 test("หน้า OPD เลือกดู walk-in หรือมาตามนัดได้ และหน้าอื่นไม่มีตัวเลือก", async () => {

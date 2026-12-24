@@ -95,7 +95,7 @@ const rangeTxt = (d, m = st.mode) => {
 function doubt(r) {
   const now = Math.sign(r.diff.med), t = r.trend;
   return { trend: t?.sig && Math.sign(t.ten) === now ? `${now < 0 ? "ลด" : "เพิ่ม"}อยู่ก่อนแล้ว` : "อาจเป็นแค่แนวโน้มเดิม", ctl: "ยังต่างจากหน่วยเทียบไม่ชัด", far: "สองช่วงห่างกันมาก", early: "มีข้อมูลไม่ถึง 4 สัปดาห์", partial: "ข้อมูลยังไม่ครบ",
-    size: "จำนวนผู้ป่วยต่างกันมาก", quiet: "วันหยุดไม่เท่ากัน", coverage: "วิธีบันทึกอาจเปลี่ยน", mix: "สัดส่วน walk-in เปลี่ยน", retro: "เวลาของ ER อาจคีย์ย้อนหลัง", noctl: "ยังไม่ได้เทียบกับหน่วยอื่น" }[r.why[0]] || "หลักฐานยังอ่อน";
+    size: "จำนวนผู้ป่วยต่างกันมาก", quiet: "วันหยุดไม่เท่ากัน", coverage: "วิธีบันทึกอาจเปลี่ยน", mix: "สัดส่วน walk-in เปลี่ยน", retro: "เวลา ER อาจรวมเวลาตรวจรักษาและการบันทึกย้อนหลัง", noctl: "ยังไม่ได้เทียบกับหน่วยอื่น" }[r.why[0]] || "หลักฐานยังอ่อน";
 }
 
 function headline(r) {
@@ -125,13 +125,13 @@ const WHY = r => ({
   quiet: "มีวันที่ OPD แทบไม่มีคน (น่าจะเป็นวันหยุด) ไม่เท่ากัน",
   coverage: "สัดส่วนที่มีเวลาถึงห้องยาต่างกันมาก วิธีบันทึกอาจเปลี่ยน",
   mix: `สัดส่วน walk-in เปลี่ยนจาก ${r.a?.walkin}% เป็น ${r.b?.walkin}% ลองดูแยก walk-in กับมาตามนัด`,
-  retro: "เวลาของ ER อาจคีย์ย้อนหลัง",
+  retro: "เวลา ER อาจรวมเวลาตรวจรักษาและการบันทึกย้อนหลัง",
 });
 function warnTxt(r) {
   const [A, B] = names(), part = (s, n) => (s.done < s.weeks ? `${n}มีข้อมูลครบแค่ ${s.done} จาก ${s.weeks} สัปดาห์` : "");
   const T = { ...WHY(r), partial: `ยังไม่ครบ: ${[part(r.spanA, A), part(r.spanB, B)].filter(Boolean).join(" · ")} ผลนี้เป็นผลชั่วคราว`, missing: "บางสัปดาห์ยังไม่มีข้อมูลในระบบ จึงไม่ถูกนับ",
     dropped: "ตัดบางสัปดาห์ออก เพราะมีกลุ่มที่ไม่ถึง 10 ครั้ง", length: `สองช่วงยาวไม่เท่ากัน (${r.spanA.weeks} กับ ${r.spanB.weeks} สัปดาห์)`, ctl: "หน่วยเทียบไม่มีข้อมูลพอในช่วงนี้" };
-  return [...r.warn.map(c => T[c]), [r.unit, r.ctl].includes("20100") && T.retro].filter(Boolean); // ER ต้องเตือนเรื่องคีย์ย้อนหลังทุกครั้ง แม้ผลยังไม่ชัด
+  return [...r.warn.map(c => T[c]), [r.unit, r.ctl].includes("20100") && T.retro].filter(Boolean); // ER ต้องเตือนข้อจำกัดของเวลาทุกครั้ง แม้ผลยังไม่ชัด
 }
 
 function tableHTML(r) {

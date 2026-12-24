@@ -51,7 +51,7 @@ function rxWait(J) {
 const LIMIT = { hxToDr: 50, regToDr: 90, lab: 45, postLab: 25 };
 const LIMIT_TXT = `ขึ้น "จุดติดตาม" เมื่อค่ากลางถึงเกณฑ์: ซักประวัติถึงแพทย์ตรวจเสร็จ ${LIMIT.hxToDr} นาที · ลงทะเบียนถึงแพทย์ตรวจเสร็จ ${LIMIT.regToDr} นาที · ตรวจแล็บ ${LIMIT.lab} นาที · หลังผลแล็บถึงแพทย์ตรวจเสร็จ ${LIMIT.postLab} นาที`;
 
-// ตัดสินว่ารอนานเฉพาะ OPD กับ NCD: ER เวลาอาจคีย์ย้อนหลัง ไตเทียมอยู่นานเพราะการรักษา หน่วยอื่นยังไม่มีเกณฑ์ของตัวเอง
+// ตัดสินว่ารอนานเฉพาะ OPD กับ NCD: ER เวลาอาจรวมเวลาตรวจรักษา ไตเทียมอยู่นานเพราะการรักษา หน่วยอื่นยังไม่มีเกณฑ์ของตัวเอง
 const calm = c => !["10100", "c0100"].includes(c.id);
 const ranked = c => !c.erRetrospective && !["z0200", "other"].includes(c.id); // หน่วยที่บอกได้ว่าช่วงใดรอนานสุด
 
@@ -65,8 +65,9 @@ function bnFlags(c) {
   return { stepHot, sumHot, drHot, labSlow, postLabSlow, labHot, labCause };
 }
 
-const ER_TAG = '<span class="pill warn">อาจคีย์ย้อนหลัง</span>';
-const ER_NOTE = '<div class="msg warn"><strong>เวลาของ ER อาจคีย์ย้อนหลัง:</strong> ดูเป็นแนวโน้มได้ แต่ห้ามใช้เป็นเวลารอแพทย์จริง จนกว่าจะมีเวลาจาก NYFlow Link ER หรือ HiwinScan ER จึงไม่ให้สีหรือป้ายจุดติดตาม</div>';
+const ER_TAG = '<span class="pill warn">อาจรวมเวลาตรวจรักษา</span>';
+const ER_TIME_WARNING = "เวลา ER อ้างอิงจากเวลาที่บันทึกใน HiWin ซึ่งอาจรวมระยะเวลาตรวจรักษาและการบันทึกย้อนหลัง จึงไม่ควรใช้ประเมินระยะเวลารอพบแพทย์โดยตรง";
+const ER_NOTE = `<div class="msg warn">${ER_TIME_WARNING}</div>`;
 const unitName = c => `<strong>${c.label}</strong>${c.erRetrospective ? ` ${ER_TAG}` : ""}`;
 
 // ช่วงที่รอนานสุด เทียบเฉพาะช่วงที่วัดตรงได้ ไม่เอาค่ากลางสองตัวมาลบกัน
@@ -102,7 +103,7 @@ const VIEWS = {
   hosp: ["ภาพรวมเวลารอทั้ง รพ.", "รอนานที่ไหน"],
   opd: ["OPD ทั่วไป", "รอนานที่ช่วงไหน · 4 เส้นทาง"],
   ncd: ["คลินิก NCD / พิเศษ", "รอนานที่ช่วงไหน · 4 เส้นทาง"],
-  er: ["ฉุกเฉิน ER (ESI & LOS)", "เวลาอาจคีย์ย้อนหลัง · ปลายทาง · สูตร ER"],
+  er: ["ฉุกเฉิน ER (ESI & LOS)", "เวลาอาจรวมเวลาตรวจรักษา · ปลายทาง · สูตร ER"],
   support: ["แล็บ เอกซเรย์ และห้องยา", "รอรับยา · เวลาแล็บ · เอกซเรย์"],
   flow: ["ผังการไหล & รายชั่วโมง", "ผังจุดบริการ · รายชั่วโมง"],
   cmp: ["เปรียบเทียบสองช่วง", "ก่อน/หลัง หรือช่วง A กับช่วง B"],
@@ -266,7 +267,7 @@ function stationLegs(c) {
   const { stepHot, sumHot, labSlow, postLabSlow } = bnFlags(c), o = c.overall, er = c.erRetrospective, recv = recvOf();
   const only = id => c.routes?.find(r => r.id === id), xrOnly = only("xr_only");
   const leg = (st, n, sub, hot = false) => ({ main: st?.med != null ? mins(st.med) : noStat(n), sub, p80: st?.p80 != null ? `8 ใน 10 ≤${mins(st.p80)}` : "", hot });
-  const after = (st, n, sub, hot) => er ? { main: "ไม่แสดง", sub: "เวลา ER อาจคีย์ย้อนหลัง", p80: "", hot: false } : leg(st, n, sub, hot);
+  const after = (st, n, sub, hot) => er ? { main: "ไม่แสดง", sub: "เวลา ER อาจรวมเวลาตรวจรักษา", p80: "", hot: false } : leg(st, n, sub, hot);
   return {
     hx: leg(o.regToHx, c.n, "ลงทะเบียนถึงซักประวัติ"),
     dr: leg(o.hxToDr, c.n, "ซักประวัติถึงตรวจเสร็จ (ทุกคน)", stepHot),
@@ -381,7 +382,7 @@ function buildRules(J) {
   }
   const er = J.clinics.find(c => c.erRetrospective);
   if (er) quality.push({
-    title: `ฉุกเฉิน ER: เวลาอาจคีย์ย้อนหลัง${lowCov(er.lab.cov) ? ` · มีเวลาแล็บครบ ${passTxt(er.lab.cov)}` : ""}`,
+    title: `ฉุกเฉิน ER: เวลาอาจรวมเวลาตรวจรักษา${lowCov(er.lab.cov) ? ` · มีเวลาแล็บครบ ${passTxt(er.lab.cov)}` : ""}`,
     desc: "ใช้ NYFlow Link ER หรือ HiwinScan ER วัดเวลารอจริง",
   });
   return { waits, quality };
@@ -437,7 +438,7 @@ function tvBoard(J, span) {
     </div>
     <section class="tv-units"><div class="tv-row tv-h"><span>ค่ากลางถึงห้องยา</span><span></span>${axHead(max)}<span>ใน 120 นาที</span></div>${list.map(c => {
       const st = c.overall.regToRx, s = c.overall.rx120;
-      return `<div class="tv-row"><span class="n">${c.label}${c.erRetrospective ? "<small>เวลาอาจคีย์ย้อนหลัง</small>" : ""}</span><b>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</b>${axis(st, max, { cls: axCls(c) })}<b class="${c.erRetrospective ? "" : rxClsOf(s)}">${c.erRetrospective ? "—" : passTxt(s)}</b></div>`;
+      return `<div class="tv-row"><span class="n">${c.label}${c.erRetrospective ? "<small>เวลาอาจรวมเวลาตรวจรักษา</small>" : ""}</span><b>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</b>${axis(st, max, { cls: axCls(c) })}<b class="${c.erRetrospective ? "" : rxClsOf(s)}">${c.erRetrospective ? "—" : passTxt(s)}</b></div>`;
     }).join("")}</section>
     <section class="tv-one ${one?.sev || ""}">${one ? one.title : waits.length ? `พบ ${waits.length} จุดที่รอเกินเกณฑ์` : "ยังไม่พบจุดที่รอเกินเกณฑ์ชัดเจน"}</section>
     <p class="tv-foot">${span} · รับบริการ ${cnt(J.clinics.find(x => x.id === "all")?.n ?? null)} · รอที่ห้องยา ${rx.txt} · แท่งอ่อน = 8 ใน 10 ไม่เกิน · เวลารายหน่วยยังไม่รวมรอรับยา</p>
@@ -574,7 +575,7 @@ const DEFS = [
 const DEF_FEW = ["0–4", "ไม่มีเลยหรือมี 1–4 ครั้ง ไม่แยกให้ เพื่อกันการย้อนหากลุ่มเล็ก"];
 const NOTES = [
   "ลงทะเบียนถึงห้องยายังไม่รวมรอรับยา เวลาจริงจะนานกว่านี้",
-  "เวลาของ ER อาจคีย์ย้อนหลัง ดูเป็นแนวโน้มได้ แต่ห้ามใช้เป็นเวลารอแพทย์จริง",
+  ER_TIME_WARNING,
   "ไตเทียมอยู่นานเพราะการรักษา และหน่วยอื่นรวมหลายคลินิกที่ทำงานต่างกัน จึงไม่จัดอันดับช่วงที่รอนานสุด",
 ];
 const REP_NONE = { "20100": "", z0200: "ไม่จัดอันดับ", other: "ไม่จัดอันดับ" };
@@ -633,7 +634,7 @@ function hospReport() {
         <section><h2>ลงทะเบียนถึงห้องยา แยกหน่วย</h2><div class="rep-chart">${chart}</div><p class="rep-key"><i class="m"></i>ค่ากลาง <i class="p"></i>8 ใน 10 ไม่เกิน <i class="t"></i>120 นาที · เทา = ไม่ตัดสินสี</p>
         <table><thead><tr><th>จุดบริการ</th><th>รับบริการ</th><th>ค่ากลาง</th><th>8 ใน 10 ไม่เกิน</th><th>ถึงห้องยาใน 120 นาที</th><th>ช่วงที่รอนานสุด (ค่ากลาง)</th></tr></thead><tbody>${list.map(c => {
           const st = c.overall.regToRx, top = longestOf(c);
-          return `<tr><th>${c.label}${c.erRetrospective ? "<small>เวลาอาจคีย์ย้อนหลัง</small>" : ""}</th><td>${cnt(c.n)}</td><td>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</td><td>${st.p80 != null ? mins(st.p80) : "—"}</td><td>${c.erRetrospective ? "ใช้เกณฑ์ ER" : passTxt(c.overall.rx120)}</td><td>${REP_NONE[c.id] || (top ? `${top[0]} ${mins(top[1])}` : "—")}</td></tr>`;
+          return `<tr><th>${c.label}${c.erRetrospective ? "<small>เวลาอาจรวมเวลาตรวจรักษา</small>" : ""}</th><td>${cnt(c.n)}</td><td>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</td><td>${st.p80 != null ? mins(st.p80) : "—"}</td><td>${c.erRetrospective ? "ใช้เกณฑ์ ER" : passTxt(c.overall.rx120)}</td><td>${REP_NONE[c.id] || (top ? `${top[0]} ${mins(top[1])}` : "—")}</td></tr>`;
         }).join("")}</tbody></table></section>
         <section><h2>จุดที่รอนาน</h2>${waits.length ? `<ul>${waits.map(item).join("")}</ul>` : "<p>ยังไม่พบจุดที่เกินเกณฑ์ชัดเจน หรือข้อมูลยังไม่ครบ 5 ครั้ง</p>"}<p><small>${LIMIT_TXT}</small></p></section>
         ${quality.length ? `<section><h2>คุณภาพข้อมูล</h2><ul>${quality.map(item).join("")}</ul></section>` : ""}`,
@@ -691,7 +692,7 @@ function draw() {
       <div class="card">
         <div class="head"><h2>ลงทะเบียนถึงห้องยา แยกหน่วย</h2><span class="mut">ยังไม่รวมรอรับยา เวลาจริงจะนานกว่านี้</span></div>
         ${unitTable(J)}
-        <p class="mut">"รอนานสุด" เทียบเฉพาะ OPD, NCD และห้องยา เพราะเวลา ER อาจคีย์ย้อนหลัง ไตเทียมอยู่นานเพราะการรักษา และหน่วยอื่นรวมหลายคลินิกที่ทำงานต่างกัน</p>
+        <p class="mut">"รอนานสุด" เทียบเฉพาะ OPD, NCD และห้องยา เพราะเวลา ER อาจรวมเวลาตรวจรักษา ไตเทียมอยู่นานเพราะการรักษา และหน่วยอื่นรวมหลายคลินิกที่ทำงานต่างกัน</p>
       </div>
       <div class="card">
         <div class="head"><h2>จุดที่รอนาน</h2><span class="pill ${waits.some(r => r.sev === "high") ? "bad" : waits.length ? "warn" : "plain"}">${waits.length ? `พบ ${waits.length} จุด` : "ไม่พบ"}</span></div>
@@ -773,7 +774,7 @@ function draw() {
     const fc = J.clinics.find(x => x.id === flowClinic) || opd;
     const part = fc.parts?.find(x => x.id === flowPart), quiet = calm(fc);
     if (!part) flowPart = "";
-    const why = fc.erRetrospective ? "ไม่ให้สี เพราะเวลา ER อาจคีย์ย้อนหลัง" : fc.id === "z0200" ? "ไม่ให้สี เพราะไตเทียมอยู่นานเพราะการรักษา ไม่ใช่การรอ" : "ไม่ให้สี เพราะรวมหลายคลินิกที่ทำงานต่างกัน";
+    const why = fc.erRetrospective ? "ไม่ให้สี เพราะเวลา ER อาจรวมเวลาตรวจรักษา" : fc.id === "z0200" ? "ไม่ให้สี เพราะไตเทียมอยู่นานเพราะการรักษา ไม่ใช่การรอ" : "ไม่ให้สี เพราะรวมหลายคลินิกที่ทำงานต่างกัน";
     const busy = fc.heatmap.filter(x => x.n !== 0 && x.n !== -3).map(x => x.h), h0 = Math.min(6, ...busy), h1 = Math.max(20, ...busy); // ชั่วโมงที่มีคนต้องเห็นครบ
     const hours = fc.heatmap.filter(x => x.h >= h0 && x.h <= h1), hh = h => String(h).padStart(2, "0") + ":00";
     html = `
