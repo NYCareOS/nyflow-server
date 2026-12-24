@@ -267,6 +267,24 @@ check("zero PII in /api/er/summary", "000012345" not in sum_str and "VN691220001
 code, sum_csv = req("/api/er/summary.csv?shift=all")
 check("/api/er/summary.csv downloads with UTF-8 BOM and delay reason", code == 200 and sum_csv.startswith("\ufeff") and "รอเตียง Admit" in sum_csv)
 
+# 14b. กลับก่อนตรวจ และ เสียชีวิต ต้องนับแยกจาก OPD ทั้งในสรุปและ CSV
+def csv_value(text, label):
+    return next((int(line.split('","')[1].strip('"')) for line in text.splitlines() if line.startswith(f'"{label}"')), None)
+
+
+for disp, label in (("lwbs", "กลับก่อนตรวจ"), ("dead", "เสียชีวิต")):
+    uid_d = "D" + uuid.uuid4().hex[:7].upper()
+    req("/api/cards/register", {"uid": uid_d, "label": "DISP-" + uid_d})
+    rec = req("/api/triage/record", {"workstation_id": WS, "card_uid": uid_d, "esi": 3, "idempotency_key": uuid.uuid4().hex})[1]
+    before = req("/api/er/summary?shift=all")[1]["by_disposition"]
+    dep_d = req("/api/triage/depart", {"workstation_id": WS, "card_uid": uid_d, "disposition": disp,
+                                       "expected_encounter_id": rec["encounter_id"], "idempotency_key": uuid.uuid4().hex})[1]
+    after = req("/api/er/summary?shift=all")[1]["by_disposition"]
+    check(f"depart as {disp} is saved", dep_d["ok"] and dep_d["disposition"] == disp, dep_d)
+    check(f"{disp} adds 1 to its own count only", after == {**before, disp: before[disp] + 1}, (before, after))
+    csv_d = req("/api/er/summary.csv?shift=all")[1]
+    check(f"CSV shows {disp} on its own line", csv_value(csv_d, label) == after[disp] and csv_value(csv_d, "OPD / คลินิกอื่น") == after["opd"], csv_d)
+
 # 15. Undo ER Departure (/api/triage/undo-depart) & no native dialogs on /cards
 undo_key = uuid.uuid4().hex
 code, undo_res = req("/api/triage/undo-depart", {
