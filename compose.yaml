@@ -105,6 +105,10 @@ services:
       LINK_STAFF_LOGIN: ${LINK_STAFF_LOGIN:-}
       LINK_STAFF_IDLE_MIN: ${LINK_STAFF_IDLE_MIN:-}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
+      # เกณฑ์ข้อมูลช้าของป้ายสถานะ HiWin ใช้ค่าเดียวกับ Insight
+      STALE_DAY_MINUTES: ${STALE_DAY_MINUTES:-30}
+      STALE_NIGHT_MINUTES: ${STALE_NIGHT_MINUTES:-120}
+      REPLICA_LAG_MINUTES: ${REPLICA_LAG_MINUTES:-15}
       # ER uses LINK_HIWIN_*, or SCAN_DB_*, or the unified DB_* account (nyflow)
       LINK_HIWIN_PORT: ${LINK_HIWIN_PORT:-${DB_PORT:-3306}}
       LINK_HIWIN_DB: ${LINK_HIWIN_DB:-${DB_NAME:-}}

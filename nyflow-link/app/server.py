@@ -343,6 +343,7 @@ HTML = r"""<!doctype html>
     <a id="cardsLink" href="/cards">จัดการบัตร NFC</a>
     <a id="summaryLink" href="/er-summary">สรุปเวร ER</a>
   </nav>
+  <span id="hiwin"></span>
   <div class="top-right">
     <span id="topDot" class="dot" title="สถานะ ACR122U"></span>
     <span><span id="topWs"></span> · <span id="topReader">กำลังตรวจเครื่องอ่าน</span></span>
@@ -415,6 +416,7 @@ HTML = r"""<!doctype html>
 </div>
 
 <script src="/auth.js"></script>
+<script src="/hiwin.js" data-src="/api/health" data-page="link"></script>
 <script src="/presence.js"></script>
 <script>
 const params = new URLSearchParams(location.search);
@@ -656,6 +658,7 @@ PRESENCE_JS = (Path(__file__).parent / "presence.js").read_bytes()
 CARDS_HTML = (Path(__file__).parent / "cards.html").read_bytes()
 SUMMARY_HTML = (Path(__file__).parent / "summary.html").read_bytes()
 STAFF_HTML = (Path(__file__).parent / "staff.html").read_bytes()
+HIWIN_JS = (Path(__file__).parent / "hiwin.js").read_bytes()
 STAFF_JS = (Path(__file__).parent / "staff.js").read_bytes()
 
 DELAY_LABELS = {
@@ -938,6 +941,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(PRESENCE_JS)
         elif parsed.path == "/staff.js":
             self._send(200, "application/javascript; charset=utf-8", STAFF_JS)
+        elif parsed.path == "/hiwin.js":
+            self._send(200, "application/javascript; charset=utf-8", HIWIN_JS)
         elif parsed.path == "/staff":
             self._send(200, "text/html; charset=utf-8", STAFF_HTML)
         elif parsed.path == "/api/staff/me":
@@ -1048,6 +1053,7 @@ class Handler(BaseHTTPRequestHandler):
                 "db": db_ok,
                 "demo_mode": DEMO_MODE,
                 "hiwin_mode": "ovst_readonly" if hiwin.is_enabled() else "local_demo",
+                "hiwin": hiwin.WATCH.view(),
                 "workstation_id": ws,
                 "bridge": get_bridge_status(ws),
                 "https_required": AUTH.require_https,

@@ -25,3 +25,10 @@ export function statusOf({ state, error, now = Date.now(), every, staleDay, stal
 /** ครบ = ดึงได้ทุกส่วน และตรวจยอดกระทบกันได้ครบแล้วตรง */
 export const complete = r => Boolean(r) && r.balanced === true && !r.missing?.length;
 export const healthWord = (s, today) => s.error || (!s.fetchedAt ? "starting" : s.stopped ? "stopped" : s.stale ? "stale" : complete(today) ? "ok" : "partial");
+
+/** ป้ายสถานะ HiWin บนทุกหน้า: เขียวเมื่อดึงสำเร็จ สด และครบเท่านั้น /health เปิดได้โดยไม่ใส่รหัส จึงไม่บอกสาเหตุหรือชื่อเครื่อง
+ *  tried = ดึงจบอย่างน้อยหนึ่งรอบตั้งแต่เปิดโปรแกรม (เพิ่งเปิดเครื่องแล้วเจอผลเก่าในไฟล์ ยังไม่ใช่ต่อไม่ได้) */
+export function hiwinBadge(s, today, { demo, tried }) {
+  const state = s.error || (tried && s.stopped) ? "down" : !s.fetchedAt || s.stopped ? "waiting" : s.stale ? "late" : complete(today) ? "ok" : "partial";
+  return { state, at: (state === "late" ? s.latest : s.fetchedAt) ?? null, now: s.now, demo };
+}

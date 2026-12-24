@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
@@ -154,6 +156,99 @@ def lookup_recent_er_visits(minutes: int = 120) -> dict[str, list[dict[str, Any]
             }
         )
     return by_hn
+
+
+def _replica_lag(cur) -> int | None:
+    """Seconds behind the primary; None = unknown (no permission or not a replica), -1 = replication stopped."""
+    try:
+        cur.execute("SHOW SLAVE STATUS")
+        rows = cur.fetchall()
+    except Exception as e:
+        if e.args and e.args[0] in (2006, 2013):  # connection lost, not a missing permission
+            raise
+        return None
+    if not rows:
+        return None
+    secs = [r.get("Seconds_Behind_Master") for r in rows]
+    return -1 if any(s in (None, "") for s in secs) else max(int(s) for s in secs)
+
+
+class Watch:
+    """HiWin status for the page badge. Reads one time value (no HN/VN) at most once a minute, whatever
+    the number of open screens, and in the background so /api/health never waits for HiWin."""
+
+    EVERY_SEC = 60
+    TRUST_SEC = 180  # an older result must not be shown as the present state
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._busy = False
+        self._started = self._ended = None  # monotonic
+        self._failed = False
+        self._ok_at = self._latest = self._lag = None
+
+    def check(self) -> None:
+        code = None
+        try:
+            conn = _connect()
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT MAX(vstdttm) AS t FROM ovst "
+                                "WHERE vstdttm >= CURDATE() - INTERVAL 1 DAY AND vstdttm < NOW() + INTERVAL 5 MINUTE")
+                    latest = (cur.fetchone() or {}).get("t")
+                    lag = _replica_lag(cur)
+            finally:
+                conn.close()
+        except Exception as e:  # log the code only: the message can hold the host and account
+            code = e.args[0] if e.args and isinstance(e.args[0], int) else type(e).__name__
+        with self._lock:
+            if bool(code) != self._failed:
+                print(f"[hiwin] status check {'failed: ' + str(code) if code else 'recovered'}", flush=True)
+            self._failed, self._ended = bool(code), time.monotonic()
+            if not code:
+                self._ok_at, self._latest, self._lag = datetime.now(BKK), latest, lag
+
+    def _run(self) -> None:
+        try:
+            self.check()
+        finally:
+            self._busy = False
+
+    def view(self) -> dict[str, Any]:
+        now = datetime.now(BKK)
+        out = {"state": "off", "at": None, "now": f"{now:%Y-%m-%d %H:%M}", "demo": is_enabled() and not is_real()}
+        if not is_enabled():
+            return out
+        with self._lock:
+            mono = time.monotonic()
+            if not self._busy and (self._started is None or mono - self._started >= self.EVERY_SEC):
+                self._busy, self._started = True, mono
+                threading.Thread(target=self._run, name="hiwin-status", daemon=True).start()
+            if self._ended is None or mono - self._ended > self.TRUST_SEC:
+                return {**out, "state": "waiting"}
+            at = self._ok_at
+            if self._failed:
+                state = "down"
+            elif self._late(now):
+                state, at = "late", self._latest
+            else:
+                state = "ok"
+            return {**out, "state": state, "at": f"{at:%Y-%m-%d %H:%M}" if at else None}
+
+    def _late(self, now: datetime) -> bool:
+        """Same rule as Insight health.mjs: trust the replica delay when known, else the age of the newest visit."""
+        def minutes(name: str, default: int) -> int:
+            return int(os.environ.get(name) or default)
+
+        if self._lag is not None:
+            return self._lag < 0 or self._lag > minutes("REPLICA_LAG_MINUTES", 15) * 60
+        if self._latest is None:
+            return True
+        age = (now.replace(tzinfo=None) - self._latest).total_seconds() // 60
+        return age > (minutes("STALE_DAY_MINUTES", 30) if 8 <= now.hour < 16 else minutes("STALE_NIGHT_MINUTES", 120))
+
+
+WATCH = Watch()
 
 
 def sync_visits_to_pg(pg_conn, normalized_hn: str, visits: list[dict[str, Any]]) -> None:

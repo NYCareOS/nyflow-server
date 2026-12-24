@@ -79,6 +79,7 @@
     <a id="navCards" href="/cards">จัดการบัตร NFC</a>
     <a id="navSum" href="/er-summary" aria-current="page">สรุปเวร ER</a>
   </nav>
+  <span id="hiwin"></span>
   <div class="reader"><span id="dot" class="dot"></span><span><span id="ws"></span> · <span id="reader">กำลังตรวจเครื่องอ่าน</span></span></div>
 </header>
 
@@ -153,6 +154,7 @@
 </main>
 
 <script src="/auth.js"></script>
+<script src="/hiwin.js" data-src="/api/health" data-page="link"></script>
 <script>
 const WS = new URLSearchParams(location.search).get('ws') || 'WS-REG-01';
 const $ = id => document.getElementById(id);

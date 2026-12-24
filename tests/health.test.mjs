@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { statusOf, healthWord, replicaLag, complete } from "../nyflow-insight/app/health.mjs";
+import { statusOf, healthWord, replicaLag, complete, hiwinBadge } from "../nyflow-insight/app/health.mjs";
 import { buildReport } from "../nyflow-insight/app/report.mjs";
 import { unsafeGrants } from "../nyflow-insight/app/db.mjs";
 
@@ -46,4 +46,25 @@ test("partial report is never all-valid, and unchecked totals are not called bal
   assert.equal(noAppt.balanced, null); assert.deepEqual(noAppt.missing, ["appt"]);
   assert.equal(noLab.balanced, true);
   for (const r of [noAppt, noLab, { ...good, balanced: false }, null]) assert.equal(healthWord(st("2026-12-22 10:58", 0), r), "partial");
+});
+
+test("HiWin badge is green only when the fetch worked, is fresh and is complete", () => {
+  const badge = (over, today = good, tried = true) => {
+    const { error = null, ...state } = over;
+    return hiwinBadge(statusOf({ ...opt, error, state: { fetchedAt: "2026-12-22 10:59", latest: "2026-12-22 10:58", lag: 0, ...state } }), today, { demo: false, tried });
+  };
+  assert.deepEqual(badge({}), { state: "ok", at: "2026-12-22 10:59", now: "2026-12-22 11:00", demo: false });
+  assert.equal(badge({}, { ...good, missing: ["lab"] }).state, "partial");
+  const late = badge({ lag: null, latest: "2026-12-22 08:50" });
+  assert.deepEqual([late.state, late.at], ["late", "2026-12-22 08:50"]);
+  assert.equal(badge({ lag: -1 }).state, "late");
+  for (const error of ["network", "login", "writable", "other"]) {
+    const down = badge({ error, fetchedAt: "2026-12-22 08:40" });
+    assert.deepEqual([down.state, down.at], ["down", "2026-12-22 08:40"]);
+    assert.ok(!JSON.stringify(down).includes(error), "/health เปิดได้โดยไม่ใส่รหัส ต้องไม่บอกสาเหตุ");
+  }
+  assert.equal(badge({ fetchedAt: "2026-12-22 08:40" }).state, "down");
+  assert.equal(badge({ fetchedAt: "2026-12-22 08:40" }, good, false).state, "waiting");
+  assert.equal(badge({ fetchedAt: null, latest: null }).state, "waiting");
+  assert.deepEqual([badge({ fetchedAt: null, error: "network" }).state, badge({ fetchedAt: null, error: "network" }).at], ["down", null]);
 });

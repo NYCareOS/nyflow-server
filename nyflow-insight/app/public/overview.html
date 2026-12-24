@@ -31,12 +31,13 @@ meter::-webkit-meter-optimum-value{background:#007d77;border-radius:1em}
 #status{color:#006458;font-weight:600}#status.warn,mark{background:#fff0c7;color:#804400;border-radius:.45em;padding:.32em .7em}
 [hidden]{display:none!important}
 @media(max-width:850px){section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}section:last-child{grid-template-columns:1fr}article{padding:.85em}.line{gap:.4em}a{font-size:.85em}}
+@media(max-width:640px){nav{flex-wrap:wrap;gap:.5em .8em}nav strong,nav a,nav mark{white-space:nowrap}#hiwin{order:9}}
 @media(max-width:440px){main,nav{width:94%}section{gap:.45em}.row span{min-width:7em}article{padding:.68em}}
 </style>
 <script defer src="/overview.js"></script>
 </head>
 <body>
-<header><nav><strong>NY<span>Flow</span> Insight</strong><mark hidden id="demo">ข้อมูลสมมติ</mark><a href="/details">เข้าสู่รายงานละเอียด</a></nav></header>
+<header><nav><strong>NY<span>Flow</span> Insight</strong><mark hidden id="demo">ข้อมูลสมมติ</mark><span id="hiwin"></span><a href="/details">เข้าสู่รายงานละเอียด</a></nav></header>
 <main>
 <div class="line"><h1>ภาพรวมวันนี้</h1><p role="status" id="status">กำลังโหลดข้อมูล…</p></div>
 <div id="board" hidden>
@@ -52,4 +53,6 @@ meter::-webkit-meter-optimum-value{background:#007d77;border-radius:1em}
 </section>
 </div>
 <footer><span hidden id="rounded">ยอดปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง · </span>ตรวจข้อมูลใหม่ทุกนาที · ขีดหมายถึงข้อมูลที่ซ่อนหรือไม่พร้อมแสดง · ความยาวแท่งเทียบกับค่าสูงสุดในแต่ละกราฟ<br>นับการรับบริการเป็นครั้ง คนเดียวอาจมาหลายครั้ง · คิวที่ไม่มีเวลาเริ่มอาจยังรออยู่หรือไม่ได้บันทึกเวลา</footer>
-</main></body></html>
+</main>
+<script src="/hiwin.js" data-src="/health" data-page="board"></script>
+</body></html>
