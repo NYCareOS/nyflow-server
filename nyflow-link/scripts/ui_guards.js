@@ -190,6 +190,19 @@ const CASES = [
     let r = await api('/api/triage/depart', {workstation_id:'WS-UI-LOOK', card_uid:a.uid, expected_encounter_id:a.enc, disposition:'discharge', idempotency_key:'ui-dep-' + a.uid}); ok(r.ok, r.message);
     r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:a.uid, esi:4, idempotency_key:'ui-new-' + a.uid}); ok(r.ok, r.message);
     P.$('btnBindPending').click(); await P.until(() => !['saving','card'].includes(P.mode()), 'no answer'); ok(await regStatus({enc:r.encounter_id}) === 'temporary', 'HN ไปลงผู้ป่วยรายใหม่'); }],
+  ['depart_lwbs_dead', 'ปุ่มกลับก่อนตรวจและเสียชีวิต: กดแล้วยังไม่บันทึกจนกว่าจะยืนยัน แล้วบันทึกตรงประเภท',
+   [["    disposition: disp,", "    disposition: 'opd',"]], async P => {
+    for (const [disp, name] of [['lwbs', 'กลับก่อนตรวจ'], ['dead', 'เสียชีวิต']]) {
+      const a = await patient(); await openBind(P, a); P.ev("show({...S, showDepart:true}, 90)");
+      P.f.contentDocument.querySelector(`[data-disp="${disp}"]`).click(); await sleep(200);
+      ok(P.mode() === 'card' && !P.$('departConfirm').hidden && P.$('departConfirmText').textContent.includes(name), 'no confirm ' + disp);
+      ok((await P.mine()).find(x => x.encounter_id === a.enc)?.status === 'open', 'บันทึกก่อนยืนยัน');
+      P.$('btnDepartYes').click(); await P.until(() => P.mode() === 'done', 'not saved');
+      ok((await P.mine()).find(x => x.encounter_id === a.enc)?.disposition === disp, 'ประเภทไม่ตรง ' + disp); P.ev("show({mode:'idle'})"); } }],
+  ['dead_enter_safe', 'เสียชีวิต: ปุ่มที่รอรับ Enter ต้องเป็น «ยกเลิก» ไม่ใช่ «ยืนยัน»',
+   [["$(disp === 'dead' ? 'btnDepartNo' : 'btnDepartYes').focus();", "$('btnDepartYes').focus();"]], async P => {
+    const a = await patient(); await openBind(P, a); P.ev("show({...S, showDepart:true}, 90)"); await sleep(50);
+    P.f.contentDocument.querySelector('[data-disp="dead"]').click(); ok(P.f.contentDocument.activeElement.id === 'btnDepartNo', P.f.contentDocument.activeElement.id); }],
   ['owner_warning', 'หน้าห้องบัตรชื่อจุดเดียวกันรับบัตรอยู่: หน้าคัดกรองต้องเตือน คลิกแล้วกลับมารับเอง',
    [["$('tapOwnerWarn').hidden = !r.owner || r.mine;", "$('tapOwnerWarn').hidden = true;"]], async P => {
     const g = document.createElement('iframe'); document.getElementById('f').append(g); g.src = '/?ws=' + P.ws; await new Promise(r => { g.onload = r; }); await sleep(400); g.contentWindow.dispatchEvent(new Event('focus')); await sleep(300);

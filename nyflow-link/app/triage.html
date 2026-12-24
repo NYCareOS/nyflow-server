@@ -69,11 +69,13 @@
   .tag.warn { background:#fef9c3; color:#854d0e; }
   .tag.err { background:#fee2e2; color:#991b1b; }
   #departBox { margin-top:12px; padding-top:12px; border-top:1px solid #cbd5e1; }
-  .depart-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-top:8px; }
+  .depart-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:8px; }
   .depart-btn { border:1.5px solid #94a3b8; background:#fff; color:var(--ink); border-radius:9px; padding:10px 8px; min-height:48px; font-weight:700; font-size:15px; }
   .depart-btn.dc { border-color:#15803d; background:#f0fdf4; color:#166534; }
   .depart-btn.admit { border-color:#1d4ed8; background:#eff6ff; color:#1e40af; }
   .depart-btn.refer { border-color:#b45309; background:#fffbeb; color:#92400e; }
+  .depart-btn.lwbs { border-color:#7c3aed; background:#f5f3ff; color:#5b21b6; }
+  .depart-btn.dead { border-color:#334155; background:#334155; color:#fff; }
   .depart-btn:hover { filter:brightness(.97); }
   .depart-btn.sel { box-shadow:0 0 0 2px #0f172a; }
   .depart-confirm { margin-top:10px; padding:10px 12px; border-radius:9px; border:2px solid #0f172a; background:#f8fafc; }
@@ -160,6 +162,8 @@
           <button type="button" class="depart-btn admit" data-disp="admit">Admit</button>
           <button type="button" class="depart-btn refer" data-disp="refer">Refer ส่งต่อ</button>
           <button type="button" class="depart-btn" data-disp="opd">OPD / อื่นๆ</button>
+          <button type="button" class="depart-btn lwbs" data-disp="lwbs">กลับก่อนตรวจ</button>
+          <button type="button" class="depart-btn dead" data-disp="dead">เสียชีวิต</button>
         </div>
         <div id="departConfirm" class="depart-confirm" hidden>
           <div id="departConfirmText" style="font-size:14px;font-weight:700"></div>
@@ -256,6 +260,10 @@ let S = {mode:'idle'}, timer = null, timerTotal = 0, timerLeft = 0;
 let bindState = {hn:null, vn:null};
 let selectedDelay = null;
 let pendingDisp = null;
+const DISP_CHECK = {
+  dead: 'ตรวจหมายเลขบัตรหรือเตียงให้ตรงกับผู้เสียชีวิตก่อนยืนยัน',
+  lwbs: 'ใช้เมื่อผู้ป่วยออกจาก ER ก่อนพบแพทย์เท่านั้น'
+};
 let openCases = [];
 
 function clearDepartConfirm() {
@@ -457,7 +465,7 @@ function render() {
     if (over2h) $('delayMins').textContent = S.delayMins || losMin;
     $('departTitle').textContent = isBound
       ? 'เลือกประเภทการจำหน่ายออกจาก ER (จะมีกล่องยืนยันก่อนคืนบัตร)'
-      : 'จำหน่ายออกจาก ER โดยยังไม่ได้ผูก Visit (เช่น ส่งต่อด่วน)';
+      : 'จำหน่ายออกจาก ER โดยยังไม่ได้ผูก Visit (เช่น ส่งต่อด่วน หรือกลับก่อนตรวจ)';
   }
   const hideEsi = m === 'switch' || S.kind === 'switch' || (m === 'card' && (!!S.showSwitch || (isTriaged && !S.showRetriage)));
   $('esi').hidden = hideEsi;
@@ -1010,14 +1018,15 @@ $('departBox').onclick = e => {
   $('departBox').querySelectorAll('button[data-disp]').forEach(x => x.classList.toggle('sel', x === btn));
   $('departConfirmText').textContent = `ยืนยันจำหน่าย: ${DISP_LABEL[disp] || disp} ${S.card.by_case ? S.card.card_label : `และคืนบัตร ${S.card.card_label}`}?`;
   $('cardResultBox').hidden = !(S.card.by_case && S.card.has_card);
-  $('btnDepartYes').textContent = S.card.by_case ? 'ยืนยันจำหน่าย' : 'ยืนยันจำหน่ายและคืนบัตร';
+  $('btnDepartYes').textContent = (disp === 'dead' ? 'ยืนยันเสียชีวิต' : 'ยืนยันจำหน่าย') + (S.card.by_case ? '' : 'และคืนบัตร');
   document.querySelectorAll('[name=cardResult]').forEach(x => { x.checked = false; });
   $('cardResultErr').textContent = '';
   const unbound = enc.registration_status !== 'bound';
-  $('departConfirmWarn').hidden = !unbound;
-  if (unbound) $('departConfirmWarn').textContent = 'หมายเหตุ: เคสนี้ยังไม่ได้ผูก Visit (VN) หากยืนยันจะปิดเคสทันที';
+  const warn = [DISP_CHECK[disp], unbound && 'หมายเหตุ: เคสนี้ยังไม่ได้ผูก Visit (VN) หากยืนยันจะปิดเคสทันที'].filter(Boolean);
+  $('departConfirmWarn').hidden = !warn.length;
+  $('departConfirmWarn').replaceChildren(...warn.map(t => { const d = document.createElement('div'); d.textContent = t; return d; }));
   $('departConfirm').hidden = false;
-  $('btnDepartYes').focus();
+  $(disp === 'dead' ? 'btnDepartNo' : 'btnDepartYes').focus();   // เสียชีวิต: กด Enter เผลอต้องไม่ยืนยัน
 };
 
 $('btnDepartNo').onclick = clearDepartConfirm;

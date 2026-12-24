@@ -221,7 +221,7 @@ function buildCopyText(d) {
     `สรุปเวร ER · ${dt} · ${SHIFT_LABEL[d.shift] || d.shift}`,
     `• ผู้รับบริการทั้งหมด: ${c.total} ราย (จำหน่ายแล้ว ${c.closed} · ค้างใน ER ${c.open})`,
     `• แยกตาม ESI: ESI-1=${e['ESI-1']} | ESI-2=${e['ESI-2']} | ESI-3=${e['ESI-3']} | ESI-4=${e['ESI-4']} | ESI-5=${e['ESI-5']}`,
-    `• การจำหน่าย: กลับบ้าน ${dp.discharge} | Admit ${dp.admit} | Refer ${dp.refer} | OPD ${dp.opd}`,
+    `• การจำหน่าย: กลับบ้าน ${dp.discharge} | Admit ${dp.admit} | Refer ${dp.refer} | OPD ${dp.opd} | กลับก่อนตรวจ ${dp.lwbs} | เสียชีวิต ${dp.dead}${dp.other ? ` | อื่นๆ ${dp.other}` : ''}`,
     `• เวลาอยู่ใน ER (LOS): มัธยฐาน ${l.median_min ?? '-'} นาที (เฉลี่ย ${l.avg_min ?? '-'} นาที · เกิน 2 ชม. ${l.over_2h_count} ราย)`,
     `• ผูก VN แล้ว: ${c.bound}/${c.total} ราย (รอผูก ${c.pending_bind})`
   ];
@@ -278,7 +278,7 @@ async function loadSummary() {
   $('e5').textContent = e['ESI-5'];
 
   $('dispBody').innerHTML = Object.entries(DISP_LABEL)
-    .filter(([k]) => ['discharge','admit','refer','opd'].includes(k) || dp[k] > 0)
+    .filter(([k]) => k !== 'other' || dp[k] > 0)
     .map(([k, lbl]) => `<tr><td>${esc(lbl)}</td><td class="num-col">${dp[k] || 0}</td></tr>`).join('');
 
   $('delayBody').innerHTML = (r.delay_reasons && r.delay_reasons.length)
