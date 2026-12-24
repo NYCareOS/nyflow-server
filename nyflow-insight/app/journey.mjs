@@ -608,7 +608,7 @@ const SQL_FULL = appt => `SELECT${appt}
 FROM ovst o
 WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 
-// คิวรีแบบพื้นฐาน (ใช้ได้ทันทีกับสิทธิ์ v1.1.0 เดิม ไม่ต้องรอเพิ่มสิทธิ์ 4 บรรทัด)
+// คิวรีแบบพื้นฐาน (ใช้ได้ทันทีกับสิทธิ์ v1.1.0 เดิม ไม่ต้องรอเพิ่มสิทธิ์ 3 บรรทัด)
 const SQL_BASE = appt => `SELECT${appt}
   DATE_FORMAT(o.vstdttm,'%Y-%m-%d %H:%i') AS vstdttm,
   ${CLN_EXPR} AS cln,
@@ -624,7 +624,7 @@ WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 
 export const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FIELD)|ACCESS_DENIED/.test(e?.code || "");
 
-/** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 4 บรรทัด */
+/** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 3 บรรทัด */
 export async function buildJourney(q, from, to, onSkip = () => {}, report = null) {
   const until = new Date(Date.parse(to + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
   const appt = report?.appt === null ? "" : APPT; // หน้า /details อ่านตารางนัดไม่ได้ในรอบนี้ Journey จึงไม่แยก แต่ส่วนอื่นยังทำงาน
