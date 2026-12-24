@@ -163,7 +163,7 @@ docker compose up -d --build
 
 ```sh
 ./update.sh           # ดึงโค้ดล่าสุดจาก main + รัน SQL migration ใหม่ + รีบิลด์บริการ
-./update.sh v1.2.0-rc.3  # หรือระบุเลขรุ่น (Git tag) เพื่อให้ตรงรุ่นที่ทดสอบแล้ว
+./update.sh v1.2.0-rc.4  # หรือระบุเลขรุ่น (Git tag) เพื่อให้ตรงรุ่นที่ทดสอบแล้ว
 ./update.sh --skip-pull  # ใช้เมื่อซิงก์ไฟล์เอง/แตก ZIP โดยไม่ผ่าน Git
 ./update.sh --offline nyflow-images-<รุ่น>-amd64.tar.gz  # เครื่องไม่มีอินเทอร์เน็ต (ดูหัวข้อด้านล่าง)
 ```
