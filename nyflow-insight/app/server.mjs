@@ -6,11 +6,13 @@ import { withReadOnly } from "./db.mjs";
 import { buildReport, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
 import { buildJourney, JOURNEY_WORDS } from "./journey.mjs";
 import { CompareError, COMPARE_WORDS, compare, createCompare, parseCompare } from "./compare.mjs";
-import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView } from "./scan.mjs";
+import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scanWeekOf } from "./scan.mjs";
+import { MODES, keepState, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
 import { thai, minsSince, replicaLag, statusOf, healthWord } from "./health.mjs";
 
+const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 const env = process.env, FILE = "/data/latest.json", PUB = new URL("./public/", import.meta.url);
 const log = (event, extra = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), event, ...extra }));
 const num = (k, d, min) => { const v = Number(env[k] || d); if (!(v >= min)) stop(`${k} ต้องเป็นตัวเลขตั้งแต่ ${min}`); return v; };
@@ -24,13 +26,16 @@ const db = { host: env.DB_HOST, port: num("DB_PORT", 3306, 1), user: env.DB_USER
 const key = (env.DB_PUBLIC_KEY || "").replace(/-----[^-]+-----|\s/g, "");
 if (key) db.serverPublicKey = `-----BEGIN PUBLIC KEY-----\n${key.match(/.{1,64}/g).join("\n")}\n-----END PUBLIC KEY-----\n`;
 const every = num("FETCH_MINUTES", 5, 5), staleDay = num("STALE_DAY_MINUTES", 30, 10), staleNight = num("STALE_NIGHT_MINUTES", 120, 10), lagMax = num("REPLICA_LAG_MINUTES", 15, 1);
+// ยอดของวันนี้: round5 = ปัดทีละ 5 ทุกหน้า, exact = ยอดตรง (คนที่จดเลขไว้หลายวันลบกันแล้วรู้กลุ่ม 1-4 ครั้งได้)
+const mode = env.TODAY_COUNTS || MODES[0];
+if (!MODES.includes(mode)) stop(`TODAY_COUNTS ต้องเป็น ${MODES.join(" หรือ ")}`);
 // รหัสหอ:ชื่อ:เตียง เว้นเตียงว่างได้ถ้ายังไม่ยืนยัน
 const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:").split(",").map(s => {
   const [code, label, beds] = s.split(":").map(x => x.trim());
   if (!code || !label || (beds && !/^[1-9]\d{0,3}$/.test(beds))) stop("WARDS ต้องเป็น รหัส:ชื่อ:จำนวนเตียง");
   return { code, label, beds: beds ? Number(beds) : null };
 });
-const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...COMPARE_WORDS]);
+const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...COMPARE_WORDS, ...ROOMS, ...MODES]);
 
 // ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
 const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
@@ -91,12 +96,12 @@ if (checkMode) {
   }
 }
 
-const RULES = 5; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
-let state = { rules: RULES, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
-try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = old; } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
+const RULES = 7; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
+let state = { rules: RULES, mode, scanWeek: null, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null;
+try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = keepState(old, mode); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
 
-async function fetchJourneySafe(q, from, to, report) {
-  try { return await buildJourney(q, from, to, skipped, report); }
+async function fetchJourneySafe(q, from, to, report, merge) {
+  try { return await buildJourney(q, from, to, skipped, report, merge); }
   catch (e) { if (e.fatal) throw e; skipped("journey", e); return null; }
 }
 
@@ -112,16 +117,20 @@ async function fetchAll() {
     await withReadOnly(db, async q => {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
       const [{ t }] = await q(LATEST, [since, limit, since, limit, limit]), lag = await replicaLag(q);
-      let { week, weekAt, journeyWeek } = state;
-      if (!week || week.until !== addDays(day, -1) || week.missing.length || minsSince(weekAt) >= 60) {
-        week = await buildReport(q, addDays(day, -7), day, wards, skipped);
-        journeyWeek = await fetchJourneySafe(q, addDays(day, -7), day, week);
-        weekAt = now;
+      let { week, weekAt, journeyWeek, scanWeek } = state;
+      const due = weekDue({ week, now, latest: t, lag, lagMax });
+      if (due) {
+        const fresh = await buildReport(q, due.from, addDays(due.until, 1), wards, skipped);
+        const journey = await fetchJourneySafe(q, due.from, addDays(due.until, 1), fresh);
+        if (weekReady({ old: week, week: fresh, journey, day })) [week, journeyWeek, weekAt] = [fresh, journey, now];
+        else log("week_waiting", { missing: fresh.missing });
       }
-      // วันนี้ทำทีหลังเสมอ: ต้องซ่อนให้เข้ากับยอดผู้ป่วยในที่แท็บ 7 วันแสดงอยู่
-      const today = await buildReport(q, day, addDays(day, 1), wards, skipped, week);
-      const journeyToday = await fetchJourneySafe(q, day, addDays(day, 1), today);
-      const next = { rules: RULES, fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt, journeyToday, journeyWeek };
+      const due2 = scan?.store.report() && scanWeekDue({ scanWeek, week, waiting: scan.store.pending().map(x => thai(x.at).slice(0, 10)) });
+      if (due2) scanWeek = scanWeekOf(due2, scan.store.report(), scan.store.unsure(), scan.store.total());
+      // วันนี้ทำทีหลังเสมอ: ต้องซ่อนให้เข้ากับยอดผู้ป่วยในของสัปดาห์ที่แสดงอยู่ แล้วจึงปัด
+      const raw = await buildReport(q, day, addDays(day, 1), wards, skipped, week);
+      const today = todayOut(raw, mode), journeyToday = todayOut(await fetchJourneySafe(q, day, addDays(day, 1), raw, mode !== "exact"), mode);
+      const next = { rules: RULES, mode, fetchedAt: now, latest: t.startsWith("1000") ? null : t, lag, today, week, weekAt, journeyToday, journeyWeek, scanWeek };
       assertAggregate(next, words);
       fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
       fs.renameSync(FILE + ".tmp", FILE);
@@ -129,7 +138,7 @@ async function fetchAll() {
     });
     if (error) log("recovered");
     error = null;
-    log("fetched", { missing: [...new Set([...state.today.missing, ...state.week.missing])] });
+    log("fetched", { missing: [...new Set([...state.today.missing, ...(state.week?.missing ?? [])])] });
   } catch (e) {
     error = problem(e);
     log("fetch_failed", { problem: error, code: e.code || "UNKNOWN", ...(e.privileges && { privileges: e.privileges }) });
@@ -155,7 +164,7 @@ const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.
 const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
 const permitted = overviewAccess(env);
-const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"], "/compare.js": ["compare.js", "text/javascript"] };
+const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"], "/compare.js": ["compare.js", "text/javascript"], "/report.js": ["report.js", "text/javascript"] };
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
@@ -196,8 +205,8 @@ http.createServer((req, res) => {
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
-  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: state.week, weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), scan ? scan.store.unsure() : {}, scan ? scan.store.total() : {}) }));
-  if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt }));
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: weekOut(state.week, mode), weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek, round: mode === "exact" ? undefined : round5 }) }));
+  if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt, report: { version, sample: db.host === "sample" } }));
   if (path === "/api/compare") {
     try {
       const today = thai().slice(0, 10), out = compare(cmp.weeks(), parseCompare(new URL(req.url, "http://x").searchParams), today);

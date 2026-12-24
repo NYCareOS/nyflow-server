@@ -51,12 +51,13 @@ test("store keeps anonymous minutes only, survives a restart and reads an old qu
   assert.deepEqual(s.total(), { [TODAY]: [100, 105, 110, 115, 120, 125] });
   assert.doesNotMatch(fs.readFileSync(path.join(dir, "scan-queue.json"), "utf8"), /"700\d"/);
   s = createStore({ dir, now: () => now });
-  const v = scanView("ok", ["pharmacy"], s.report(), TODAY, s.unsure(), s.total());
+  const v = scanView("ok", ["pharmacy"], s.report(), TODAY, { unsure: s.unsure(), total: s.total() });
   assert.equal(v.receive.today.n, 6);
   assert.equal(v.receive.today.hid, true); // 1 ใน 6 คนเกินเกณฑ์ ต้องไม่บอก
   assert.equal(v.receive.week, null);
   assert.equal(scanView("ok", ["er"], s.report(), TODAY).receive, null);
-  now = T0 + 9 * DAY; s.settle([]);
+  now = T0 + 11 * DAY; s.settle([]); assert.equal(Object.keys(s.total()).length, 1, "ต้องอยู่จนคัดสัปดาห์ จ.-อา. ได้ แม้รอจับคู่ 3 วัน");
+  now = T0 + 12 * DAY; s.settle([]);
   assert.deepEqual(s.total(), {});
 
   const old = tmp(), q = JSON.parse(fs.readFileSync(path.join(dir, "scan-queue.json"))); delete q.total;

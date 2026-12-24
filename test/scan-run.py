@@ -38,7 +38,7 @@ try:
     y=app/'docker-compose.yml';y.write_text(y.read_text().replace('nyflow-insight:1.1-scan',IMG))
     (app/'test.yml').write_text(f"services:\n  nyflow:\n    networks:\n      default: {{ipv4_address: {ip(10)}}}\nnetworks:\n  default: {{external: true, name: {NET}}}\n")
     def conf(extra='',on=True,user='nyflow_scan_ro',spw=sro,pub=''):
-        (app/'.env').write_text(f"DB_HOST={ip(5)}\nDB_NAME=hisim\nDB_USER=nyflow\nDB_PASSWORD='{ro}'\nDB_PUBLIC_KEY='{pub}'\nVIEW_PASSWORD='{view}'\nWEB_PORT=127.0.0.1:{web}\n"+(f"COMPOSE_FILE=docker-compose.yml:docker-compose.scan.yml:test.yml\nSCAN_PORT=127.0.0.1:{scan}\nSCAN_DB_USER={user}\nSCAN_DB_PASSWORD='{spw}'\nRX_ALLOWED_IP={ip(21)}\nRX_SCANNER_KEY='{rxk}'\nRX_SCREEN_IP={ip(31)}\nER_ALLOWED_IP={ip(22)}\nER_SCANNER_KEY='{erk}'\nER_SCREEN_IP={ip(31)}\n" if on else "COMPOSE_FILE=docker-compose.yml:test.yml\n")+extra)
+        (app/'.env').write_text(f"DB_HOST={ip(5)}\nDB_NAME=hisim\nDB_USER=nyflow\nDB_PASSWORD='{ro}'\nDB_PUBLIC_KEY='{pub}'\nVIEW_PASSWORD='{view}'\nWEB_PORT=127.0.0.1:{web}\nTODAY_COUNTS=exact\n"+(f"COMPOSE_FILE=docker-compose.yml:docker-compose.scan.yml:test.yml\nSCAN_PORT=127.0.0.1:{scan}\nSCAN_DB_USER={user}\nSCAN_DB_PASSWORD='{spw}'\nRX_ALLOWED_IP={ip(21)}\nRX_SCANNER_KEY='{rxk}'\nRX_SCREEN_IP={ip(31)}\nER_ALLOWED_IP={ip(22)}\nER_SCANNER_KEY='{erk}'\nER_SCREEN_IP={ip(31)}\n" if on else "COMPOSE_FILE=docker-compose.yml:test.yml\n")+extra)
     pub=cli("SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'").stdout.split('\t',1)[1].replace('\\n','').strip() if '8.0' in img else ''
     web_get=lambda p,auth=True:json.loads(urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{web}{p}',headers={'Authorization':'Basic '+base64.b64encode(f'nyflow:{view}'.encode()).decode()} if auth else {}),timeout=10).read())
     def wait(fn,sec=90):
@@ -50,7 +50,7 @@ try:
             time.sleep(.5)
         raise AssertionError(f'{img}: timeout '+dc('logs','--no-color').stdout[-900:])
     # ปิดตัวรับสแกน: Insight ต้องทำงานเหมือนเดิมและไม่เปิดพอร์ต
-    conf(on=False,pub=pub);dc('up','-d','--no-build');h=wait(lambda:(lambda h:h['data']!='starting' and h)(web_get('/health',False)));ok(h['scan']=='off' and web_get('/api/data')['scan']==dict(state='off',updatedAt=None,rooms=[],receive=None,days=[]),'scan off by default',h)
+    conf(on=False,pub=pub);dc('up','-d','--no-build');h=wait(lambda:(lambda h:h['data']!='starting' and h)(web_get('/health',False)));ok(h['scan']=='off' and web_get('/api/data')['scan']==dict(state='off',updatedAt=None,rooms=[],week=None,receive=None,days=[]),'scan off by default',h)
     ok('8090/tcp ->' not in run('docker','port',dc('ps','-q').stdout.strip()).stdout,'scan port closed when off')
     dc('down');conf(user='nyflow',spw=ro,pub=pub);ok('บัญชีจับคู่สแกน: ผ่าน' in dc('run','--rm','--no-deps','nyflow','--check-scan').stdout,'single unified account accepted')
     conf(pub=pub);r=dc('run','--rm','--no-deps','nyflow','--check-scan').stdout;ok('บัญชีจับคู่สแกน: ผ่าน' in r and 'ovst: มี' in r and r.count('พร้อม')==2,'check-scan',r)
@@ -86,7 +86,7 @@ try:
     def st(v):
         v=sorted(v);g=lambda p:(lambda h:math.floor(v[int(h)]+(v[min(int(h)+1,len(v)-1)]-v[int(h)])*(h%1)+.5))((len(v)-1)*p);return dict(n=len(v),med=g(.5),p25=g(.25),p75=g(.75),p80=g(.8),miss=0,bad=0,dup=0)
     ok(R=={'pharmacy':st([w for _,w in rx]),'er':st([w for _,w in er])},'median/P25/P75/P80 match independent calculation',(R,st([w for _,w in rx]),st([w for _,w in er])))
-    W=web_get('/api/data')['scan'];ok(W['state']=='ok' and len(W['days'])==8 and next(x for x in W['days'] if x['day']==day)==dict(day=day,**{r:{k:x[k] for k in('n','med','p25','p75','p80')}|{'left':0} for r,x in R.items()}) and not leak(json.dumps(W)),'web api gives n and stats only',W)
+    W=web_get('/api/data')['scan'];ok(W['state']=='ok' and len(W['days'])==(8 if W['week'] else 1) and next(x for x in W['days'] if x['day']==day)==dict(day=day,**{r:{k:x[k] for k in('n','med','p25','p75','p80')}|{'left':0} for r,x in R.items()}) and not leak(json.dumps(W)),'web api gives n and stats only',W)
     ok(W['receive']['week'] is None and W['receive']['today']==dict(n=8,days=1,pct=100,bound=0,hid=False,med=90,p25=90,p75=90,p80=90),'registration to receiving medicine is 90 minutes for all 8',W['receive'])
     # เลื่อนเวลาสแกนที่หาไม่พบให้เกิน 60 นาที แล้วต้องลบ HN
     dc('stop');edit="const f=require('fs'),p='/data/scan-queue.json',q=JSON.parse(f.readFileSync(p));q.pending.forEach(x=>x.at-=36e5);f.writeFileSync(p,JSON.stringify(q))";vol=P+'_nyflow-data'

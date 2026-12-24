@@ -1,5 +1,6 @@
 import { isIPv4 } from "node:net";
 import { complete } from "./health.mjs";
+import { FEW } from "./publish.mjs";
 import { timingSafeEqual, X509Certificate } from "node:crypto";
 
 export function overviewAccess({ DASHBOARD_CLIENT_SHA256: pin, DASHBOARD_ALLOWED_IPS: list, DASHBOARD_GATEWAY_KEY: key }) {
@@ -30,7 +31,7 @@ export function overviewAccess({ DASHBOARD_CLIENT_SHA256: pin, DASHBOARD_ALLOWED
 }
 
 // Project only the already protected totals. Never rebuild a suppressed total from its parts.
-const count = n => Number.isSafeInteger(n) && (n === 0 || (n >= 5 && n < 1e6)) ? n : null;
+const count = n => Number.isSafeInteger(n) && (n === 0 || n === FEW || (n >= 5 && n < 1e6)) ? n : null;
 export function overview(report, status, demo) {
   const at = /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(status.fetchedAt) ? status.fetchedAt : null;
   if (!report || !at) return { demo, state: "waiting" };
@@ -39,7 +40,7 @@ export function overview(report, status, demo) {
   const used = count(report.ward?.used);
   const beds = report.ward?.rows.reduce((n, row) => n + (row[2] ?? 0), 0);
   return {
-    demo, at, state: status.stale ? "stale" : complete(report) ? "ready" : "partial",
+    demo, at, rounded: report.rounded === true, state: status.stale ? "stale" : complete(report) ? "ready" : "partial",
     visits: ["all", "10100", "20100"].map(id => count(report.clin.find(c => c.id === id)?.n)),
     wait: [0, 1, 2, 3, 4].map(i => count(report.wait?.[i])),
     levels: ["1-2", "3", "4", "5", "-"].map(id => count(report.er?.find(row => row[0] === id)?.[1])),
