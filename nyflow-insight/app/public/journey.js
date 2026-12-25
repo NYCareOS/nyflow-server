@@ -79,6 +79,90 @@ const ER_NOTE = `<div class="msg warn">${ER_TIME_WARNING}</div>`;
 // ผลสัปดาห์ที่เผยแพร่ก่อนมีช่องนี้ไม่ถูกคิดใหม่ จึงไม่มีจำนวนให้แสดง
 const drRecordHTML = c => c.drRecord ? `<p><strong>บันทึกของแพทย์ใน HiWin:</strong> มี ${cnt(c.drRecord.yes)} · ไม่มี ${cnt(c.drRecord.no)}<br><span class="mut">นับเฉพาะบันทึกในวันที่ลงทะเบียน กลุ่มที่ไม่มีบันทึกยังไม่ทราบว่าใครเป็นผู้บันทึกเวลา "แพทย์ตรวจเสร็จ"</span></p>` : "";
 const STAMP_COLS = [["dr", "ตรงกับแพทย์"], ["nr", "ตรงกับพยาบาล"], ["both", "ตรงทั้งคู่"], ["neither", "ไม่ตรงกับใคร"], ["noTime", "ไม่มีเวลาตรวจเสร็จ"]];
+const ESI_LABEL = { "ESI-1": "ESI 1 (แดง)", "ESI-2": "ESI 2 (ส้ม)", "ESI-3": "ESI 3 (เหลือง)", "ESI-4": "ESI 4 (เขียว)", "ESI-5": "ESI 5 (ขาว)", unassigned: "ยังไม่ระบุระดับ" };
+const DISP_LABEL = { discharge: "กลับบ้าน", admit: "นอน รพ.", refer: "ส่งต่อ", opd: "ส่งต่อ OPD", lwbs: "ออกก่อนตรวจ (LWBS)", dead: "เสียชีวิต", other: "อื่น ๆ", open: "ยังอยู่ใน ER" };
+const DELAY_LABEL = { wait_doctor: "รอแพทย์", wait_lab_xray: "รอผลแล็บ/เอกซเรย์", wait_observe: "รอสังเกตอาการ", wait_bed: "รอเตียง/หอผู้ป่วย", wait_refer: "รอส่งต่อ", wait_pharmacy: "รอรับยา", wait_relative: "รอญาติ/รับกลับ", other: "อื่น ๆ" };
+
+function erLinkOf() {
+  if (scope === "custom") return CUSTOM?.erLink || null;
+  return D?.erLink?.[scope === "today" ? "today" : "week"] || null;
+}
+
+function linkCnt(n, rounded) {
+  if (n === null || n === undefined || n === -2) return f(n);
+  if (n === -3) return "0–4 ราย";
+  if (n < 0) return "&lt;5 ราย";
+  return rounded && n > 0 ? `ราว ${f(by5(n))} ราย` : `${f(n)} ราย`;
+}
+
+function linkTimingSummary(st, isFull, rounded) {
+  if (!st || st.med == null) {
+    const why = st?.n === 0 ? "ยังไม่มีข้อมูล" : st?.n === -3 ? "มีไม่ถึง 5 ราย หรือยังไม่มี" : "ยังไม่ครบ 5 ราย (ซ่อนค่ากลาง)";
+    return { main: "—", sub: why };
+  }
+  const bits = [`8 ใน 10 ไม่เกิน ${mins(st.p80)}`, `ช่วงกลาง ${f(st.p25)}–${f(st.p75)} นาที`, `วัดได้ ${linkCnt(st.n, rounded)}`];
+  return { main: `${mins(st.med)}${isFull ? fewTag(st) : ""}`, sub: bits.join(" · ") };
+}
+
+function erLinkCard(el, isFull, span) {
+  if (!el || !el.on) return "";
+  const head = '<div class="head"><h2>เวลาคัดกรองและอยู่ใน ER จาก NYFlow Link</h2><span class="pill plain">แตะบัตร / คัดกรองจริง · แยกจาก HiWin</span></div>';
+  if (!el.ok) {
+    return `<div class="card">${head}<p class="mut">อ่านข้อมูลจาก NYFlow Link ไม่ได้ชั่วคราว ตัวเลขจาก HiWin ด้านล่างยังแสดงตามปกติ</p></div>`;
+  }
+  const rd = el.rounded === true && !isFull;
+  const c = el.counts || {}, tr = el.triage || {}, lo = el.los || {};
+  const atNote = el.at ? ` · อ่านเมื่อ ${esc(el.at.slice(11))} น.` : "";
+  if (c.total === 0) {
+    return `<div class="card">${head}<p class="mut">ยังไม่มีเคส ER ใน NYFlow Link สำหรับช่วงนี้ (${esc(span)})${atNote}</p>${el.purgedDays > 0 ? `<p class="mut">หมายเหตุ: มี ${f(el.purgedDays)} วันในช่วงนี้ที่พ้นระยะเก็บข้อมูลรายเคส จึงไม่มีข้อมูลเวลาคัดกรอง/LOS รายเคส</p>` : ""}</div>`;
+  }
+  const tri = linkTimingSummary(tr, isFull, rd);
+  const los = linkTimingSummary(lo, isFull, rd);
+  const esiRows = (el.byEsi || [])
+    .filter(x => x.id !== "unassigned" || (rd ? x.n > 0 : x.n !== 0))
+    .map(x => {
+      const st = x.los || {};
+      const medTxt = st.med != null ? `<strong>${mins(st.med)}</strong>${isFull ? fewTag(st) : ""}` : `<span class="mut">${st.n === 0 ? "—" : "ไม่ถึง 5"}</span>`;
+      const p80Txt = st.p80 != null ? mins(st.p80) : '<span class="mut">—</span>';
+      return [
+        `<strong>${ESI_LABEL[x.id] || esc(x.id)}</strong>${isFull && x.few ? ' <span class="pill warn">ข้อมูลน้อย</span>' : ""}`,
+        linkCnt(x.n, rd),
+        linkCnt(st.n, rd),
+        medTxt,
+        p80Txt,
+      ];
+    });
+  const showItem = v => (rd ? v > 0 || v === -2 : v !== 0);
+  const dispItems = Object.entries(el.byDisposition || {})
+    .filter(([, v]) => showItem(v))
+    .map(([k, v]) => `${DISP_LABEL[k] || esc(k)} <strong>${linkCnt(v, rd)}</strong>`);
+  const delayItems = (el.delayReasons || [])
+    .filter(x => showItem(x.n))
+    .map(x => `${DELAY_LABEL[x.id] || esc(x.id)} <strong>${linkCnt(x.n, rd)}</strong>`);
+  const notes = [
+    "นับจากการแตะบัตร/คัดกรองใน NYFlow Link (รวมเคสที่ OPD ส่งเข้า ER) คนละฐานกับ HiWin ห้ามนำยอดมาบวกกัน",
+    "เวลารอแพทย์จริง (ESI Time-to-Doctor) ยังไม่มีใน NYFlow Link ตอนนี้วัดได้เฉพาะ มาถึง → คัดกรอง และ มาถึง → จำหน่าย",
+  ];
+  if (rd ? tr.retro > 0 : tr.retro !== 0 && tr.retro != null) {
+    notes.push(`มีเคสที่บันทึกเวลาคัดกรองย้อนหลัง/ประมาณการ ${linkCnt(tr.retro, rd)} (อาจทำให้เวลาคัดกรองคลาดเคลื่อน)`);
+  }
+  if (el.purgedDays > 0) {
+    notes.push(`ช่วงนี้มี ${f(el.purgedDays)} วันที่พ้นระยะเก็บข้อมูลรายเคส จึงไม่รวมในค่าเปอร์เซ็นไทล์`);
+  }
+  return `<div class="card">
+    ${head}
+    <div class="kpis">
+      <div class="kpi teal"><span>เคส ER (NYFlow Link)</span><b>${linkCnt(c.total, rd)}</b><small>จำหน่ายแล้ว ${linkCnt(c.closed, rd)} · ค้างอยู่ ${linkCnt(c.open, rd)} · ผูกบัตร/HN ${linkCnt(c.bound, rd)}</small></div>
+      <div class="kpi"><span>มาถึง → คัดกรอง (Triage)</span><b>${tri.main}</b><small>${tri.sub}</small></div>
+      <div class="kpi"><span>มาถึง → จำหน่าย (ED LOS)</span><b>${los.main}</b><small>${los.sub}${lo.le240 != null ? ` · ≤4 ชม. ${linkCnt(lo.le240, rd)}` : ""}</small></div>
+      <div class="kpi"><span>อยู่ใน ER ≥ 2 ชม.</span><b>${linkCnt(lo.over2h, rd)}</b><small>เกิน 4 ชม. ${linkCnt(lo.over4h, rd)}${scope === "today" ? ` · ค้างอยู่ ≥2 ชม. ${linkCnt(lo.openOver2h, rd)}` : ""}</small></div>
+    </div>
+    ${table(["ระดับ ESI", "เคสทั้งหมด", "จำหน่ายแล้ว (มีเวลา)", "ED LOS ค่ากลาง", "8 ใน 10 ไม่เกิน"], esiRows)}
+    ${dispItems.length ? `<p class="mut"><strong>ผลจำหน่าย (Link):</strong> ${dispItems.join(" · ")}</p>` : ""}
+    ${delayItems.length ? `<p class="mut"><strong>สาเหตุที่อยู่ ≥ 2 ชม.:</strong> ${delayItems.join(" · ")}</p>` : ""}
+    <p class="mut">${notes.join(" · ")}${atNote}</p>
+  </div>`;
+}
 /** ผลเช็กว่าเวลาตรวจเสร็จของ ER ตรงกับบันทึกของใคร ไม่มีผลให้บอกเหตุผล ไม่ปล่อยว่าง */
 function stampHTML(c, caps) {
   const cell = (n, all) => n === undefined ? "—" : `${cnt(n)}${n > 0 && all > 0 ? `<br><small class="mut">${p(n, all)}</small>` : ""}`;
@@ -774,6 +858,7 @@ function draw() {
     const out = er.flow.outcomes || {};
     html = `
       ${ER_NOTE}
+      ${erLinkCard(erLinkOf(), isFull, span)}
       <div class="kpis">
         <div class="kpi teal"><span>รับบริการ ER (${scope === "today" ? "วันนี้" : scope === "week" ? "ทั้งสัปดาห์" : "ช่วงที่เลือก"})</span><b>${cnt(er.n)}</b><small>${span}</small></div>
         <div class="kpi"><span>กลับบ้าน (ovstost=1)</span><b>${cnt(out.home ?? 0)}</b><small>${p(out.home ?? 0, er.n)}</small></div>
