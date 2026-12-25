@@ -148,5 +148,5 @@ window.nyStaff = function (ws, onChange) {
   addEventListener('pointerdown', touch, true); addEventListener('keydown', touch, true);
   setInterval(refresh, 15000); addEventListener('focus', refresh);
   refresh();
-  return {send, ensure, refresh, get me() { return me; }};
+  return {send, ensure, refresh, get me() { return me; }, get required() { return !!required; }};
 };

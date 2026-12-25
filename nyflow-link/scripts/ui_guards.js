@@ -42,7 +42,67 @@ async function findHn(P, hn) { typeIn(P, 'bindHn', hn); P.$('btnBindLookup').cli
 async function regTap(P, p) { await api('/api/demo/tap', {workstation_id:P.ws, card_uid:p.uid, view:'registration'}); for (let t = 0; P.ev('sess && sess.card_label') !== 'UI-' + p.uid; t++) { ok(t < 160, 'no tap on registration'); await sleep(25); } }
 const bedCount = async bed => (await api('/api/triage/open-cases')).cases.filter(x => x.bed_label === bed).length;
 
+// เคสไม่มีบัตรที่ค้างจากสถานการณ์ก่อนหน้า ทำให้จอถามเรื่องเคสซ้ำ จึงปิดให้หมดก่อนเริ่มแต่ละครั้ง
+async function clearNoCard() {
+  for (const x of (await api('/api/triage/open-cases')).cases.filter(x => !x.card_label))
+    await api('/api/triage/depart-case', {workstation_id:'WS-UI-LOOK', encounter_id:x.encounter_id, disposition:'discharge', expected_card_id:null, idempotency_key:'ui-clear-' + x.encounter_id});
+}
+async function noCard(P, esi) {
+  const r = await api('/api/triage/record-no-card', {workstation_id:'WS-UI-LOOK', esi, idempotency_key:'ui-twin-' + newUid()}); ok(r.ok, r.message);
+  await P.until(() => P.ev(`openCases.some(x => x.encounter_id === '${r.encounter_id}')`), 'not listed', 8000);
+  return r.encounter_id;
+}
+const cardOf = async enc => (await api('/api/triage/open-cases')).cases.find(x => x.encounter_id === enc)?.card_label;
+
+// ทำให้เคสในรายการเก่า 11 นาที และไม่ให้การโหลดรายการรอบถัดไปมาทับ
+const AGED = 'listShown = Infinity; openCases.forEach(x => { x.triaged_at = new Date(Date.now() + clockSkew - 11 * 60000).toISOString(); })';
+
 const CASES = [
+  ['twin_card_first', 'เพิ่งมี T- ที่ ESI เท่ากัน แตะบัตรว่างแล้วกด ESI: ต้องถามก่อน แล้วเชื่อมกับรายเดิมได้โดยไม่เกิดรายใหม่',
+   [["  if (!found.length) return false;", "  return false;"]], async P => {
+    const enc = await noCard(P, 3), u = await card(); await P.tap(u); await P.until(() => P.mode() === 'card', 'no card'); P.esi(3); await sleep(500);
+    ok(P.mode() === 'twin' && P.title().startsWith('ยังไม่บันทึก') && await seen(u) === 'free', P.mode() + ' ' + P.title());
+    P.btn('คนเดียวกัน'); await P.until(() => P.mode() === 'done', 'not linked'); ok(await cardOf(enc) === 'UI-' + u && await seen(u) === '3', await cardOf(enc)); }],
+  ['twin_esi_first', 'เลือก ESI ก่อนแล้วแตะบัตรว่าง: ถามเหมือนกัน และเลือก «คนละคน» แล้วเป็นรายใหม่จริง',
+   [["    if (!asked && askTwin()) return;", ""]], async P => {
+    const enc = await noCard(P, 3), u = await card(); P.esi(3); await P.tap(u); await sleep(500); ok(P.mode() === 'twin' && await seen(u) === 'free', P.mode() + ' ' + P.title());
+    P.btn('คนละคน'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await seen(u) === '3' && !await cardOf(enc), 'wrong case'); }],
+  ['twin_other_esi', 'T- ที่ ESI ต่างกัน: ไม่ถาม บันทึกได้เลย',
+   [["x.temp_code && x.esi === esi &&", "x.temp_code &&"]], async P => {
+    await noCard(P, 2); const u = await card(); P.esi(3); await P.tap(u); await P.until(() => P.mode() === 'done', 'asked for nothing'); ok(await seen(u) === '3', await seen(u)); }],
+  ['twin_old', 'T- ที่บันทึกเกิน 10 นาทีแล้ว: ไม่ถาม',
+   [["const TWIN_MS = 10 * 60000;", "const TWIN_MS = 1e12;"]], async P => {
+    await noCard(P, 3); P.ev(AGED);
+    const u = await card(); P.esi(3); await P.tap(u); await P.until(() => P.mode() === 'done', 'asked for nothing'); ok(await seen(u) === '3', await seen(u)); }],
+  ['twin_wrong_clock', 'นาฬิกาเครื่องช้าไป 11 นาที: ต้องเทียบกับเวลาระบบ ไม่ถามเรื่องเคสที่เกิน 10 นาทีแล้ว',
+   [["Math.abs(Date.now() + clockSkew - new Date(x.triaged_at))", "Math.abs(Date.now() - new Date(x.triaged_at))"]], async P => {
+    await noCard(P, 3); P.ev(AGED); P.ev('(() => { const real = Date.now.bind(Date), off = 11 * 60000; Date.now = () => real() - off; clockSkew += off; })()');
+    const u = await card(); P.esi(3); await P.tap(u); await P.until(() => P.mode() === 'done', 'asked for nothing'); ok(await seen(u) === '3', await seen(u)); }],
+  ['twin_esi1_not_held', 'ESI 1 ต้องบันทึกทันที แล้วค่อยบอกว่าอาจซ้ำ',
+   [[" || S.esi === 1) return false;", ") return false;"]], async P => {
+    await noCard(P, 1); const u = await card(); P.esi(1); await P.tap(u); await P.until(() => P.mode() === 'done', 'ESI 1 ถูกหยุดไว้'); ok(await seen(u) === '1', await seen(u));
+    ok(P.$('detail').textContent.includes('เคสซ้ำ'), P.$('detail').textContent); }],
+  ['twin_enter', 'จอถามเคสซ้ำ: Enter ต้องไม่เลือกแทนคน',
+   null, async P => {
+    const enc = await noCard(P, 3), u = await card(); P.esi(3); await P.tap(u); await P.until(() => P.mode() === 'twin', 'no question'); await sleep(200);
+    ok(!P.$('actions').contains(P.f.contentDocument.activeElement), 'ปุ่มรอรับ Enter อยู่'); P.key('Enter'); await sleep(400); ok(P.mode() === 'twin' && await seen(u) === 'free' && !await cardOf(enc), P.mode()); }],
+  ['twin_leave_page', 'จอถามเคสซ้ำค้างอยู่แล้วสลับหน้า: ต้องล้าง ไม่ไปลงบัตรคนถัดไป',
+   [["['armed','link','switch','twin'].includes(S.mode) || (S.mode === 'confirm' && S.ack)))", "['armed','link','switch'].includes(S.mode) || (S.mode === 'confirm' && S.ack)))"]], async P => {
+    await noCard(P, 3); const u = await card(); P.esi(3); await P.tap(u); await P.until(() => P.mode() === 'twin', 'no question');
+    Object.defineProperty(P.f.contentDocument, 'hidden', {value:true, configurable:true}); P.f.contentDocument.dispatchEvent(new Event('visibilitychange')); delete P.f.contentDocument.hidden;
+    ok(P.mode() === 'idle', 'ยังค้างที่ ' + P.mode()); }],
+  ['twin_then_colour', 'ตอบว่าคนละคน บัตรผิดสี แล้วแตะบัตรถูกสี: ต้องไม่ถามซ้ำ',
+   [["if (!asked && askTwin()) return;", "if (askTwin()) return;"]], async P => {
+    await noCard(P, 3); const red = await card(1), yellow = await card(3); P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'twin', 'no question');
+    P.btn('คนละคน'); await P.until(() => P.mode() === 'confirm', 'no colour warning'); await P.tap(yellow); await P.until(() => P.mode() === 'done', 'asked again');
+    ok(await seen(yellow) === '3' && await seen(red) === 'free', await seen(yellow)); }],
+  ['twin_link_colour', 'ตอบว่าคนเดียวกันแต่บัตรผิดสี: ยังต้องเตือนสีก่อนเชื่อม',
+   null, async P => {
+    const enc = await noCard(P, 3), red = await card(1); P.esi(3); await P.tap(red); await P.until(() => P.mode() === 'twin', 'no question'); P.btn('คนเดียวกัน');
+    await P.until(() => P.mode() === 'confirm', 'no colour warning'); ok(!await cardOf(enc), 'linked early'); }],
+  ['twin_retriage', 'บัตรที่มีผู้ป่วยอยู่แล้ว: ไม่ถามเรื่องเคสซ้ำ ไปหน้ายืนยันตามเดิม',
+   [["if (needsConfirm(S.card) || S.esi === 1) return false;", "if (S.esi === 1) return false;"]], async P => {
+    await noCard(P, 4); const p = await patient(3); P.esi(4); await P.tap(p.uid); await P.until(() => P.mode() === 'confirm', 'no confirm'); }],
   ['armed_expires', 'เลือก ESI ค้างไว้เกินเวลา ต้องล้างเอง ไม่ไปลงบัตรคนถัดไป',
    [["showTime: S.mode === 'armed' && S.showTime}, 60);", "showTime: S.mode === 'armed' && S.showTime});"]], async P => {
     const u = await card(); P.esi(2); ok(P.mode() === 'armed', 'not armed'); P.ev('timerLeft = 1'); await sleep(2300);
@@ -77,7 +137,7 @@ const CASES = [
     ok(P.title().includes('ยังไม่ยืนยันก่อนหน้าจอปิด'), 'เปิดใหม่แล้วไม่เตือน: ' + P.title()); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
     ok(await bedCount(bed) === 1, 'patients=' + await bedCount(bed)); await P.load(); ok(P.mode() === 'idle', 'ยังเตือนทั้งที่ยืนยันแล้ว'); }],
   ['leave_page_clears', 'สลับไปหน้าอื่นแล้วกลับมา ESI ที่เลือกค้างต้องหาย',
-   [["if (document.hidden && (['armed','link','switch'].includes(S.mode) || (S.mode === 'confirm' && S.ack)))", "if (false)"]], async P => {
+   [["if (document.hidden && (['armed','link','switch','twin'].includes(S.mode) || (S.mode === 'confirm' && S.ack)))", "if (false)"]], async P => {
     const u = await card(); P.esi(2); Object.defineProperty(P.f.contentDocument, 'hidden', {value:true, configurable:true}); P.f.contentDocument.dispatchEvent(new Event('visibilitychange'));
     delete P.f.contentDocument.hidden; await P.tap(u); await sleep(400); ok(await seen(u) === 'free', 'ESI ค้างไปลงบัตรคนถัดไป'); }],
   ['confirm_on_screen', 'ประเมินซ้ำต้องเห็นค่าเดิมและกดยืนยันก่อน',
@@ -157,7 +217,7 @@ const CASES = [
     await fault({path:'/api/triage/undo-depart', mode:'drop_reply', times:1}); P.btn('ยกเลิกการจำหน่าย'); await P.until(() => P.mode() === 'error', 'no error');
     ok(P.title().includes('ยังไม่ยืนยัน'), P.title()); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'retry failed'); ok(await seen(p.uid) === '3', await seen(p.uid)); }],
   ['stale_same_esi', 'ESI 3 เปลี่ยนเป็น 2 แล้วกลับเป็น 3 ระหว่างจอค้าง: จอเก่าต้องบันทึกทับไม่ได้',
-   [["expected_revision: e?.revision ?? null, card_level_ack,\n    reason", "card_level_ack,\n    reason"]], async P => {
+   [["expected_revision: e?.revision ?? null, card_level_ack,", "card_level_ack,"]], async P => {
     const p = await patient(3); P.esi(1); await P.tap(p.uid); await P.until(() => P.mode() === 'confirm', 'no confirm');
     for (const [esi, old] of [[2, 3], [3, 2]]) { const r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:p.uid, esi, confirmed:true, expected_encounter_id:p.enc, expected_acuity:'ESI-' + old, idempotency_key:'ui-aba-' + esi + p.uid}); ok(r.ok, r.message); }
     P.ev('saveCard(true)'); await P.until(() => P.mode() !== 'saving', 'stuck'); ok(await seen(p.uid) === '3,2,3' && P.mode() !== 'done', await seen(p.uid) + ' ' + P.title()); }],
@@ -235,13 +295,23 @@ const CASES = [
 
 (async () => {
   const rows = [], out = document.getElementById('o');
-  const attempt = async (cut, fn, path) => { await fault(null); try { const P = await page(cut, path); localStorage.removeItem('nyflow-pending-' + P.ws); await fn(P); return 'PASS'; } catch (e) { return e.message; } };
-  for (const [name, what, cut, fn, path] of CASES) {
+  // เบราว์เซอร์อาจหน่วงนาฬิกาเมื่อหน้าต่างถูกบัง ผลที่พึ่งเวลาจึงเชื่อไม่ได้: วัดช่วงที่นาฬิกาสะดุด แล้วทำใหม่ไม่ว่ารอบนั้นจะผ่านหรือไม่
+  const LAG_MS = 100;
+  let last = 0, lag = 0;
+  setInterval(() => { const t = performance.now(); lag = Math.max(lag, t - last); last = t; }, 10);
+  const once = async (cut, fn, path) => { await fault(null); await clearNoCard(); try { const P = await page(cut, path); localStorage.removeItem('nyflow-pending-' + P.ws); last = performance.now(); lag = 0; await fn(P); return 'PASS'; } catch (e) { return e.message; } };
+  const attempt = async (...a) => {
+    for (let i = 0; i < 4; i++) { const r = await once(...a); if (lag < LAG_MS || r.startsWith('guard text found')) return r; reruns++; }
+    return 'TIMER_SLOW นาฬิกาเบราว์เซอร์สะดุด ' + Math.round(lag) + ' ms ให้เปิดหน้าต่างนี้ไว้ด้านหน้าแล้วรันใหม่';
+  };
+  let reruns = 0;
+  const only = new URLSearchParams(location.search).get('only')?.split(',');
+  for (const [name, what, cut, fn, path] of CASES.filter(c => !only || only.includes(c[0]))) {
     const row = {scenario:name, what, with_guard: await attempt(null, fn, path)};
-    if (cut) { row.without_guard = await attempt(cut, fn, path); row.caught = row.without_guard !== 'PASS' && !row.without_guard.startsWith('guard text found'); }
+    if (cut) { row.without_guard = await attempt(cut, fn, path); row.caught = row.without_guard !== 'PASS' && !/^(guard text found|TIMER_SLOW)/.test(row.without_guard); }
     rows.push(row); out.textContent = rows.map(r => JSON.stringify(r)).join('\n');
   }
   await fault(null);
-  await api('/__result', {done:true, rows, agent:navigator.userAgent.replace(/.*(Chrome\/\d+).*/, '$1')});
-  out.textContent += '\nDONE';
+  await api('/__result', {done:true, reruns, rows, agent:navigator.userAgent.replace(/.*(Chrome\/\d+).*/, '$1')});
+  out.textContent += '\nDONE reruns=' + reruns;
 })();

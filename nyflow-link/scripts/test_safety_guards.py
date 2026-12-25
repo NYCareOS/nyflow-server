@@ -543,9 +543,120 @@ def origin_merge():
     ok(r["ok"] and r["encounter_id"] != src and origin_of(r["encounter_id"]) == "opd", r)
 
 
+# ---- duplicate cases. This instance has no login per person, so the web refuses them and the database is asked directly.
+def cut(src, tgt, **kw):
+    v = {"revision": f"(select max(seq) from app.triage_record where encounter_id='{src}')", "confirmed": "true", "key": key(), **kw}
+    return json.loads(psql(f"select app.er_mark_duplicate('{WS}','{src}','{tgt}',{v['revision']},{v['confirmed']},'{v['key']}')"))
+
+
+def uncut(src):
+    return json.loads(psql(f"select app.er_undo_duplicate('{WS}','{src}','{key()}')"))
+
+
+def counted(enc):
+    return psql(f"select status='open' and merged_into is null from app.encounter where id='{enc}'") == "t"
+
+
+def dup_needs_login():
+    """Without a login per person nobody can cut a case out of the totals"""
+    a, b = no_card(3), no_card(3)
+    r = post("duplicate", encounter_id=a, duplicate_of=b, expected_revision=case(a)["encounter"]["revision"], confirmed=True)
+    ok(r["outcome"] == "STAFF_LOGIN_OFF" and counted(a), r)
+
+
+def dup_keeps_carded():
+    """A case with a card in use cannot be cut"""
+    a, b = patient(3)[1], no_card(3)
+    ok(not cut(a, b)["ok"] and counted(a), "carded case left the totals")
+
+
+def dup_confirm():
+    """Cutting needs an explicit confirmation"""
+    a, b = no_card(3), no_card(3)
+    ok(not cut(a, b, confirmed="false")["ok"] and counted(a), "cut without confirmation")
+
+
+def dup_stale():
+    """Re-triaged on another screen: the old screen cannot cut it"""
+    a, b = no_card(3), no_card(3)
+    old = psql(f"select max(seq) from app.triage_record where encounter_id='{a}'")
+    ok(post("record-case", encounter_id=a, esi=1, confirmed=True, expected_acuity="ESI-3")["ok"], "re-triage")
+    ok(not cut(a, b, revision=old)["ok"] and counted(a), "cut from an old screen")
+
+
+def dup_chain():
+    """The kept case must itself still be in the totals"""
+    a, b, c = no_card(3), no_card(3), no_card(3)
+    ok(cut(a, b)["ok"], "first cut")
+    ok(not cut(c, a)["ok"] and counted(c), "cut into a case that is already gone")
+
+
+def dup_keeper_stays():
+    """A case that others were cut into cannot be cut itself"""
+    a, b, c = no_card(3), no_card(3), no_card(3)
+    ok(cut(a, b)["ok"], "first cut")
+    ok(not cut(b, c)["ok"] and counted(b), "the kept case left the totals")
+
+
+def dup_other_person():
+    """Two different HNs are never one patient"""
+    a, b = no_card(3), no_card(3)
+    psql(f"update app.encounter set pending_hn='000012345' where id='{a}'; update app.encounter set pending_hn='000099999' where id='{b}'")
+    ok(not cut(a, b)["ok"] and counted(a), "different HNs merged")
+
+
+def dup_far():
+    """Arrivals more than 12 hours apart are not one visit"""
+    a, b = no_card(3), no_card(3)
+    psql(f"update app.encounter set arrived_at=arrived_at - interval '13 hours' where id='{b}'")
+    ok(not cut(a, b)["ok"] and counted(a), "13 hours apart")
+
+
+def dup_race():
+    """Two head nurses cut A into B and B into A at once: one patient must stay"""
+    a, b = no_card(3), no_card(3)
+    with ThreadPoolExecutor(2) as ex:
+        # the first holds its transaction open for a second after it has cut
+        first = ex.submit(psql, f"begin; select app.er_mark_duplicate('{WS}','{a}','{b}',(select max(seq) from app.triage_record where encounter_id='{a}'),true,'{key()}'); select pg_sleep(1.2); commit;")
+        time.sleep(0.5)
+        second = cut(b, a)
+        first.result()
+    ok(not second["ok"] and counted(a) + counted(b) == 1, f"left in the totals: {counted(a) + counted(b)}")
+
+
+def dup_origin_stays():
+    """Cutting a case changes nothing in the case that is kept"""
+    a, b = no_card(3, origin="opd"), no_card(3)
+    ok(cut(a, b)["ok"] and origin_of(b) != "opd", "origin was copied")
+
+
+def dup_replay():
+    """After an undo, the old request must not answer that the case is cut"""
+    a, b, k = no_card(3), no_card(3), key()
+    ok(cut(a, b, key=k)["ok"] and uncut(a)["ok"], "cut and undo")
+    ok(not cut(a, b, key=k)["ok"] and counted(a), "says cut, but the case is open")
+
+
+def dup_undo_only_cut():
+    """Undo opens cut cases only, not one that was merged when a card was linked"""
+    uid = new_card()
+    psql(f"select app.registration_open_temporary_visit('{uid}','er')")
+    a = no_card(3)
+    ok(link(a, uid, tap(uid), confirmed=True)["ok"], "merge")
+    ok(not uncut(a)["ok"] and not counted(a), "a merged case came back")
+
+
+def dup_undo_day():
+    """Undo ends after 24 hours"""
+    a, b = no_card(3), no_card(3)
+    ok(cut(a, b)["ok"], "cut")
+    psql(f"update app.encounter set duplicate_marked_at=now() - interval '25 hours' where id='{a}'")
+    ok(not uncut(a)["ok"] and not counted(a), "yesterday's totals changed")
+
+
 # ---------------------------------------------------------------- guard removal: scenario -> (file, [(old, new)...]) or raw SQL
 T, C, S, L, P = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql", "13_patient_safety.sql"
-O = "14_er_origin.sql"
+O, D = "14_er_origin.sql", "15_er_duplicate.sql"
 F = "if false then"
 REPLAY = """    if (v_cached->>'ok')::boolean and exists (select 1 from app.encounter where id = p_encounter_id and status = 'closed') then
       return app_private.triage_fail('DUPLICATE_REQUEST', 'ยังไม่ได้เปิดเคส เพราะคำขอนี้เคยใช้ไปแล้วและเคสถูกจำหน่ายอีกครั้ง โหลดหน้าใหม่แล้วลองอีกครั้ง');
@@ -603,6 +714,19 @@ MUTANTS = [
     ("ยกเลิกจำหน่ายต้องใช้บัตรใบเดิม", undo_wrong_card, P, [("where a.encounter_id = v_enc.id and a.card_id = v_card.id and upper(a.period) = v_enc.departed_at) then", "where true) then")]),
     ("ไม่ตอบสำเร็จเมื่อเคสถูกปิดอีกครั้ง", undo_replay, P, [(REPLAY, REPLAY.replace("if (v_cached->>'ok')::boolean and exists", "if false and exists"))]),
     ("ไม่ลบเคสที่ยังเปิด", purge_keeps_open, P, [("where e.status = 'closed' and e.arrived_at < v_cutoff", "where e.arrived_at < v_cutoff")]),
+    ("ตัดเคสซ้ำต้องเปิดล็อกอินรายคน", dup_needs_login, S, [("if path in SUPERVISOR_PATHS and not STAFF.required(self.command, path, self.point):", "if False:")]),
+    ("ห้ามตัดเคสที่มีบัตร", dup_keeps_carded, D, [("when (app_private.er_current_card(p_enc.id)).id is not null then", "when false then")]),
+    ("บังคับยืนยันก่อนตัดเคสซ้ำ", dup_confirm, D, [("  if p_confirmed is not true then", "  " + F)]),
+    ("จอเก่าตัดเคสที่เพิ่งประเมินใหม่ไม่ได้", dup_stale, D, [("  if (select max(t.seq) from app.triage_record t where t.encounter_id = v_src.id) is distinct from p_expected_revision then", "  " + F)]),
+    ("เคสที่เก็บไว้ต้องยังอยู่ในยอด", dup_chain, D, [("    when p_tgt.merged_into is not null then", "    when false then")]),
+    ("เคสที่มีเคสอื่นรวมอยู่ตัดไม่ได้", dup_keeper_stays, D, [("when exists (select 1 from app.encounter k where k.merged_into = p_enc.id) then", "when false then")]),
+    ("HN ไม่ตรงกันตัดไม่ได้", dup_other_person, D, [("(s.hn is not null and s.hn is distinct from t.hn)", "false")]),
+    ("มาถึงห่างกันเกิน 12 ชั่วโมงตัดไม่ได้", dup_far, D, [("> 12 * 3600 then", "> 1200 * 3600 then")]),
+    ("ล็อกทั้งสองเคสก่อนตัด", dup_race, D, [("  perform 1 from app.encounter e where e.id in (p_encounter_id, p_duplicate_of) order by e.id for update;\n", "")]),
+    ("ตัดเคสซ้ำแล้วเคสที่เก็บไว้ไม่เปลี่ยน", dup_origin_stays, D, [("\n                     and new.duplicate_marked_at is null)", ")")]),
+    ("เอากลับแล้วคำขอเดิมต้องไม่ตอบว่าสำเร็จ", dup_replay, D, [("if (v_res->>'ok')::boolean and not exists (", "if false and not exists (")]),
+    ("เอากลับได้เฉพาะเคสที่ตัดเป็นเคสซ้ำ", dup_undo_only_cut, D, [("if v_enc.id is null or v_enc.duplicate_marked_at is null then", "if v_enc.id is null then")]),
+    ("เอากลับได้ภายใน 24 ชั่วโมง", dup_undo_day, D, [("if v_enc.duplicate_marked_at < clock_timestamp() - interval '24 hours' then", F)]),
 ]
 RESTORE = {
     "drop trigger": "",  # the SQL files create it again
