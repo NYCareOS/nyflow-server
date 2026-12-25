@@ -203,6 +203,8 @@ const ACK_SCOPES = ["IPD", "INFRA"];
 const ACK_EVENTS = new Set(["OPENED", "REMINDER", "ESCALATED"]);
 const ACK_LINK_MS = 24 * 3_600_000;
 const INVITE_MS = 7 * 86_400_000;
+const ENROLL_MS = 30 * 86_400_000;
+const APPROVE_MS = 365 * 86_400_000;
 
 /** ปุ่มรับทราบใน LINE: ต้องตั้งครบทั้งสามค่า ไม่ตั้งเลย = ไม่มีปุ่ม */
 function readAck(env, allowLocal) {
@@ -228,6 +230,15 @@ export function inviteLink(ack, name, scopes, now = Date.now()) {
   if (!s.length || s.some((x) => !ACK_SCOPES.includes(x))) throw new Error(`หน่วยต้องเป็น ${ACK_SCOPES.join(" หรือ ")}`);
   return liffLink(ack, "join", signedToken(ack.secret, "invite", { id: crypto.randomUUID(), n, s: s.join(","), exp: now + INVITE_MS }));
 }
+
+/** ลิงก์สำหรับทำ QR ของหน่วย ใช้ได้หลายคนใน 30 วัน แต่ละคนต้องได้รับอนุมัติก่อนจึงกดรับทราบได้ */
+export function enrollLink(ack, scope, now = Date.now()) {
+  if (!ACK_SCOPES.includes(scope)) throw new Error(`หน่วยต้องเป็น ${ACK_SCOPES.join(" หรือ ")}`);
+  return liffLink(ack, "enroll", signedToken(ack.secret, "enroll", { s: scope, exp: now + ENROLL_MS }));
+}
+
+/** ลิงก์หน้าอนุมัติ ลิงก์ไม่ให้สิทธิ์เอง ต้องเป็นคนที่ตั้งเป็นผู้อนุมัติแล้ว */
+export const approveLink = (ack, now = Date.now()) => liffLink(ack, "approve", signedToken(ack.secret, "approve", { exp: now + APPROVE_MS }));
 
 /** การ์ด LINE ที่มีปุ่มรับทราบ หรือ null เมื่อเรื่องนี้ไม่ต้องมีคนรับทราบ */
 export function ackCard(ack, body, text, now = Date.now()) {
@@ -644,13 +655,16 @@ if (isMain) {
   }
   const [command, ...args] = process.argv.slice(2);
   if (command) {
-    // คำสั่งของ IT: invite "ชื่อ" IPD|INFRA, people, revoke <รหัส>
+    // คำสั่งของ IT: invite "ชื่อ" IPD|INFRA, enroll IPD|INFRA, approve-link, approver <รหัส> on|off, people, revoke <รหัส>
     try {
       if (!config.ack) throw new Error("ยังไม่ได้ตั้งค่า ACK_URL, ACK_LIFF_ID และ ACK_SECRET");
       if (command === "invite") console.log(`ส่งลิงก์นี้ให้เจ้าตัวทางแชทส่วนตัวเท่านั้น ใช้ได้ครั้งเดียวใน 7 วัน\n${inviteLink(config.ack, args[0], args.slice(1))}`);
-      else if (command === "people") for (const p of (await callAckSite(config, "GET", "/relay/people")).people) console.log(`${p.id}  ${p.scopes}  ${p.name}`);
+      else if (command === "people") for (const p of (await callAckSite(config, "GET", "/relay/people")).people) console.log(`${p.id}  ${p.scopes}  ${p.name}${p.approver ? "  (ผู้อนุมัติ)" : ""}`);
+      else if (command === "enroll") console.log(`ทำ QR จากลิงก์นี้ ใช้ได้ 30 วัน ทุกคนต้องรออนุมัติ\n${enrollLink(config.ack, args[0])}`);
+      else if (command === "approve-link") console.log(`หน้าอนุมัติ เปิดได้เฉพาะผู้อนุมัติ ใช้ได้ 1 ปี\n${approveLink(config.ack)}`);
+      else if (command === "approver" && ["on", "off"].includes(args[1])) console.log((await callAckSite(config, "POST", "/relay/approver", { id: args[0], on: args[1] === "on" })).changed ? "บันทึกแล้ว" : "ไม่พบรหัสนี้");
       else if (command === "revoke") console.log((await callAckSite(config, "POST", "/relay/revoke", { id: args[0] })).revoked ? "ยกเลิกสิทธิ์แล้ว" : "ไม่พบรหัสนี้");
-      else throw new Error('คำสั่งที่ใช้ได้: invite "ชื่อ" IPD | people | revoke <รหัส>');
+      else throw new Error('คำสั่งที่ใช้ได้: invite "ชื่อ" IPD | enroll IPD | approve-link | approver <รหัส> on | people | revoke <รหัส>');
       process.exit(0);
     } catch (err) {
       console.error(err.detail || err.message);

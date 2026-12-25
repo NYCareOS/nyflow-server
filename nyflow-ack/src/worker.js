@@ -1,10 +1,11 @@
 // หน้ารับทราบ NYFlow: คนกดปุ่มใน LINE แล้วยืนยันตัวที่นี่ เครื่องช่วยส่ง (nyflow-relay) เป็นฝ่ายมาดึงผล
-// หน้านี้ติดต่อเข้าโรงพยาบาลไม่ได้ ไม่มีข้อมูลผู้ป่วย และไม่รับข้อความที่คนพิมพ์
+// หน้านี้ติดต่อเข้าโรงพยาบาลไม่ได้ ไม่มีข้อมูลผู้ป่วย ข้อความเดียวที่คนพิมพ์ได้คือชื่อตอนขอลงทะเบียน
 import { PAGE, APP_JS, CSS } from "./page.js";
 
 const VERIFY_URL = "https://api.line.me/oauth2/v2.1/verify";
 const LINE_ISSUER = "https://access.line.me";
 const KEEP_MS = 30 * 86_400_000;
+const MAX_WAITING = 50;
 const CLOCK_SLACK_MS = 120_000; // นาฬิกาเครื่องช่วยส่งกับที่นี่ต่างกันได้เล็กน้อย
 const enc = new TextEncoder();
 
@@ -19,6 +20,8 @@ class Fail extends Error {
     this.status = status;
   }
 }
+
+const PUBLIC = new Set(["/api/event", "/api/ack", "/api/join", "/api/enroll", "/api/enroll/status", "/api/requests", "/api/decide"]);
 
 const HEADERS = {
   "cache-control": "no-store",
@@ -104,7 +107,76 @@ async function readJson(request) {
   throw new Fail(400, "bad_request");
 }
 
-const personOf = (db, subject) => db.prepare("SELECT id, name, scopes FROM people WHERE subject_hash = ? AND revoked_at IS NULL").bind(subject).first();
+const personOf = (db, subject) => db.prepare("SELECT id, name, scopes, approver FROM people WHERE subject_hash = ? AND revoked_at IS NULL").bind(subject).first();
+
+const unitsOf = (scopes) => scopes.split(",").map((s) => SCOPES[s].unit);
+
+function cleanName(raw) {
+  const name = String(typeof raw === "string" ? raw : "").normalize("NFC").replace(/\s+/g, " ").replace(/\p{C}/gu, "").trim();
+  if (name.length < 2 || name.length > 60 || /[<>]|\d{5}/.test(name)) throw new Fail(400, "bad_name");
+  return name;
+}
+
+/** เลขที่ผู้ขออ่านจากจอตัวเองให้ผู้อนุมัติฟัง กันคนอื่นพิมพ์ชื่อแทน */
+const codeOf = (id) => String(parseInt(id.slice(0, 8), 16) % 10_000).padStart(4, "0");
+
+async function enrollView(db, scope, subject, person) {
+  const view = { unit: SCOPES[scope].unit };
+  if (person?.scopes.split(",").includes(scope)) return { ...view, state: "registered", name: person.name };
+  if (person) view.me = person.name; // มีหน่วยอื่นอยู่แล้ว กำลังขอเพิ่มหน่วย ใช้ชื่อเดิม
+  const req = await db.prepare("SELECT id, name, scope, result FROM requests WHERE subject_hash = ?").bind(subject).first();
+  if (req?.scope !== scope) return { ...view, state: "new", other: req?.result === "waiting" ? SCOPES[req.scope].unit : undefined };
+  return { ...view, state: req.result, name: req.name, code: codeOf(req.id) };
+}
+
+async function enroll(db, scope, subject, rawName, now) {
+  const person = await personOf(db, subject);
+  if (!person?.scopes.split(",").includes(scope)) {
+    const name = person ? person.name : cleanName(rawName);
+    await db.prepare("DELETE FROM requests WHERE requested_at < ?").bind(now - KEEP_MS).run();
+    const res = await db
+      .prepare(
+        `INSERT INTO requests (id, subject_hash, name, scope, requested_at)
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT COUNT(*) FROM requests WHERE result = 'waiting' AND subject_hash <> ?2) < ${MAX_WAITING}
+         ON CONFLICT (subject_hash) DO UPDATE SET id = ?1, name = ?3, scope = ?4, requested_at = ?5, result = 'waiting'`,
+      )
+      .bind(crypto.randomUUID(), subject, name, scope, now)
+      .run();
+    if (!res.meta.changes) throw new Fail(429, "too_many_requests");
+  }
+  return enrollView(db, scope, subject, person);
+}
+
+async function decide(db, approver, id, ok, now) {
+  if (typeof id !== "string" || typeof ok !== "boolean") throw new Fail(400, "bad_request");
+  const mine = "FROM requests WHERE id = ?1 AND result = 'waiting'";
+  if (!ok) return void (await db.prepare("UPDATE requests SET result = 'refused' WHERE id = ? AND result = 'waiting'").bind(id).run());
+  // ทำพร้อมกันทั้งชุด: มีหน่วยอื่นอยู่แล้ว = เพิ่มหน่วย ไม่มี = ลงทะเบียนใหม่ อนุมัติซ้ำไม่มีผล
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE people SET scopes = scopes || ',' || (SELECT scope ${mine}), approved_by = ?2
+         WHERE revoked_at IS NULL AND subject_hash = (SELECT subject_hash ${mine}) AND instr(',' || scopes || ',', ',' || (SELECT scope ${mine}) || ',') = 0`,
+      )
+      .bind(id, approver.id),
+    db
+      .prepare(
+        `INSERT INTO people (id, subject_hash, name, scopes, created_at, approved_by) SELECT id, subject_hash, name, scope, ?3, ?2 ${mine}
+         AND NOT EXISTS (SELECT 1 FROM people p WHERE p.subject_hash = requests.subject_hash AND p.revoked_at IS NULL)`,
+      )
+      .bind(id, approver.id, now),
+    db.prepare(`DELETE ${mine}`).bind(id),
+  ]);
+}
+
+async function waitingList(db) {
+  const rows = await db
+    .prepare(
+      "SELECT r.id, r.name, r.scope, r.requested_at, p.scopes AS has FROM requests r LEFT JOIN people p ON p.subject_hash = r.subject_hash AND p.revoked_at IS NULL WHERE r.result = 'waiting' ORDER BY r.requested_at",
+    )
+    .all();
+  return { requests: rows.results.map((r) => ({ id: r.id, name: r.name, unit: SCOPES[r.scope].unit, at: r.requested_at, code: codeOf(r.id), has: r.has ? unitsOf(r.has) : [] })) };
+}
 
 /** สถานะของเหตุการณ์สำหรับคนนี้ เห็นชื่อผู้กดเฉพาะคนที่มีสิทธิ์ในหน่วยเดียวกัน */
 async function eventView(db, event, person) {
@@ -145,12 +217,27 @@ async function publicApi(path, request, env, cfg, fetcher, now) {
         await db.batch([
           db.prepare("UPDATE people SET revoked_at = ? WHERE subject_hash = ? AND revoked_at IS NULL").bind(now, subject),
           db.prepare("INSERT INTO people (id, subject_hash, name, scopes, created_at) VALUES (?, ?, ?, ?, ?)").bind(invite.id, subject, invite.n, invite.s, now),
+          db.prepare("DELETE FROM requests WHERE subject_hash = ?").bind(subject),
         ]);
       } catch {
         throw new Fail(409, "invite_used"); // สองคนเปิดคำเชิญเดียวกันพร้อมกัน
       }
     }
-    return json({ name: invite.n, units: invite.s.split(",").map((s) => SCOPES[s].unit) });
+    return json({ name: invite.n, units: unitsOf(invite.s) });
+  }
+
+  if (path === "/api/enroll" || path === "/api/enroll/status") {
+    const unit = await openToken(cfg.secret, "enroll", body.token, now);
+    const subject = await whoIs(body.idToken, cfg.channelId, fetcher, now);
+    return json(path === "/api/enroll" ? await enroll(db, unit.s, subject, body.name, now) : await enrollView(db, unit.s, subject, await personOf(db, subject)));
+  }
+
+  if (path === "/api/requests" || path === "/api/decide") {
+    await openToken(cfg.secret, "approve", body.token, now);
+    const approver = await personOf(db, await whoIs(body.idToken, cfg.channelId, fetcher, now));
+    if (!approver?.approver) throw new Fail(403, "not_approver"); // ลิงก์อย่างเดียวไม่ให้สิทธิ์
+    if (path === "/api/decide") await decide(db, approver, body.id, body.ok, now);
+    return json(await waitingList(db));
   }
 
   const event = await openToken(cfg.secret, "ack", body.token, now);
@@ -181,7 +268,7 @@ async function relayApi(path, request, env, now) {
     return json({ acks: rows.results });
   }
   if (path === "/relay/people" && request.method === "GET") {
-    return json({ people: (await db.prepare("SELECT id, name, scopes, created_at FROM people WHERE revoked_at IS NULL ORDER BY created_at").all()).results });
+    return json({ people: (await db.prepare("SELECT id, name, scopes, created_at, approver, approved_by FROM people WHERE revoked_at IS NULL ORDER BY created_at").all()).results });
   }
   if (request.method !== "POST") throw new Fail(405, "method_not_allowed");
   const body = await readJson(request);
@@ -197,6 +284,10 @@ async function relayApi(path, request, env, now) {
   if (path === "/relay/revoke") {
     const res = await db.prepare("UPDATE people SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(now, String(body.id || "")).run();
     return json({ revoked: res.meta.changes });
+  }
+  if (path === "/relay/approver") {
+    const res = await db.prepare("UPDATE people SET approver = ? WHERE id = ? AND revoked_at IS NULL").bind(body.on === true ? 1 : 0, String(body.id || "")).run();
+    return json({ changed: res.meta.changes });
   }
   throw new Fail(404, "not_found");
 }
@@ -214,7 +305,7 @@ export async function handle(request, env, { fetcher = fetch, now = Date.now() }
       if (!(await isRelay(request, settings(env).secret))) throw new Fail(401, "unauthorized");
       return await relayApi(path, request, env, now);
     }
-    if (request.method === "POST" && ["/api/event", "/api/ack", "/api/join"].includes(path)) return await publicApi(path, request, env, settings(env), fetcher, now);
+    if (request.method === "POST" && PUBLIC.has(path)) return await publicApi(path, request, env, settings(env), fetcher, now);
     throw new Fail(404, "not_found");
   } catch (err) {
     if (err instanceof Fail) return json({ error: err.message }, err.status);

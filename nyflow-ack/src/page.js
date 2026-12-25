@@ -6,6 +6,8 @@ export const PAGE = `<!doctype html>
 <h1 id="title" tabindex="-1">กำลังเปิด</h1>
 <p id="meta"></p>
 <p id="status" role="status">รอสักครู่</p>
+<p id="field" hidden><label for="name">ชื่อที่ให้แสดง</label><input id="name" maxlength="60" autocomplete="off" placeholder="เช่น แนน IPD"></p>
+<ul id="list" hidden></ul>
 <button id="go" hidden></button>
 <p id="note" class="note"></p>
 </main><script src="https://static.line-scdn.net/liff/edge/2/sdk.js" referrerpolicy="no-referrer"></script><script src="/app.js"></script></body></html>`;
@@ -17,7 +19,10 @@ main{max-width:30rem;margin:0 auto;padding:1.5rem 1.25rem;background:var(--card)
 .brand{margin:0;color:var(--soft);font-size:.9rem}h1{margin:.25rem 0;font-size:1.6rem;line-height:1.35;outline:0}
 p{margin:.4rem 0;overflow-wrap:anywhere}#meta{color:var(--soft);white-space:pre-line}#status{margin:1.25rem 0;white-space:pre-line}
 button{width:100%;min-height:3.5rem;border:0;border-radius:.75rem;background:var(--go);color:var(--goink);font:inherit;font-weight:700;font-size:1.2rem}
-button:disabled{opacity:.55}button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}.note{color:var(--soft);font-size:.9rem}`;
+button:disabled{opacity:.55}button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}.note{color:var(--soft);font-size:.9rem}
+[hidden]{display:none!important}label{display:block;font-weight:700}input{width:100%;min-height:3.25rem;margin:.35rem 0 1rem;padding:0 .9rem;border:2px solid var(--soft);border-radius:.75rem;background:var(--bg);color:var(--ink);font:inherit}
+input:focus-visible{outline:3px solid var(--go);outline-offset:2px}ul{list-style:none;margin:0 0 1rem;padding:0}li{padding:1rem 0;border-top:1px solid var(--soft)}li strong{font-size:1.2rem}li p{color:var(--soft);white-space:pre-line}
+.pair{display:flex;gap:.75rem;margin-top:.75rem}.pair button{min-height:3rem;font-size:1.05rem}.pair .no{background:transparent;color:var(--ink);border:2px solid var(--soft)}`;
 
 export const APP_JS = String.raw`(() => {
   "use strict";
@@ -25,25 +30,29 @@ export const APP_JS = String.raw`(() => {
   const time = (ms) => new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(ms) + " น.";
   const TEXT = {
     bad_link: "ลิงก์นี้ใช้ไม่ได้ เปิดจากปุ่มในข้อความล่าสุดอีกครั้ง",
-    link_expired: "ลิงก์นี้หมดอายุแล้ว ใช้ปุ่มในข้อความล่าสุด หรือขอลิงก์ลงทะเบียนใหม่จาก IT",
+    link_expired: "ลิงก์นี้หมดอายุแล้ว ใช้ปุ่มในข้อความล่าสุด หรือขอลิงก์หรือ QR ลงทะเบียนใหม่จาก IT",
     invite_used: "ลิงก์ลงทะเบียนนี้ถูกใช้ไปแล้ว ขอลิงก์ใหม่จาก IT",
-    not_registered: "LINE นี้ยังไม่ได้ลงทะเบียน ขอลิงก์ลงทะเบียนจาก IT",
+    not_registered: "LINE นี้ยังไม่ได้ลงทะเบียน สแกน QR ลงทะเบียนของหน่วย หรือติดต่อ IT",
     not_your_unit: "เรื่องนี้ไม่ใช่ของหน่วยคุณ จึงกดรับทราบไม่ได้",
     login_again: "ต้องยืนยันกับ LINE อีกครั้ง",
     line_unavailable: "ติดต่อ LINE ไม่ได้ในตอนนี้ ลองใหม่อีกครั้ง",
+    not_approver: "LINE นี้ไม่มีสิทธิ์อนุมัติ ติดต่อ IT",
+    bad_name: "ใส่ชื่อ 2 ถึง 60 ตัวอักษร และห้ามใส่เลขยาว",
+    too_many_requests: "มีคำขอรออนุมัติเต็มแล้ว ติดต่อ IT",
     not_configured: "หน้านี้ยังตั้งค่าไม่ครบ แจ้ง IT",
   };
-  let invite, token;
+  let token;
   let polls = 0;
 
-  function show({ title, meta = "", status = "", button = "", run = null, note = "" }) {
+  function show({ title, meta = "", status = "", button = "", run = null, note = "", field = false, list = null }) {
+    $("field").hidden = !field; $("list").hidden = !list; $("list").replaceChildren(...(list || []));
     $("title").textContent = title; $("meta").textContent = meta; $("status").textContent = status; $("note").textContent = note;
     $("go").hidden = !button; $("go").textContent = button; $("go").disabled = false; $("go").onclick = run;
   }
-  async function call(path) {
+  async function call(path, extra) {
     let res, data;
     try {
-      res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, cache: "no-store", body: JSON.stringify({ token, idToken: liff.getIDToken() }) });
+      res = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, cache: "no-store", body: JSON.stringify({ ...extra, token, idToken: liff.getIDToken() }) });
       data = await res.json();
     } catch { throw new Error("offline"); }
     if (!res.ok) throw new Error(data.error);
@@ -53,8 +62,8 @@ export const APP_JS = String.raw`(() => {
   function failed(err, retry) {
     const code = err.message;
     const again = code === "login_again";
-    const stop = ["bad_link", "link_expired", "invite_used", "not_registered", "not_your_unit", "not_configured"].includes(code);
-    show({ title: "ยังไม่สำเร็จ", status: TEXT[code] || "เชื่อมต่อไม่ได้ ยังไม่ยืนยันว่ารับทราบแล้ว ลองใหม่อีกครั้ง", button: again ? "ยืนยันกับ LINE" : stop ? "" : "ลองใหม่", run: again ? login : retry });
+    const stop = ["bad_link", "link_expired", "invite_used", "not_registered", "not_your_unit", "not_approver", "too_many_requests", "not_configured"].includes(code);
+    show({ title: "ยังไม่สำเร็จ", status: TEXT[code] || "เชื่อมต่อไม่ได้ ยังไม่ยืนยันว่าทำรายการสำเร็จ ลองใหม่อีกครั้ง", button: again ? "ยืนยันกับ LINE" : stop ? "" : "ลองใหม่", run: again ? login : retry });
   }
   function draw(v) {
     const base = { title: v.title, meta: v.unit + "\nแจ้งเมื่อ " + time(v.sent_at) };
@@ -82,6 +91,44 @@ export const APP_JS = String.raw`(() => {
       show({ title: "ลงทะเบียนแล้ว", meta: r.name, status: "รับทราบการเตือนของ: " + r.units.join(", ") + "\nครั้งต่อไปกดปุ่มในข้อความเตือนได้เลย" });
     } catch (e) { failed(e, join); }
   }
+  const KEEPS = "ระบบเก็บชื่อ หน่วย และเวลาที่กดรับทราบ ไม่เก็บข้อมูลผู้ป่วย";
+  function enrollForm(v, problem) {
+    show({ title: v.me ? "ขอเพิ่มหน่วย" : "ขอลงทะเบียนผู้รับทราบ", meta: "หน่วย: " + v.unit, field: !v.me, button: "ส่งคำขอ", run: () => enroll(v), note: KEEPS,
+      status: problem || (v.state === "refused" ? "คำขอก่อนหน้าไม่ได้รับอนุมัติ ติดต่อผู้อนุมัติก่อนส่งใหม่" : v.me ? "ส่งคำขอในชื่อ " + v.me : "ใส่ชื่อที่คนในเวรรู้จัก") + (v.other ? "\nคำขอเดิมของ " + v.other + " จะถูกแทนที่" : "") });
+  }
+  function drawEnroll(v) {
+    if (v.state === "registered") return show({ title: "ลงทะเบียนแล้ว", meta: v.name, status: "รับทราบการเตือนของ: " + v.unit + "\nกดปุ่มในข้อความเตือนได้เลย" });
+    if (v.state !== "waiting") { $("name").value = v.name || ""; return enrollForm(v); }
+    show({ title: "รออนุมัติ", meta: v.name + "\nหน่วย: " + v.unit, status: "บอกรหัส " + v.code + " กับผู้อนุมัติ\nระหว่างนี้ยังกดรับทราบไม่ได้", button: "ตรวจผลอีกครั้ง", run: enrollStatus });
+  }
+  async function enroll(v) {
+    $("go").disabled = true;
+    try { drawEnroll(await call("/api/enroll", { name: $("name").value })); }
+    catch (e) { if (e.message === "bad_name") enrollForm(v, TEXT.bad_name); else failed(e, () => enroll(v)); }
+  }
+  async function enrollStatus() { $("go").disabled = true; try { drawEnroll(await call("/api/enroll/status")); } catch (e) { failed(e, enrollStatus); } }
+
+  function row(r) {
+    const li = document.createElement("li"), name = document.createElement("strong"), info = document.createElement("p"), pair = document.createElement("div");
+    name.textContent = r.name;
+    info.textContent = "ขอหน่วย: " + r.unit + (r.has.length ? "\nมีอยู่แล้ว: " + r.has.join(", ") : "") + "\nรหัส " + r.code + " · " + time(r.at);
+    pair.className = "pair";
+    for (const [text, ok] of [["อนุมัติ", true], ["ไม่อนุมัติ", false]]) {
+      const b = document.createElement("button");
+      b.textContent = text; b.className = ok ? "" : "no"; b.setAttribute("aria-label", text + " " + r.name);
+      b.onclick = () => { for (const x of $("list").querySelectorAll("button")) x.disabled = true; void requests("/api/decide", { id: r.id, ok }, (ok ? "อนุมัติ " : "ไม่อนุมัติ ") + r.name + " แล้ว"); };
+      pair.append(b);
+    }
+    li.append(name, info, pair);
+    return li;
+  }
+  async function requests(path = "/api/requests", extra, done = "") {
+    try {
+      const { requests: all } = await call(path, extra);
+      show({ title: "คำขอลงทะเบียน", meta: all.length ? "รออนุมัติ " + all.length + " คน" : "ไม่มีคำขอรออนุมัติ", list: all.map(row), button: "โหลดใหม่", run: () => requests(),
+        status: (done ? done + "\n" : "") + (all.length ? "ถามรหัสจากเจ้าตัวให้ตรงกันก่อนอนุมัติ" : "") });
+    } catch (e) { failed(e, () => requests()); }
+  }
   async function start() {
     if (!window.liff) return failed(new Error("line_unavailable"), () => location.reload());
     try {
@@ -92,12 +139,14 @@ export const APP_JS = String.raw`(() => {
     // LINE ใส่ค่าของเราไว้ใน liff.state ก่อน แล้วจึงย้ายมาที่ลิงก์จริง
     const outer = new URLSearchParams(location.search);
     const query = outer.has("liff.state") ? new URLSearchParams(outer.get("liff.state").replace(/^[^?]*\?/, "")) : outer;
-    invite = query.get("join");
-    token = invite || query.get("t");
+    const kind = ["join", "enroll", "approve", "t"].find((k) => query.get(k));
+    token = kind && query.get(kind);
     if (!token) return failed(new Error("bad_link"));
     if (!liff.isLoggedIn()) return liff.login({ redirectUri: location.href });
-    if (!invite) return open();
-    show({ title: "ลงทะเบียนผู้รับทราบ", status: "กดปุ่มเพื่อผูก LINE ของคุณกับชื่อและหน่วยที่ IT กำหนด\nห้ามส่งลิงก์นี้ให้คนอื่น", button: "ลงทะเบียน", run: join, note: "ระบบเก็บชื่อ หน่วย และเวลาที่กดรับทราบ ไม่เก็บข้อมูลผู้ป่วย" });
+    if (kind === "t") return open();
+    if (kind === "enroll") return enrollStatus();
+    if (kind === "approve") return requests();
+    show({ title: "ลงทะเบียนผู้รับทราบ", status: "กดปุ่มเพื่อผูก LINE ของคุณกับชื่อและหน่วยที่ IT กำหนด\nห้ามส่งลิงก์นี้ให้คนอื่น", button: "ลงทะเบียน", run: join, note: KEEPS });
   }
   void start();
 })();`;

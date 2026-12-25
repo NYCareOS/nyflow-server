@@ -5,7 +5,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { handle } from "../src/worker.js";
-import { ackCard, callAckSite, createRelay, inviteLink, readConfig } from "../../nyflow-relay/relay.mjs";
+import { ackCard, approveLink, callAckSite, createRelay, enrollLink, inviteLink, readConfig } from "../../nyflow-relay/relay.mjs";
 
 const ORIGIN = "https://ack.example.test";
 const ACK = { origin: ORIGIN, liffId: "1234567890-AbCdEfGh", secret: "test-secret-0123456789-0123456789-abc" };
@@ -18,7 +18,7 @@ let env, now, lineCalls, lineAnswer;
 
 function d1() {
   const db = new DatabaseSync(":memory:");
-  db.exec(fs.readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+  for (const f of ["0001_init", "0002_requests"]) db.exec(fs.readFileSync(new URL(`../migrations/${f}.sql`, import.meta.url), "utf8"));
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     first: async () => db.prepare(sql).get(...args) ?? null,
@@ -49,8 +49,8 @@ const fakeLine = async (url, init) => {
   return Response.json({ iss: "https://access.line.me", aud: init.body.get("client_id"), sub: Buffer.from(init.body.get("id_token").split(".")[1], "base64url").toString(), exp: now / 1000 + 600 });
 };
 const site = (url, init) => handle(new Request(url, init), env, { fetcher: fakeLine, now });
-async function api(path, token, sub, headers = {}) {
-  const res = await site(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify({ token, idToken: idToken(sub) }) });
+async function api(path, token, sub, headers = {}, extra = {}) {
+  const res = await site(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify({ ...extra, token, idToken: idToken(sub) }) });
   return { status: res.status, ...(await res.json()) };
 }
 const param = (link, name) => new URL(link).searchParams.get(name);
@@ -219,4 +219,94 @@ it("relay sends the card, falls back to plain text when MOPH refuses it, and han
     plain.close();
     withButton.close();
   }
+});
+
+const CAT = `U${"c".repeat(32)}`;
+const qr = (scope = "IPD") => param(enrollLink(ACK, scope, now), "enroll");
+const desk = () => param(approveLink(ACK, now), "approve");
+const ask = (sub, name, scope) => api("/api/enroll", qr(scope), sub, {}, { name });
+const list = (sub = NAN) => api("/api/requests", desk(), sub);
+const decide = (id, ok, sub = NAN) => api("/api/decide", desk(), sub, {}, { id, ok });
+async function withApprover() {
+  await api("/api/join", invite("แนน สมมติ", "IPD", "INFRA"), NAN);
+  const { people } = await relayCall("GET", "/relay/people");
+  assert.equal((await relayCall("POST", "/relay/approver", { id: people[0].id, on: true })).changed, 1);
+  return people[0].id;
+}
+
+it("QR sign-up waits for approval, then works", async () => {
+  const boss = await withApprover();
+  assert.equal((await api("/api/enroll/status", qr(), BOY)).state, "new");
+  assert.equal((await list()).requests.length, 0, "opening the QR stores nothing");
+  const asked = await ask(BOY, "  บอย   สมมติ ");
+  assert.equal(asked.state, "waiting");
+  assert.equal((await api("/api/ack", button(), BOY)).error, "not_registered", "waiting is not registered");
+  const { requests } = await list();
+  assert.deepEqual(requests.map((r) => [r.name, r.unit, r.code, r.has]), [["บอย สมมติ", "หอผู้ป่วยใน", asked.code, []]]);
+  assert.match(asked.code, /^\d{4}$/);
+  assert.equal((await decide(requests[0].id, true)).requests.length, 0);
+  assert.equal((await decide(requests[0].id, true)).status, 200, "approving twice changes nothing");
+  assert.equal((await api("/api/enroll/status", qr(), BOY)).state, "registered");
+  assert.equal((await api("/api/ack", button(), BOY)).mine.result, "waiting");
+  assert.equal((await api("/api/ack", button({ ack_scope: "INFRA" }), BOY)).error, "not_your_unit");
+  const boy = (await relayCall("GET", "/relay/people")).people.find((p) => p.name === "บอย สมมติ");
+  assert.deepEqual([boy.approver, boy.approved_by], [0, boss]);
+});
+
+it("only an approver sees or decides; the link alone gives nothing", async () => {
+  await withApprover();
+  await api("/api/join", invite("บอย สมมติ", "IPD"), BOY);
+  await ask(CAT, "แคท สมมติ");
+  const [{ id }] = (await list()).requests;
+  for (const sub of [BOY, CAT]) {
+    assert.equal((await list(sub)).error, "not_approver");
+    assert.equal((await decide(id, true, sub)).error, "not_approver");
+  }
+  assert.equal((await api("/api/requests", qr(), NAN)).error, "bad_link");
+  assert.equal((await api("/api/enroll", desk(), CAT, {}, { name: "แคท" })).error, "bad_link");
+  assert.equal((await api("/api/ack", button(), CAT)).error, "not_registered");
+  const { people } = await relayCall("GET", "/relay/people");
+  await relayCall("POST", "/relay/approver", { id: people.find((p) => p.approver).id, on: false });
+  assert.equal((await decide(id, true)).error, "not_approver", "removed approver");
+});
+
+it("an approver can only approve what was on screen; refusal can be asked again", async () => {
+  await withApprover();
+  await ask(BOY, "บอย สมมติ");
+  const [{ id: seen }] = (await list()).requests;
+  await ask(BOY, "ชื่ออื่น สมมติ");
+  const { requests } = await decide(seen, true);
+  assert.deepEqual(requests.map((r) => r.name), ["ชื่ออื่น สมมติ"], "changed request stays waiting");
+  await decide(requests[0].id, false);
+  assert.equal((await api("/api/enroll/status", qr(), BOY)).state, "refused");
+  await decide(requests[0].id, true);
+  assert.equal((await api("/api/ack", button(), BOY)).error, "not_registered", "a refused request cannot be approved late");
+  assert.equal((await ask(BOY, "บอย สมมติ")).state, "waiting");
+});
+
+it("a registered person can add a unit without losing the first, the name or approver rights", async () => {
+  await api("/api/join", invite("แนน สมมติ", "IPD"), NAN);
+  const [{ id }] = (await relayCall("GET", "/relay/people")).people;
+  await relayCall("POST", "/relay/approver", { id, on: true });
+  assert.equal((await ask(NAN, "x", "IPD")).state, "registered");
+  assert.equal((await ask(NAN, "ชื่อปลอม", "INFRA")).name, "แนน สมมติ");
+  const { requests } = await list();
+  assert.deepEqual(requests[0].has, ["หอผู้ป่วยใน"]);
+  await decide(requests[0].id, true);
+  const { people } = await relayCall("GET", "/relay/people");
+  assert.deepEqual(people.map((p) => [p.id, p.name, p.scopes, p.approver]), [[id, "แนน สมมติ", "IPD,INFRA", 1]]);
+});
+
+it("names are checked, waiting requests are capped, QR codes expire", async () => {
+  await withApprover();
+  for (const bad of ["", "a", "ก".repeat(61), "<b>แนน", "HN 1234567", null, { a: 1 }]) assert.equal((await ask(BOY, bad)).error, "bad_name");
+  const put = env.DB.raw.prepare("INSERT INTO requests (id, subject_hash, name, scope, requested_at) VALUES (?, ?, 'x', 'IPD', ?)");
+  for (let i = 0; i < 50; i++) put.run(crypto.randomUUID(), `h${i}`, now);
+  assert.equal((await ask(BOY, "บอย สมมติ")).error, "too_many_requests");
+  const old = qr();
+  now += 31 * 86_400_000;
+  assert.equal((await api("/api/enroll", old, BOY, {}, { name: "บอย สมมติ" })).error, "link_expired");
+  assert.equal((await ask(BOY, "บอย สมมติ")).state, "waiting", "old requests are cleared");
+  assert.equal((await list()).requests.length, 1);
+  assert.throws(() => enrollLink(ACK, "ER"), /หน่วย/);
 });
