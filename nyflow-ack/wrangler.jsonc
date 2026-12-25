@@ -1,11 +1,11 @@
 {
-  // แยกจาก NamYuen RM ทั้งชื่อ ฐานข้อมูล และกุญแจ ยังไม่เคยขึ้นระบบจริง
+  // แยกจาก NamYuen RM ทั้งชื่อ ฐานข้อมูล และกุญแจ
   "name": "nyflow-ack",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
-  "d1_databases": [{ "binding": "DB", "database_name": "nyflow-ack", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "nyflow-ack", "database_id": "98b664ed-15c6-4083-bd90-c812bff22930", "migrations_dir": "migrations" }],
   // สองค่านี้ได้จาก LINE Developers ส่วน ACK_SECRET ใส่ด้วย wrangler secret put ห้ามเขียนในไฟล์
-  "vars": { "LIFF_ID": "", "LINE_LOGIN_CHANNEL_ID": "" }
+  "vars": { "LIFF_ID": "2013433286-jhgpTBA9", "LINE_LOGIN_CHANNEL_ID": "2013433286" }
 }
