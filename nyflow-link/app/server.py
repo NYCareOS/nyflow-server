@@ -778,18 +778,22 @@ class Handler(BaseHTTPRequestHandler):
     def _staff_gate(self, path: str, body: dict) -> bool:
         """Who is saving. Returns False after it has already answered. The body can only disagree, never choose."""
         ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_ip
-        who = STAFF.current(self._staff_token(), touch=True)
+        admin = path.startswith("/api/staff/admin/")
+        who = STAFF.current(self._staff_token(), touch=True, fresh=admin)
         if not who:
-            STAFF.denied("write_denied", None, ws, ip, path)
+            again = admin and STAFF.current(self._staff_token(), touch=False)  # logged in, but the PIN was typed too long ago
+            if not again:
+                STAFF.denied("write_denied", None, ws, ip, path)
+            why = "ใส่ PIN อีกครั้งก่อนจัดการบัญชีเจ้าหน้าที่" if again else "ล็อกอินด้วยบัญชีของตัวเองก่อนบันทึก"
             self._send(401, "application/json; charset=utf-8",
-                       json.dumps(staff.fail("STAFF_LOGIN_REQUIRED", "ล็อกอินด้วยบัญชีของตัวเองก่อนบันทึก"), ensure_ascii=False).encode("utf-8"),
+                       json.dumps(staff.fail("STAFF_LOGIN_REQUIRED", why), ensure_ascii=False).encode("utf-8"),
                        {"X-Staff-Required": "1"})
             return False
         if body.get("staff_id") != who["id"]:
             STAFF.denied("write_other_person", who, ws, ip, path)
             self._json(409, staff.fail("STAFF_CHANGED", f"รายการนี้กดไว้ก่อน {who['name']} ล็อกอิน จึงไม่บันทึกในชื่อนี้ ให้ผู้ที่กดล็อกอินแล้วลองอีกครั้ง หรือกดเริ่มใหม่"))
             return False
-        if path.startswith("/api/staff/admin/") and not who["supervisor"]:
+        if admin and not who["supervisor"]:
             STAFF.denied("admin_denied", who, ws, ip, path)
             self._json(403, staff.fail("NOT_SUPERVISOR", "หน้านี้ใช้ได้เฉพาะหัวหน้าเวร"))
             return False

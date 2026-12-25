@@ -7,6 +7,7 @@ window.nyStaff = function (ws, onChange) {
   const css = el('style', {textContent: `
     #staffBar { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:600; flex-wrap:wrap; }
     #staffBar button, #staffBar a { border:1px solid #94a3b8; background:#fff; color:#0f172a; border-radius:8px; padding:6px 12px; min-height:40px; font:inherit; font-weight:600; text-decoration:none; display:inline-flex; align-items:center; cursor:pointer; }
+    #staffBar.shift #staffName { background:#fef3c7; border:1px solid #b45309; color:#0f172a; border-radius:8px; padding:6px 12px; font-size:16px; font-weight:700; }
     #staffBar[hidden] { display:none; }
     #staffDlg { border:0; border-radius:14px; padding:22px 24px; width:min(380px,92vw); box-sizing:border-box; color:#0f172a; font-family:inherit; }
     #staffDlg::backdrop { background:#0f172a99; }
@@ -37,9 +38,11 @@ window.nyStaff = function (ws, onChange) {
   // Keys typed here are never ESI choices for the page underneath.
   dlg.addEventListener('keydown', e => e.stopPropagation());
 
+  // Shift login: nobody is logged out by a pause, so the name has to stand out and say how long it lasts.
+  const until = who => who.until ? ' (ถึง ' + new Date(who.until * 1000).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit', timeZone:'Asia/Bangkok'}) + ' น.)' : '';
   function draw() {
-    bar.hidden = !required;
-    bar.replaceChildren(el('span', {id:'staffName', textContent: me ? 'ผู้บันทึก: ' + me.name : 'ยังไม่ได้ล็อกอิน'}),
+    bar.hidden = !required; bar.classList.toggle('shift', !!(me && me.until));
+    bar.replaceChildren(el('span', {id:'staffName', textContent: me ? 'ผู้บันทึก: ' + me.name + until(me) : 'ยังไม่ได้ล็อกอิน'}),
       el('button', {type:'button', id:'staffSwitch', textContent: me ? 'เปลี่ยนคน' : 'ล็อกอิน', onclick: () => me ? out().then(ask) : ask()}));
     if (me) bar.append(el('button', {type:'button', id:'staffOut', textContent:'ออก', onclick: out}));
     if (me && me.supervisor && location.pathname !== '/staff') bar.append(el('a', {href:'/staff', textContent:'บัญชีเจ้าหน้าที่'}));
