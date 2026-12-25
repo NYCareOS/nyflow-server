@@ -5,6 +5,9 @@ import type {
   ValidatedMetricSnapshot,
 } from "./types.js";
 import { validateOutboundPayload } from "./privacy.js";
+import { bedsLeftText, snapshotText } from "./bedText.js";
+import type { NotifyPolicy } from "./policy.js";
+import { renderStyled, renderStyledBrief } from "./textStyles.js";
 
 const THAI_TIMEZONE = "Asia/Bangkok";
 
@@ -103,21 +106,14 @@ export interface DailyBriefInput {
  * PRD Section 5 & 8: Daily Hospital Brief (plain-text baseline).
  * Never substitutes 0 for missing or suppressed (<5) counts.
  */
-export function renderDailyBrief(input: DailyBriefInput): string {
+export function renderDailyBrief(input: DailyBriefInput, style: NotifyPolicy["textStyle"] = "current"): string {
+  if (style !== "current") return renderStyledBrief(input, style);
   const about = input.rounded ? "ราว " : "";
   const count = (n: number | null): string => (n !== null && n > 0 ? about : "") + formatCount(n);
-  const bedLine =
-    input.occupiedBeds !== null &&
-    input.occupiedBeds >= 0 &&
-    input.openBeds !== null &&
-    input.openBeds > 0
-      ? (() => {
-          const ratio = (input.occupiedBeds / input.openBeds) * 100;
-          const pct = input.rounded ? 5 * Math.round(ratio / 5) : ratio.toFixed(1);
-          const free = Math.max(0, input.openBeds - input.occupiedBeds);
-          return `เตียงใช้งาน: ${about}${input.occupiedBeds}/${input.openBeds} (${about}${pct}%) | ว่าง: ${about}${free}`;
-        })()
-      : "เตียงใช้งาน: ข้อมูลไม่พร้อม (ไม่แสดงค่า 0 แทน)";
+  const bedsKnown = input.occupiedBeds !== null && input.occupiedBeds >= 0 && input.openBeds !== null && input.openBeds > 0;
+  const bedLine = bedsKnown
+    ? `เตียง: ${bedsLeftText(input.occupiedBeds!, input.openBeds!, input.rounded === true)}`
+    : "เตียง: ข้อมูลไม่พร้อม (ไม่แสดงค่า 0 แทน)";
 
   const lines = [
     "[NYFlow Insight | DAILY BRIEF]",
@@ -163,7 +159,13 @@ export function renderAlertMessage(args: {
   readonly snapshot: ValidatedMetricSnapshot;
   readonly openedAtIso?: string | null | undefined;
   readonly dashboardUrl?: string | undefined;
+  readonly style?: NotifyPolicy["textStyle"] | undefined;
+  readonly nowIso?: string | undefined;
 }): string {
+  if (args.style && args.style !== "current") {
+    const styled = renderStyled({ ...args, style: args.style, openedAtIso: args.openedAtIso ?? null, nowIso: args.nowIso ?? args.snapshot.observed_at });
+    if (styled) return styled;
+  }
   const { rule, incidentId, eventType, snapshot, openedAtIso, dashboardUrl } = args;
   const moduleLabel =
     rule.module === "INSIGHT"
@@ -172,8 +174,7 @@ export function renderAlertMessage(args: {
         ? "Journey"
         : "Monitor";
 
-  const valueText =
-    snapshot.value === null ? "ไม่พร้อม" : `${snapshot.value} ${snapshot.unit}`;
+  const valueText = snapshotText(snapshot);
 
   if (eventType === "RECOVERY") {
     const lines = [

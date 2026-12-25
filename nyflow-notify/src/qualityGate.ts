@@ -142,6 +142,8 @@ export function evaluateDataQuality(
     quality_reasons: reasons,
     coverage: s.coverage,
     definition_version: s.definition_version,
+    ...(s.approx ? { approx: true } : {}),
+    ...(s.display_value !== undefined ? { display_value: s.display_value } : {}),
   };
 }
 

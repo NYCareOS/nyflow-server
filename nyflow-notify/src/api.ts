@@ -56,6 +56,12 @@ const ACTIVE_STRIP_STATES = new Set<AlertIncident["state"]>([
  * revision conflict checking, dry-run evaluation, sandbox route testing,
  * shared alert-strip projection, and redacted audit trails.
  */
+/** `last_notified_value` may be an exact bed count, which only the rule engine may see. */
+function publicIncident(inc: AlertIncident): AlertIncident {
+  const { last_notified_value: _internal, ...rest } = inc;
+  return rest;
+}
+
 export class NotifyApiService {
   constructor(
     private readonly store: NotifyStore,
@@ -85,13 +91,13 @@ export class NotifyApiService {
       }
       return true;
     });
-    return { status: 200, data: filtered };
+    return { status: 200, data: filtered.map(publicIncident) };
   }
 
   async getAlertStrip(
     actor: Actor,
     moduleFilter?: string,
-  ): Promise<ApiResponse<{ readonly active: readonly AlertStripItem[]; readonly generated_at: string }>> {
+  ): Promise<ApiResponse<{ readonly active: readonly AlertStripItem[]; readonly trial_count: number; readonly generated_at: string }>> {
     const auth = authorize(actor, "incidents:read");
     if (!auth.allowed) return { status: 403, error: auth.reason };
 
@@ -101,12 +107,17 @@ export class NotifyApiService {
     ]);
     const ruleMap = new Map(rules.map((r) => [r.id, r]));
     const active: AlertStripItem[] = [];
+    let trialCount = 0;
 
     for (const inc of incidents) {
       if (!ACTIVE_STRIP_STATES.has(inc.state)) continue;
       const rule = ruleMap.get(inc.rule_id);
       if (!rule) continue;
       if (moduleFilter && rule.module !== moduleFilter) continue;
+      if (inc.trial) {
+        trialCount += 1; // nobody was told, so it must not look like a real alarm
+        continue;
+      }
       active.push({
         id: inc.id,
         rule_id: inc.rule_id,
@@ -124,7 +135,7 @@ export class NotifyApiService {
 
     return {
       status: 200,
-      data: { active, generated_at: new Date().toISOString() },
+      data: { active, trial_count: trialCount, generated_at: new Date().toISOString() },
     };
   }
 
@@ -134,6 +145,8 @@ export class NotifyApiService {
   ): Promise<
     ApiResponse<{
       readonly active_incidents: number;
+      /** Open in trial mode: recorded only, nobody was told. */
+      readonly trial_active: number;
       readonly rules_total: number;
       readonly rules_enabled: number;
       readonly rules_unavailable: number;
@@ -161,7 +174,8 @@ export class NotifyApiService {
     return {
       status: 200,
       data: {
-        active_incidents: incidents.filter((i) => ACTIVE_STRIP_STATES.has(i.state)).length,
+        active_incidents: incidents.filter((i) => ACTIVE_STRIP_STATES.has(i.state) && !i.trial).length,
+        trial_active: incidents.filter((i) => ACTIVE_STRIP_STATES.has(i.state) && i.trial).length,
         rules_total: rules.length,
         rules_enabled: rules.filter((r) => r.enabled).length,
         rules_unavailable: rules.filter((r) => !r.data_available).length,
@@ -334,7 +348,7 @@ export class NotifyApiService {
         },
         created_at: args.nowIso,
       });
-      return { status: 200, data: updated };
+      return { status: 200, data: publicIncident(updated) };
     });
   }
 
@@ -375,7 +389,7 @@ export class NotifyApiService {
         },
         created_at: args.nowIso,
       });
-      return { status: 200, data: updated };
+      return { status: 200, data: publicIncident(updated) };
     });
   }
 

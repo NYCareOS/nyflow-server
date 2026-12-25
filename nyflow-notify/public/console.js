@@ -233,12 +233,22 @@
   // ---------- data shaping ----------
   const ruleById = (id) => state.rules.find((r) => r.id === id);
 
+  // ข้อความเดียวกับ src/bedText.ts: เลขที่ปัดแล้วห้ามอ่านเหมือนเตียงเต็มสนิท
+  function bedsLeftText(used, open, rounded) {
+    const free = open - used;
+    if (!rounded) return free <= 0 ? `เต็ม ${open} เตียง (ใช้ ${used})` : `ว่าง ${free} จาก ${open} เตียง (ใช้ ${used})`;
+    const most = free + 2;
+    if (most <= 0) return `เต็ม ${open} เตียง`;
+    return most <= 4 ? `ว่างไม่เกิน ${most} จาก ${open} เตียง อาจเต็มแล้ว` : `ว่างราว ${free} จาก ${open} เตียง (ใช้ราว ${used})`;
+  }
+
   function currentValueText(rule, scope) {
     const snaps = (state.health && state.health.scheduler && state.health.scheduler.latestSnapshots) || {};
     const snap = rule ? snaps[rule.metric_key + ":" + scope] : null;
     if (!snap) return null;
     if (snap.value === null || snap.value === undefined) return "ไม่มีข้อมูล";
     if (rule.metric_key === "device_heartbeat_age_sec" && snap.value >= 999) return "ติดต่อเครื่องไม่ได้";
+    if (rule.metric_key === "bed_occupancy_pct" && snap.denominator) return bedsLeftText(Math.round((snap.value * snap.denominator) / 100), snap.denominator, snap.approx === true);
     return snap.value + " " + label("unit", snap.unit);
   }
   function thresholdText(rule) {
@@ -331,7 +341,10 @@
   function renderUnitCards() {
     const box = $("unitCards");
     clearEl(box);
-    const active = state.incidents.filter((i) => ACTIVE_STATES.has(i.state));
+    const open = state.incidents.filter((i) => ACTIVE_STATES.has(i.state));
+    const active = open.filter((i) => !i.trial);
+    const trials = open.length - active.length;
+    if (trials) box.appendChild(el("p", { cls: "muted small", text: `โหมดทดลองพบ ${trials} เหตุการณ์ ยังไม่ส่ง LINE ดูได้ที่หน้า IT` }));
     if (!active.length) {
       box.appendChild(
         el("div", { cls: "card empty-state" }, [
@@ -383,7 +396,7 @@
           td(el("span", { text: ruleTitle(rule, inc.rule_id), title: inc.rule_id })),
           td(label("scope", inc.scope)),
           td(severityBadge(inc.severity)),
-          td(el("span", null, [stateBadge(inc.state), inc.data_stale ? " ข้อมูลล่าช้า" : "", problemBadge(inc)])),
+          td(el("span", null, [stateBadge(inc.state), inc.trial ? badge("ทดลอง", "badge-neutral") : null, inc.data_stale ? " ข้อมูลล่าช้า" : "", problemBadge(inc)])),
           td(el("span", { text: thaiTime(inc.opened_at), title: ago(inc.opened_at) })),
           td(thaiTime(inc.acknowledged_at)),
           td(incidentButtons(inc)),
@@ -688,13 +701,17 @@
     renderSending();
     const body = $("deliveriesBody");
     clearEl(body);
-    if (!state.outbox.length) {
-      const c = td("ยังไม่มีรายการส่ง");
+    const isTrial = (i) => i.state === "SIMULATED";
+    const f = $("deliveryFilter").value;
+    const list = state.outbox.filter((i) => (f === "all" ? true : f === "trial" ? isTrial(i) : !isTrial(i)));
+    $("deliveryCount").textContent = `ส่งจริง ${state.outbox.filter((i) => !isTrial(i)).length} · ทดลอง ${state.outbox.filter(isTrial).length} (จากรายการล่าสุดที่โหลดมา)`;
+    if (!list.length) {
+      const c = td(state.outbox.length ? "ไม่มีรายการในตัวกรองนี้" : "ยังไม่มีรายการส่ง");
       c.colSpan = 6;
       body.appendChild(el("tr", null, [c]));
       return;
     }
-    for (const item of state.outbox) {
+    for (const item of list) {
       const st = item.state;
       const cls = st === "ACCEPTED_BY_PROVIDER" ? "badge-ok" : st === "DEAD_LETTER" ? "badge-crit" : st === "UNKNOWN" ? "badge-warn" : "badge-neutral";
       const act = el("div", { cls: "btn-row" });
@@ -716,7 +733,7 @@
           td(el("span", { text: thaiTime(item.next_attempt_at), title: item.id })),
           td(item.route_id),
           td(el("div", null, [
-            badge(label("outbox", st), cls),
+            badge(isTrial(item) ? "ทดลอง: ถ้าเปิดจริงจะส่ง" : label("outbox", st), cls),
             item.hold_reason ? el("div", { cls: "muted small", text: label("hold", item.hold_reason) }) : null,
           ])),
           td(String(item.attempts)),
@@ -726,6 +743,24 @@
       );
     }
   }
+
+  const BED_NUMBERS = {
+    exact_internal: ["เลขตรง (ใช้ภายใน ไม่แสดงที่ไหน)", "ok"],
+    rounded_fallback: ["เลขปัด (อ่านเลขตรงไม่ได้)", "warn"],
+    rounded: ["เลขปัด (ยังไม่ได้ตั้งเลขตรง)", "info"],
+    plain: ["เลขจาก Insight ไม่ได้ปัด", "info"],
+    none: ["ไม่มีข้อมูลเตียง", "warn"],
+  };
+  const RELAY_WATCH = {
+    watching: ["เฝ้าอยู่", "ok"],
+    watching_trial: ["เฝ้าอยู่ แต่ยังไม่ส่ง LINE จริง", "info"],
+    waiting: ["รอสัญญาณแรก", "info"],
+    not_enabled: ["ยังไม่ได้เปิดเฝ้า", "warn"],
+    old_relay: ["เครื่องช่วยส่งยังเป็นรุ่นเก่า", "warn"],
+    refused: ["เครื่องช่วยส่งไม่รับสัญญาณ", "warn"],
+    unreachable: ["ส่งสัญญาณไม่ถึง", "crit"],
+    off: ["ไม่ใช้ (ไม่ได้ตั้งเครื่องช่วยส่ง)", "info"],
+  };
 
   function renderHealth() {
     const h = state.health;
@@ -747,6 +782,8 @@
       ["การส่งข้อความ", h.sending_paused ? "หยุดส่งทั้งหมดอยู่" : "เปิด", h.sending_paused ? "warn" : "ok"],
       ["ส่งไม่ถึงหรือไม่ทราบผล", String(h.undelivered ?? 0) + " รายการ", (h.undelivered || 0) > 0 ? "crit" : "ok"],
       ["ข้อความค้างส่ง", String(h.outbox_backlog ?? 0) + (h.oldest_pending_age_sec ? " (เก่าสุด " + h.oldest_pending_age_sec + " วินาที)" : ""), (h.outbox_backlog || 0) > 0 ? "warn" : "ok"],
+      ["เลขเตียงที่ใช้ตัดสิน", ...(BED_NUMBERS[sch.bedNumbers] || ["ยังไม่ได้ดึง", "info"])],
+      ["เครื่องช่วยส่งเฝ้า Notify", ...(RELAY_WATCH[sch.relayWatch] || RELAY_WATCH.off)],
     ];
     for (const [k, v, tone] of items) {
       box.appendChild(el("div", { cls: "card health-item tone-" + tone }, [el("div", { cls: "kpi-label", text: k }), el("div", { cls: "health-value", text: v })]));
@@ -798,9 +835,9 @@
       state = Object.assign(state, { incidents, rules, routes, outbox: deliveries.outbox || [], sending: summary.sending || { paused: false } });
       showBanner("");
 
-      const open = incidents.filter((i) => i.state === "OPEN").length;
+      const open = incidents.filter((i) => i.state === "OPEN" && !i.trial).length;
       $("kpiActive").textContent = String(summary.active_incidents ?? 0);
-      $("kpiActiveSub").textContent = open ? "ยังไม่มีคนรับ " + open : "";
+      $("kpiActiveSub").textContent = [open ? "ยังไม่มีคนรับ " + open : "", summary.trial_active ? "ทดลอง " + summary.trial_active : ""].filter(Boolean).join(" · ");
       $("kpiEnabled").textContent = `${summary.rules_enabled ?? 0} / ${summary.rules_total ?? 0}`;
       $("kpiUnavailable").textContent = String(summary.rules_unavailable ?? 0);
       const pending = (summary.outbox_counts?.PENDING || 0) + (summary.outbox_counts?.RETRY_WAIT || 0);
@@ -851,6 +888,7 @@
 
   $("sendingBtn").addEventListener("click", () => void toggleSending());
   $("incidentFilter").addEventListener("change", renderIncidentsTable);
+  $("deliveryFilter").addEventListener("change", renderDeliveries);
 
   $("connectBtn").addEventListener("click", () => {
     const val = $("tokenInput").value.trim();

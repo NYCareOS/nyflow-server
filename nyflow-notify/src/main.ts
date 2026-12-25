@@ -1,7 +1,8 @@
+import { DEFAULT_POLICY, type NotifyPolicy } from "./policy.js";
 import { Pool } from "pg";
 import { InMemoryNotifyStore, PostgresNotifyStore, type NotifyStore } from "./store.js";
 import { SimulatedProviderAdapter, type ProviderAdapter } from "./outboxWorker.js";
-import { SandboxWebhookAdapter } from "./sandboxAdapter.js";
+import { SandboxWebhookAdapter, relayHeartbeatUrl } from "./sandboxAdapter.js";
 import { NyflowServerCollector } from "./collectors.js";
 import { NotifyScheduler } from "./scheduler.js";
 import { NotifyApiService } from "./api.js";
@@ -197,11 +198,22 @@ async function bootstrap(): Promise<void> {
       })
     : new SimulatedProviderAdapter();
 
+  // "short" and "action" are drafts for the reading test; anything else keeps the current wording.
+  const style = process.env.NOTIFY_TEXT_STYLE;
+  const policy: NotifyPolicy = { ...DEFAULT_POLICY, textStyle: style === "short" || style === "action" ? style : "current" };
+  const relayAllow = {
+    allowLocalHttp: process.env.SANDBOX_ALLOW_LOCAL_HTTP === "true",
+    allowLanHttp: process.env.SANDBOX_ALLOW_LAN_HTTP === "true",
+  };
+  const heartbeatUrl = relayHeartbeatUrl(sandboxUrl, relayAllow);
+  const relayToken = process.env.SANDBOX_WEBHOOK_TOKEN;
   const collector = process.env.NYFLOW_SERVER_URL
     ? new NyflowServerCollector({
         baseUrl: process.env.NYFLOW_SERVER_URL,
         viewPassword: process.env.NYFLOW_SERVER_PASSWORD,
         dashboardUrl: process.env.NYFLOW_DASHBOARD_URL,
+        internalUrl: process.env.NYFLOW_INTERNAL_URL || undefined,
+        internalKey: process.env.NYFLOW_INTERNAL_KEY || undefined,
       })
     : undefined;
 
@@ -213,6 +225,8 @@ async function bootstrap(): Promise<void> {
     collectIntervalMs: Number(process.env.NOTIFY_COLLECT_MS || 60_000),
     workerIntervalMs: Number(process.env.NOTIFY_WORKER_MS || 10_000),
     retentionDays: Number(process.env.NOTIFY_RETENTION_DAYS ?? 90),
+    policy,
+    ...(heartbeatUrl && relayToken ? { heartbeat: { url: heartbeatUrl, token: relayToken } } : {}),
     logger,
   });
 

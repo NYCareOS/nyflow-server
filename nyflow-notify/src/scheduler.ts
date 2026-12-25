@@ -4,12 +4,17 @@ import { evaluateDataQuality } from "./qualityGate.js";
 import { emitScheduledReport, evaluateRule, markRuleStale } from "./ruleEngine.js";
 import { processOutboxBatch, type ProviderAdapter } from "./outboxWorker.js";
 import type { NotifyStore } from "./store.js";
-import type { CollectedInsightBundle } from "./collectors.js";
+import { DEFAULT_POLICY, type NotifyPolicy } from "./policy.js";
+import { publicSnapshot } from "./bedText.js";
+import type { BedNumbers, CollectedInsightBundle } from "./collectors.js";
 import { getBangkokDateKey, getBangkokHourMinute, renderDailyBrief } from "./templates.js";
 
 export interface CollectorSource {
   collect(nowIso: string): Promise<CollectedInsightBundle>;
 }
+
+/** off = no relay; not_enabled = the relay hears us but will not raise an alarm; old_relay = it has no such address. */
+export type RelayWatch = "off" | "waiting" | "watching" | "watching_trial" | "not_enabled" | "old_relay" | "refused" | "unreachable";
 
 export interface SchedulerHealthState {
   readonly lastCollectAt: string | null;
@@ -18,7 +23,11 @@ export interface SchedulerHealthState {
   readonly consecutiveCollectErrors: number;
   /** Collect cycles in a row where the source answered but was not "ok" (HiWin down, stale or stopped). */
   readonly consecutiveSourceProblems: number;
+  /** Rounded values only: this state is shown on /health and the console. */
   readonly latestSnapshots: Readonly<Record<string, ValidatedMetricSnapshot>>;
+  /** Which bed count the last round judged with. */
+  readonly bedNumbers: BedNumbers;
+  readonly relayWatch: RelayWatch;
 }
 
 export interface NotifySchedulerOptions {
@@ -34,6 +43,9 @@ export interface NotifySchedulerOptions {
   /** Delete alert history older than this many days (0 = keep forever). */
   readonly retentionDays?: number | undefined;
   readonly retentionIntervalMs?: number | undefined;
+  readonly policy?: Partial<NotifyPolicy> | undefined;
+  /** Tells the relay "still working" after a good round, so silence itself becomes an alarm. */
+  readonly heartbeat?: { readonly url: string; readonly token: string } | undefined;
 }
 
 /**
@@ -54,9 +66,18 @@ export class NotifyScheduler {
     consecutiveCollectErrors: 0,
     consecutiveSourceProblems: 0,
     latestSnapshots: {},
+    bedNumbers: "none",
+    relayWatch: "off",
   };
 
-  constructor(private readonly opts: NotifySchedulerOptions) {}
+  private readonly policy: NotifyPolicy;
+  private lastGoodCollectMs = Number.NEGATIVE_INFINITY;
+  private lastBeatMs = Number.NEGATIVE_INFINITY;
+
+  constructor(private readonly opts: NotifySchedulerOptions) {
+    this.policy = { ...DEFAULT_POLICY, ...opts.policy };
+    if (opts.heartbeat) this.state = { ...this.state, relayWatch: "waiting" };
+  }
 
   getHealth(): SchedulerHealthState {
     return this.state;
@@ -102,6 +123,7 @@ export class NotifyScheduler {
       const failed = await this.evaluateRules(await this.opts.store.listRules(), snapshots, nowIso);
       await this.emitDailyBrief(bundle, nowIso);
       if (failed > 0) throw new Error(`rule_evaluation_failed:${failed}`);
+      this.lastGoodCollectMs = Date.parse(nowIso);
 
       this.state = {
         ...this.state,
@@ -109,7 +131,8 @@ export class NotifyScheduler {
         lastCollectSourceHealth: bundle.sourceHealth,
         consecutiveCollectErrors: 0,
         consecutiveSourceProblems: bundle.sourceHealth === "ok" ? 0 : this.state.consecutiveSourceProblems + 1,
-        latestSnapshots: snapshots,
+        latestSnapshots: Object.fromEntries(Object.entries(snapshots).map(([k, s]) => [k, publicSnapshot(s)])),
+        bedNumbers: bundle.bedNumbers ?? "none",
       };
     } catch (err) {
       logger.error("collector_cycle_failed", {
@@ -122,6 +145,7 @@ export class NotifyScheduler {
         consecutiveCollectErrors: this.state.consecutiveCollectErrors + 1,
         consecutiveSourceProblems: this.state.consecutiveSourceProblems + 1,
         latestSnapshots: {},
+        bedNumbers: "none",
       };
       if (!bundle) {
         try {
@@ -146,7 +170,7 @@ export class NotifyScheduler {
       if (rule.comparator === "SCHEDULE" || !rule.enabled) continue;
       const snapshot = snapshots[`${rule.metric_key}:${rule.scope}`];
       try {
-        if (snapshot) await evaluateRule({ store, ruleId: rule.id, snapshot, nowIso, logger });
+        if (snapshot) await evaluateRule({ store, ruleId: rule.id, snapshot, nowIso, logger, policy: this.policy });
         else await markRuleStale({ store, ruleId: rule.id, scope: rule.scope, quality: "MISSING", logger });
       } catch (err) {
         failed += 1;
@@ -164,12 +188,15 @@ export class NotifyScheduler {
     const targetHour = this.opts.dailyBriefHour ?? 8;
     const targetMinute = this.opts.dailyBriefMinute ?? 0;
     const bkk = getBangkokHourMinute(nowIso);
-    if (bkk.hour !== targetHour || bkk.minute < targetMinute || bkk.minute >= targetMinute + 15) return;
+    const late = (bkk.hour - targetHour) * 60 + bkk.minute - targetMinute;
+    if (late < 0 || late >= this.policy.briefUntilMin) return;
+    const fresh = bundle.dailyBrief.qualityStatus === "VALID" || bundle.dailyBrief.qualityStatus === "PARTIAL";
+    if (!fresh && late < this.policy.briefWaitMin) return;
     const res = await emitScheduledReport({
       store: this.opts.store,
       ruleId: "INS-001",
       localPeriodKey: getBangkokDateKey(nowIso),
-      text: renderDailyBrief(bundle.dailyBrief),
+      text: renderDailyBrief(bundle.dailyBrief, this.policy.textStyle),
       nowIso,
     });
     if (res.reason === "no_route" || res.reason?.startsWith("privacy_blocked")) {
@@ -186,16 +213,43 @@ export class NotifyScheduler {
           adapter: this.opts.adapter,
           workerId: this.opts.workerId,
           logger,
+          maxAttempts: this.policy.maxAttempts,
+          maxBackoffSec: this.policy.maxBackoffSec,
           shouldStop: () => this.stopping,
         },
         nowIso,
       );
       this.state = { ...this.state, lastWorkerTickAt: nowIso };
+      await this.beat(nowIso);
     } catch (err) {
       logger.error("worker_tick_failed", {
         error: err instanceof Error ? err.message : "unknown_error",
       });
     }
+  }
+
+  /** Only after reading, judging, saving and the send queue all worked; a dead relay must not break the round. */
+  private async beat(nowIso: string): Promise<void> {
+    const hb = this.opts.heartbeat;
+    const nowMs = Date.parse(nowIso);
+    if (!hb || nowMs - this.lastGoodCollectMs > 180_000 || nowMs - this.lastBeatMs < 55_000) return;
+    try {
+      const res = await fetch(hb.url, { method: "POST", headers: { authorization: `Bearer ${hb.token}` }, signal: AbortSignal.timeout(5_000) });
+      const body = (await res.json().catch(() => null)) as { watching?: unknown; dry_run?: unknown } | null;
+      if (res.status < 500) this.lastBeatMs = nowMs; // a refusal will not change in ten seconds
+      this.setRelayWatch(res.ok ? (body?.watching !== true ? "not_enabled" : body.dry_run === true ? "watching_trial" : "watching") : res.status === 404 ? "old_relay" : res.status < 500 ? "refused" : "unreachable");
+    } catch {
+      // The relay is off: it raises its own alarm when it comes back and hears nothing.
+      this.setRelayWatch("unreachable");
+    }
+  }
+
+  private setRelayWatch(relayWatch: RelayWatch): void {
+    if (relayWatch === this.state.relayWatch) return;
+    this.state = { ...this.state, relayWatch };
+    const logger = this.opts.logger ?? noopLogger;
+    if (relayWatch === "watching") logger.info("relay_watch", { state: relayWatch });
+    else logger.warn("relay_watch", { state: relayWatch });
   }
 
   /** After stop(): waits for the round in progress so its result is saved before the database closes. */

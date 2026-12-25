@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 const DEFAULT_MOPH_URL = "https://morpromt2f.moph.go.th/api/notify/send";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_CHARS = 1900;
@@ -74,6 +74,12 @@ export function readConfig(env = process.env) {
     if (m && v) owners[m[1].startsWith("SANDBOX_")].add(v);
   }
   if ([...owners.true].some((v) => owners.false.has(v))) throw new Error("กุญแจ MOPH ของกลุ่มทดลอง (SANDBOX_) ซ้ำกับกลุ่มจริง ต้องใช้คนละชุด");
+  const watchRef = (env.RELAY_WATCH_REF || "").trim();
+  const watchMin = Number(env.RELAY_WATCH_SILENT_MIN || 10);
+  if (!(watchMin >= 3 && watchMin <= 1440)) throw new Error("RELAY_WATCH_SILENT_MIN ต้องเป็นตัวเลข 3-1440 (นาที)");
+  // เปิดเฝ้าไว้แต่ส่งไม่ได้ = คนเข้าใจว่ามีคนเฝ้าทั้งที่ไม่มี จึงไม่ยอมเปิดโปรแกรม
+  const dryRun = env.RELAY_DRY_RUN !== "false";
+  if (watchRef && !dryRun && !keysFor({ env }, watchRef)) throw new Error("RELAY_WATCH_REF ยังไม่มีกุญแจ MOPH ของกลุ่มนั้น");
   const allowFrom = (env.RELAY_ALLOW_FROM || "")
     .split(",")
     .map((s) => s.trim())
@@ -82,12 +88,15 @@ export function readConfig(env = process.env) {
     token,
     host: env.RELAY_HOST || "0.0.0.0",
     port: Number(env.RELAY_PORT || 8096),
-    dryRun: env.RELAY_DRY_RUN !== "false",
+    dryRun,
     mophUrl: mophUrl.toString(),
     mophTimeoutMs: Number(env.MOPH_TIMEOUT_MS || 6000),
     allowFrom,
     maxPerMinute: Number(env.RELAY_MAX_PER_MIN || 30),
     stateFile: env.RELAY_STATE_FILE || "",
+    // เฝ้า Notify: เงียบเกินกี่นาทีจึงแจ้งกลุ่มไหน ไม่ตั้งค่า = ไม่เฝ้า
+    watchRef,
+    watchSilentMs: watchMin * 60_000,
     env,
   };
 }
@@ -234,7 +243,58 @@ export async function sendToMoph(config, keys, text, fetchImpl = globalThis.fetc
   return { kind: "rejected", detail: res.ok ? `moph_message_code_${code}` : `moph_http_${res.status}` };
 }
 
-export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
+const hhmm = (ms) => new Date(ms + 7 * 36e5).toISOString().slice(11, 16);
+
+/**
+ * สัญญาณชีพของ Notify: เงียบเกินกำหนด = เครื่องนี้แจ้งเองโดยไม่ต้องพึ่ง Notify
+ * จำสัญญาณล่าสุดลงดิสก์ เครื่องนี้เปิดใหม่ตอน Notify ตายอยู่ก็ยังแจ้งได้ โดยเริ่มนับจากเวลาที่เปิด
+ */
+class Watch {
+  constructor(config, now, fetchImpl) {
+    Object.assign(this, { config, now, fetchImpl, startedAt: now(), file: config.stateFile ? `${config.stateFile}.watch` : "", state: { last: null, alarmed: false, dryRun: config.dryRun }, busy: false });
+    try {
+      if (this.file && fs.existsSync(this.file)) this.state = { ...this.state, ...JSON.parse(fs.readFileSync(this.file, "utf8")) };
+      // โหมดทดลองไม่ได้ส่งอะไรจริง: เปลี่ยนเป็นส่งจริงตอน Notify เงียบอยู่ต้องแจ้ง
+      if (this.state.dryRun !== config.dryRun) Object.assign(this.state, { alarmed: false, dryRun: config.dryRun });
+    } catch {
+      log("watch_state_unreadable"); // เริ่มเฝ้าใหม่เมื่อได้สัญญาณครั้งถัดไป
+    }
+  }
+  save(next) {
+    this.state = { ...this.state, ...next };
+    try {
+      if (this.file) fs.writeFileSync(this.file, JSON.stringify(this.state), { mode: 0o600 });
+    } catch {
+      log("watch_state_save_failed");
+    }
+  }
+  beat() {
+    this.save({ last: this.now() });
+  }
+  async tick() {
+    const { last, alarmed } = this.state;
+    if (!this.config.watchRef || last === null || this.busy) return;
+    const silent = this.now() - Math.max(last, this.startedAt) > this.config.watchSilentMs;
+    if (silent === alarmed) return;
+    if (!silent && this.now() - last > this.config.watchSilentMs) return; // เพิ่งเปิดเครื่อง ยังไม่ได้ยินสัญญาณใหม่
+    const text = silent
+      ? `🔴 ระบบเตือน NYFlow หยุดทำงาน\nไม่มีสัญญาณจาก Notify ตั้งแต่ ${hhmm(last)} น.\nระหว่างนี้จะไม่มีการเตือนเตียงและสรุปเช้า\nทำต่อ: IT ตรวจเครื่อง NYFlow และบริการ nyflow-notify`
+      : `🟢 ระบบเตือน NYFlow กลับมาส่งสัญญาณแล้ว ${hhmm(this.now())} น.`;
+    const keys = keysFor(this.config, this.config.watchRef);
+    this.busy = true;
+    try {
+      const result = this.config.dryRun ? { kind: "ok" } : await sendToMoph(this.config, keys, text, this.fetchImpl);
+      log(silent ? "watch_silent" : "watch_back", { result: result.kind });
+      // ส่งไม่ออกแน่นอน = ลองใหม่รอบหน้า ส่วนไม่รู้ผล = ไม่ส่งซ้ำ
+      if (result.kind === "ok" || result.kind === "unknown") this.save({ alarmed: silent });
+    } finally {
+      this.busy = false;
+    }
+  }
+}
+
+export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock = Date.now } = {}) {
+  const watch = new Watch(config, clock, fetchImpl);
   const sent = new SentLog(config.stateFile);
   // ส่งไปแล้วแต่บันทึกผลไม่ได้: บนดิสก์ยังเป็น pending ซึ่งเปิดใหม่จะถือเป็น unknown จึงไม่ส่งซ้ำ
   const remember = (save) => {
@@ -260,7 +320,7 @@ export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
         routes_with_keys: configuredRefs(config),
       });
     }
-    if (url.pathname !== "/send") return reply(res, 404, { error: "not_found" });
+    if (url.pathname !== "/send" && url.pathname !== "/heartbeat") return reply(res, 404, { error: "not_found" });
     if (req.method !== "POST") return reply(res, 405, { error: "method_not_allowed" });
     if (config.allowFrom.length && !config.allowFrom.includes(ip)) {
       log("blocked_source", { ip });
@@ -269,6 +329,11 @@ export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
     if (!tokenMatches(config.token, req.headers.authorization)) {
       log("bad_token", { ip });
       return reply(res, 401, { error: "unauthorized" });
+    }
+
+    if (url.pathname === "/heartbeat") {
+      watch.beat();
+      return reply(res, 200, { ok: true, watching: Boolean(config.watchRef), dry_run: config.dryRun });
     }
 
     const now = Date.now();
@@ -352,6 +417,12 @@ export function createRelay(config, { fetchImpl = globalThis.fetch } = {}) {
     return reply(res, 422, { error: result.detail });
   });
   server.requestTimeout = 30_000;
+  server.watchTick = () => watch.tick();
+  if (config.watchRef) {
+    const timer = setInterval(() => void watch.tick(), Math.min(30_000, config.watchSilentMs / 4));
+    timer.unref();
+    server.on("close", () => clearInterval(timer));
+  }
   return server;
 }
 

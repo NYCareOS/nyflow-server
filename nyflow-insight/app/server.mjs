@@ -10,6 +10,7 @@ import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scan
 import { MODES, keepState, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
+import { INTERNAL_PORT, bedsOf, createInternalServer, goodInternalKey } from "./internal.mjs";
 import { thai, minsSince, replicaLag, statusOf, healthWord, hiwinBadge } from "./health.mjs";
 
 const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -35,6 +36,9 @@ const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด
   if (!code || !label || (beds && !/^[1-9]\d{0,3}$/.test(beds))) stop("WARDS ต้องเป็น รหัส:ชื่อ:จำนวนเตียง");
   return { code, label, beds: beds ? Number(beds) : null };
 });
+// ช่องภายในให้ Notify อ่านเลขเตียงตรงไปเทียบเกณฑ์ เว้นว่าง = ปิด แล้ว Notify ใช้เลขที่ปัดแทน
+const internalKey = env.INTERNAL_BEDS_KEY || "";
+if (internalKey && !goodInternalKey(internalKey)) stop("INTERNAL_BEDS_KEY ต้องเป็นตัวอักษรอังกฤษหรือตัวเลข 32-128 ตัว หรือเว้นว่างเพื่อปิด");
 const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...COMPARE_WORDS, ...ROOMS, ...MODES]);
 
 // ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
@@ -98,6 +102,7 @@ if (checkMode) {
 
 const RULES = 7; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
 let state = { rules: RULES, mode, scanWeek: null, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null, tried = false;
+let exactBeds = null; // ห้ามใส่ใน state: state ถูกเขียนลงไฟล์และส่งออกหน้าเว็บ
 try { const old = JSON.parse(fs.readFileSync(FILE, "utf8")); if (old.rules === RULES) state = keepState(old, mode); } catch { /* เริ่มครั้งแรกยังไม่มีไฟล์ */ }
 
 async function fetchJourneySafe(q, from, to, report, merge) {
@@ -135,6 +140,7 @@ async function fetchAll() {
       fs.writeFileSync(FILE + ".tmp", JSON.stringify(next));
       fs.renameSync(FILE + ".tmp", FILE);
       state = next;
+      exactBeds = bedsOf(raw, now);
     });
     if (error) log("recovered");
     error = null;
@@ -161,6 +167,9 @@ if (scanOn) try { // ตัวรับสแกนมีปัญหาต้�
   scan = { store, matching, boxes };
 } catch (e) { scanFailed = true; log("scan_start_failed", { code: e.code || "UNKNOWN" }); }
 const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.failing() ? "degraded" : "ok";
+
+if (internalKey) createInternalServer(internalKey, () => exactBeds)
+  .on("error", e => log("internal_listen_failed", { code: e.code || "UNKNOWN" })).listen(INTERNAL_PORT, () => log("internal_started"));
 
 const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));

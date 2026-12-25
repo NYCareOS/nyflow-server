@@ -39,7 +39,7 @@
 
       if (active.length === 0) {
         bar.className = "nyflow-alert-strip strip-ok";
-        bar.textContent = "สถานะแจ้งเตือน: ปกติ ไม่มีเหตุการณ์ค้าง";
+        bar.textContent = "สถานะแจ้งเตือน: ปกติ ไม่มีเหตุการณ์ค้าง" + (data.trial_count ? ` (โหมดทดลองพบ ${data.trial_count})` : "");
       } else {
         const hasCrit = active.some((a) => a.severity === "CRITICAL");
         bar.className = hasCrit ? "nyflow-alert-strip strip-critical" : "nyflow-alert-strip";

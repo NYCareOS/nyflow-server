@@ -1,0 +1,457 @@
+[
+ {
+  "id": "S01",
+  "name": "วันปกติ",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   }
+  ],
+  "diary": [],
+  "line_count": 1,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S02",
+  "name": "เตียงแกว่งรอบ 90%",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "09:10",
+    "latest": "09:17",
+    "why": "เตียง 72/80 (90.0%) ตั้งแต่ 09:00"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "17:10",
+    "latest": "17:17",
+    "why": "เหลือ 66/80 ตั้งแต่ 17:00"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 31,
+  "episodes": [
+   [
+    "09:10",
+    "17:10"
+   ]
+  ]
+ },
+ {
+  "id": "S03",
+  "name": "เตียงเต็มทั้งวัน",
+  "trial": false,
+  "line": [
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "06:10",
+    "latest": "06:17",
+    "why": "เตียง 78/80 (97.5%) ตั้งแต่ 06:00"
+   },
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "22:10",
+    "latest": "22:17",
+    "why": "เหลือ 66/80 ตั้งแต่ 22:00"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 63,
+  "episodes": [
+   [
+    "06:10",
+    "22:10"
+   ]
+  ]
+ },
+ {
+  "id": "S04",
+  "name": "เกินเกณฑ์ 8 นาทีแล้วลดลง",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   }
+  ],
+  "diary": [],
+  "line_count": 1,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S05",
+  "name": "ดึง HiWin ไม่ได้ 2 ชม. ระหว่างเตียงเต็ม",
+  "trial": false,
+  "line": [
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "06:10",
+    "latest": "06:17",
+    "why": "เตียง 78/80 (97.5%) ตั้งแต่ 06:00"
+   },
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IT",
+    "what": "OPENED",
+    "earliest": "10:00",
+    "latest": "10:07",
+    "why": "ข้อมูลจาก HiWin ใช้ไม่ได้"
+   },
+   {
+    "who": "IT",
+    "what": "RECOVERY",
+    "earliest": "12:00",
+    "latest": "12:10",
+    "why": "ข้อมูลจาก HiWin กลับมา"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "15:10",
+    "latest": "15:17",
+    "why": "เหลือ 66/80 ตั้งแต่ 15:00"
+   }
+  ],
+  "diary": [],
+  "line_count": 5,
+  "reminders_if_every_15": 35,
+  "episodes": [
+   [
+    "06:10",
+    "15:10"
+   ]
+  ]
+ },
+ {
+  "id": "S06",
+  "name": "ข้อมูลเก่า (ฐานสำรองหยุดตาม) 1 ชม.",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IT",
+    "what": "OPENED",
+    "earliest": "13:00",
+    "latest": "13:07",
+    "why": "ข้อมูลจาก HiWin ใช้ไม่ได้"
+   },
+   {
+    "who": "IT",
+    "what": "RECOVERY",
+    "earliest": "14:00",
+    "latest": "14:10",
+    "why": "ข้อมูลจาก HiWin กลับมา"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S07",
+  "name": "Notify ล่มช่วง 08:00 (07:55-08:20)",
+  "trial": false,
+  "line": [
+   {
+    "who": "IT",
+    "what": "SILENT",
+    "earliest": "07:55",
+    "latest": "08:10",
+    "why": "Notify หยุดทำงาน"
+   },
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:25",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   }
+  ],
+  "diary": [],
+  "line_count": 2,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S08",
+  "name": "ดึง HiWin ไม่ได้ช่วง 08:00 (07:50-08:06)",
+  "trial": false,
+  "line": [
+   {
+    "who": "IT",
+    "what": "OPENED",
+    "earliest": "07:50",
+    "latest": "07:57",
+    "why": "ข้อมูลจาก HiWin ใช้ไม่ได้"
+   },
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IT",
+    "what": "RECOVERY",
+    "earliest": "08:06",
+    "latest": "08:16",
+    "why": "ข้อมูลจาก HiWin กลับมา"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S09",
+  "name": "ปลายทางรับข้อความแล้วแต่ตอบช้า",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "09:10",
+    "latest": "09:17",
+    "why": "เตียง 76/80 (95.0%) ตั้งแต่ 09:00"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "12:10",
+    "latest": "12:17",
+    "why": "เหลือ 60/80 ตั้งแต่ 12:00"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 11,
+  "episodes": [
+   [
+    "09:10",
+    "12:10"
+   ]
+  ]
+ },
+ {
+  "id": "S10",
+  "name": "เครื่องช่วยส่งดับ 20 นาทีตอนเตียงเริ่มเต็ม",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "09:10",
+    "latest": "09:35",
+    "why": "เตียง 76/80 (95.0%) ตั้งแต่ 09:00"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "12:10",
+    "latest": "12:17",
+    "why": "เหลือ 60/80 ตั้งแต่ 12:00"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 11,
+  "episodes": [
+   [
+    "09:10",
+    "12:10"
+   ]
+  ]
+ },
+ {
+  "id": "S11",
+  "name": "Notify หยุดเองตั้งแต่ 10:00",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IT",
+    "what": "SILENT",
+    "earliest": "10:00",
+    "latest": "10:15",
+    "why": "Notify หยุดทำงาน"
+   }
+  ],
+  "diary": [],
+  "line_count": 2,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S12",
+  "name": "Insight เริ่มใหม่แบบไม่มีผลเดิม และดึงรอบแรกค้าง 4 นาที ระหว่าง HiWin ล่ม",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IT",
+    "what": "OPENED",
+    "earliest": "10:00",
+    "latest": "10:07",
+    "why": "ข้อมูลจาก HiWin ใช้ไม่ได้"
+   },
+   {
+    "who": "IT",
+    "what": "RECOVERY",
+    "earliest": "11:30",
+    "latest": "11:40",
+    "why": "ข้อมูลจาก HiWin กลับมา"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 0,
+  "episodes": []
+ },
+ {
+  "id": "S13",
+  "name": "วันเตียงเต็ม แต่เปิดโหมดทดลอง",
+  "trial": true,
+  "line": [],
+  "diary": [
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "06:10",
+    "latest": "06:17",
+    "why": "เตียง 78/80 (97.5%) ตั้งแต่ 06:00"
+   },
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "22:10",
+    "latest": "22:17",
+    "why": "เหลือ 66/80 ตั้งแต่ 22:00"
+   }
+  ],
+  "line_count": 0,
+  "reminders_if_every_15": 63,
+  "episodes": [
+   [
+    "06:10",
+    "22:10"
+   ]
+  ]
+ },
+ {
+  "id": "S14",
+  "name": "ปลายทางตอบช้าและข้อความไม่ถึงจริง",
+  "trial": false,
+  "line": [
+   {
+    "who": "BRIEF",
+    "what": "OPENED",
+    "earliest": "08:00",
+    "latest": "08:20",
+    "why": "สรุปเช้าต้องมีตัวเลข"
+   },
+   {
+    "who": "IPD",
+    "what": "OPENED",
+    "earliest": "09:10",
+    "latest": "09:17",
+    "why": "เตียง 76/80 (95.0%) ตั้งแต่ 09:00"
+   },
+   {
+    "who": "IPD",
+    "what": "RECOVERY",
+    "earliest": "12:10",
+    "latest": "12:17",
+    "why": "เหลือ 60/80 ตั้งแต่ 12:00"
+   }
+  ],
+  "diary": [],
+  "line_count": 3,
+  "reminders_if_every_15": 11,
+  "episodes": [
+   [
+    "09:10",
+    "12:10"
+   ]
+  ]
+ }
+]

@@ -21,6 +21,24 @@ export function isPrivateLanIPv4(hostname: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
+/** https, or plain http only to this machine or the private LAN when that is switched on. */
+export function endpointAllowed(url: URL, allow: { readonly allowLocalHttp?: boolean | undefined; readonly allowLanHttp?: boolean | undefined }): boolean {
+  if (url.protocol === "https:") return true;
+  if (url.protocol !== "http:") return false;
+  const isLocal = url.hostname === "127.0.0.1" || url.hostname === "localhost";
+  return Boolean((allow.allowLocalHttp && isLocal) || (allow.allowLanHttp && isPrivateLanIPv4(url.hostname)));
+}
+
+/** nyflow-relay takes messages at /send and signs of life at /heartbeat; any other address is not a relay. */
+export function relayHeartbeatUrl(sendUrl: string | undefined, allow: Parameters<typeof endpointAllowed>[1]): string | null {
+  if (!sendUrl || !URL.canParse(sendUrl)) return null;
+  const url = new URL(sendUrl);
+  if (!url.pathname.endsWith("/send") || !endpointAllowed(url, allow)) return null;
+  url.pathname = url.pathname.replace(/\/send$/, "/heartbeat");
+  url.search = "";
+  return url.href;
+}
+
 function parseRetryAfter(header: string | null): number | undefined {
   if (!header) return undefined;
   const num = Number(header.trim());
@@ -67,13 +85,7 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
     readonly routeId: string;
     readonly idempotencyKey: string;
   }): Promise<ProviderSendResult> {
-    const url = new URL(this.config.endpointUrl);
-    const isLocal = url.hostname === "127.0.0.1" || url.hostname === "localhost";
-    const isLan = isPrivateLanIPv4(url.hostname);
-    const httpAllowed =
-      url.protocol === "http:" &&
-      ((this.config.allowLocalHttp && isLocal) || (this.config.allowLanHttp && isLan));
-    if (url.protocol !== "https:" && !httpAllowed) {
+    if (!endpointAllowed(new URL(this.config.endpointUrl), this.config)) {
       return { kind: "rejected", errorCategory: "insecure_endpoint_protocol" };
     }
 

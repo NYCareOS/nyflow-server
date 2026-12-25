@@ -14,7 +14,9 @@ import type {
 import { noopLogger } from "./types.js";
 import { validateOutboundPayload } from "./privacy.js";
 import type { NotifyStore } from "./store.js";
+import { shownValue } from "./bedText.js";
 import { renderAlertMessage } from "./templates.js";
+import { DEFAULT_POLICY, reminderDue, type NotifyPolicy } from "./policy.js";
 
 export type EvaluationOutcome =
   | { readonly kind: "skipped"; readonly reason: string }
@@ -100,7 +102,7 @@ export async function markRuleStale(args: {
 }): Promise<AlertIncident | null> {
   return args.store.withScopeLock(incidentLockKey(args.ruleId, args.scope), async () => {
     const rule = await args.store.getRule(args.ruleId);
-    if (!rule?.enabled || rule.dry_run) return null;
+    if (!rule?.enabled) return null;
     const active = await args.store.getActiveIncident(args.ruleId, args.scope);
     if (!active) return null;
     const stale: AlertIncident = { ...active, data_stale: true };
@@ -122,6 +124,8 @@ function formatAlertText(args: {
   readonly eventType: EventType;
   readonly snapshot: ValidatedMetricSnapshot;
   readonly openedAtIso?: string | null;
+  readonly nowIso: string;
+  readonly policy: NotifyPolicy;
 }): string {
   return renderAlertMessage({
     rule: args.rule,
@@ -129,6 +133,8 @@ function formatAlertText(args: {
     eventType: args.eventType,
     snapshot: args.snapshot,
     openedAtIso: args.openedAtIso,
+    nowIso: args.nowIso,
+    style: args.policy.textStyle,
   });
 }
 
@@ -144,8 +150,10 @@ export async function evaluateRule(args: {
   readonly nowIso: string;
   readonly forceDryRun?: boolean;
   readonly logger?: NotifyLogger;
+  readonly policy?: NotifyPolicy;
 }): Promise<EvaluationOutcome> {
   const logger = args.logger ?? noopLogger;
+  const policy = args.policy ?? DEFAULT_POLICY;
   return args.store.withScopeLock(incidentLockKey(args.ruleId, args.snapshot.scope), async () => {
     // Read inside the lock, so an edit to the rule is either fully before or fully after this sample.
     const rule = await args.store.getRule(args.ruleId);
@@ -153,7 +161,9 @@ export async function evaluateRule(args: {
     if (!rule.data_available) {
       return { kind: "skipped", reason: `data_unavailable:${rule.unavailable_reason ?? "unspecified"}` };
     }
-    const dryRun = Boolean(args.forceDryRun || rule.dry_run);
+    // Trial = the full alarm cycle, saved and marked, but its messages can never be sent.
+    const dryRun = Boolean(args.forceDryRun);
+    const trial = rule.dry_run && !dryRun;
     if (!rule.enabled && !args.forceDryRun) {
       return { kind: "skipped", reason: "rule_disabled" };
     }
@@ -162,7 +172,12 @@ export async function evaluateRule(args: {
     }
     const threshold = rule.threshold;
     const nowMs = Date.parse(args.nowIso);
-    const active = await args.store.getActiveIncident(rule.id, args.snapshot.scope);
+    let active = await args.store.getActiveIncident(rule.id, args.snapshot.scope);
+    if (active && !dryRun && Boolean(active.trial) !== trial) {
+      // The rule went from trial to live (or back): start over, so people never get a follow-up to an alarm they never saw.
+      await args.store.upsertIncident({ ...active, state: "RESOLVED", resolved_at: args.nowIso, resolution_reason: "mode_changed" });
+      active = null;
+    }
 
     // FR-01 & FR-03: Missing / STALE / INVALID / UNAVAILABLE is NEVER recovery.
     if (args.snapshot.quality_status !== "VALID" || args.snapshot.value === null) {
@@ -224,6 +239,7 @@ export async function evaluateRule(args: {
         last_valid_observed_at: args.snapshot.observed_at,
         last_notified_at: opensImmediately ? args.nowIso : null,
         data_stale: false,
+        ...(trial ? { trial: true } : {}),
       };
 
       if (dryRun) {
@@ -252,6 +268,7 @@ export async function evaluateRule(args: {
         dedupKey: `${newIncident.id}:OPENED`,
         snapshot: args.snapshot,
         nowIso: args.nowIso,
+        policy,
         logger,
       });
     }
@@ -296,6 +313,7 @@ export async function evaluateRule(args: {
             dedupKey: `${opened.id}:OPENED`,
             snapshot: args.snapshot,
             nowIso: args.nowIso,
+            policy,
             logger,
           });
         }
@@ -334,21 +352,30 @@ export async function evaluateRule(args: {
             dedupKey: `${nextInc.id}:RECOVERY`,
             snapshot: args.snapshot,
             nowIso: args.nowIso,
+            policy,
             logger,
           });
         }
 
         // Still breaching (or in hysteresis band): check reminder cooldown only while OPEN
-        if (
-          base.state === "OPEN" &&
-          breached &&
-          rule.cooldown_sec > 0 &&
-          base.last_notified_at !== null &&
-          (nowMs - Date.parse(base.last_notified_at)) / 1000 >= rule.cooldown_sec
-        ) {
-          const bucket = Math.floor(nowMs / (rule.cooldown_sec * 1000));
+        const due =
+          breached && base.last_notified_at !== null
+            ? reminderDue({
+                policy,
+                acknowledged: base.state !== "OPEN",
+                cooldownSec: rule.cooldown_sec,
+                nowMs,
+                openedMs: Date.parse(base.opened_at ?? base.last_notified_at),
+                lastNotifiedMs: Date.parse(base.last_notified_at),
+                unit: args.snapshot.unit,
+                value,
+                lastNotifiedValue: base.last_notified_value ?? null,
+              })
+            : null;
+        if (due) {
+          const bucket = due === "worse" ? `worse:${observedMs}` : Math.floor(nowMs / (rule.cooldown_sec * 1000));
           const reminded: AlertIncident = { ...base, last_notified_at: args.nowIso };
-          if (dryRun) return { kind: "dry_run", wouldEmit: "REMINDER", nextState: "OPEN" };
+          if (dryRun) return { kind: "dry_run", wouldEmit: "REMINDER", nextState: base.state };
           return commitWithNotification({
             store: args.store,
             rule,
@@ -357,6 +384,7 @@ export async function evaluateRule(args: {
             dedupKey: `${reminded.id}:REMINDER:${bucket}`,
             snapshot: args.snapshot,
             nowIso: args.nowIso,
+            policy,
             logger,
           });
         }
@@ -394,6 +422,7 @@ export async function evaluateRule(args: {
             dedupKey: `${resolved.id}:RECOVERY`,
             snapshot: args.snapshot,
             nowIso: args.nowIso,
+            policy,
             logger,
           });
         }
@@ -426,18 +455,20 @@ export async function emitScheduledReport(args: {
   readonly nowIso: string;
   readonly forceDryRun?: boolean;
 }): Promise<{ readonly emitted: boolean; readonly outboxCount: number; readonly reason?: string }> {
-  const dedupKey = `schedule:${args.ruleId}:${args.localPeriodKey}`;
-  return args.store.withScopeLock(dedupKey, async () => {
+  const periodKey = `schedule:${args.ruleId}:${args.localPeriodKey}`;
+  return args.store.withScopeLock(periodKey, async () => {
     const rule = await args.store.getRule(args.ruleId);
     if (!rule) return { emitted: false, outboxCount: 0, reason: "rule_not_found" };
     if (!rule.enabled && !args.forceDryRun) {
       return { emitted: false, outboxCount: 0, reason: "rule_disabled" };
     }
+    const trial = rule.dry_run && !args.forceDryRun;
+    // Own key, so a trial brief never uses up the real one on the day the rule goes live.
+    const dedupKey = trial ? `trial:${periodKey}` : periodKey;
     // Checked before inserting anything: a repeat of the same period must not leave a second incident.
     if (await args.store.hasEvent(dedupKey)) {
       return { emitted: false, outboxCount: 0, reason: "already_emitted" };
     }
-    const dryRun = Boolean(args.forceDryRun || rule.dry_run);
     const incidentId = randomUUID();
     const payload: OutboundPayload = {
       text: args.text,
@@ -445,13 +476,13 @@ export async function emitScheduledReport(args: {
       severity: rule.severity,
       incident_id: incidentId,
       event_type: "OPENED",
-      dry_run: dryRun,
+      dry_run: trial || Boolean(args.forceDryRun),
     };
     const check = validateOutboundPayload(payload);
     if (!check.ok) {
       return { emitted: false, outboxCount: 0, reason: `privacy_blocked:${check.reason}` };
     }
-    if (dryRun) {
+    if (args.forceDryRun) {
       return { emitted: false, outboxCount: 0, reason: "dry_run" };
     }
 
@@ -472,6 +503,7 @@ export async function emitScheduledReport(args: {
       last_notified_at: args.nowIso,
       data_stale: false,
       delivery_problem: routes.length === 0 ? "no_route" : null,
+      ...(trial ? { trial: true } : {}),
     };
     const eventId = randomUUID();
     const event: AlertEvent = {
@@ -489,7 +521,7 @@ export async function emitScheduledReport(args: {
       route_id: r.id,
       payload,
       idempotency_key: `${dedupKey}:${r.id}`,
-      state: "PENDING",
+      state: trial ? "SIMULATED" : "PENDING",
       attempts: 0,
       next_attempt_at: args.nowIso,
       lease_until: null,
@@ -512,6 +544,7 @@ async function commitWithNotification(args: {
   readonly dedupKey: string;
   readonly snapshot: ValidatedMetricSnapshot;
   readonly nowIso: string;
+  readonly policy: NotifyPolicy;
   readonly logger: NotifyLogger;
 }): Promise<EvaluationOutcome> {
   const routes = await args.store.listRoutesForUnit(args.incident.scope, args.rule.severity);
@@ -523,12 +556,14 @@ async function commitWithNotification(args: {
       eventType: args.eventType,
       snapshot: args.snapshot,
       openedAtIso: args.incident.opened_at,
+      nowIso: args.nowIso,
+      policy: args.policy,
     }),
     module: args.rule.module,
     severity: args.rule.severity,
     incident_id: args.incident.id,
     event_type: args.eventType,
-    dry_run: false,
+    dry_run: args.incident.trial ?? false,
   };
 
   const privacy = validateOutboundPayload(payload);
@@ -542,7 +577,7 @@ async function commitWithNotification(args: {
   }
   // The incident is still real when it cannot be sent: keep it and show the problem on the console.
   const problem: DeliveryProblem | null = !privacy.ok ? "privacy_blocked" : routes.length === 0 ? "no_route" : null;
-  const incident: AlertIncident = { ...args.incident, delivery_problem: problem };
+  const incident: AlertIncident = { ...args.incident, delivery_problem: problem, last_notified_value: args.snapshot.value };
 
   const event: AlertEvent = {
     id: eventId,
@@ -550,7 +585,7 @@ async function commitWithNotification(args: {
     event_type: args.eventType,
     metric_snapshot_ref: {
       metric_key: args.snapshot.metric_key,
-      value: args.snapshot.value,
+      value: shownValue(args.snapshot),
       unit: args.snapshot.unit,
       quality: args.snapshot.quality_status,
       observed_at: args.snapshot.observed_at,
@@ -566,7 +601,7 @@ async function commitWithNotification(args: {
     route_id: route.id,
     payload,
     idempotency_key: `${args.dedupKey}:${route.id}`,
-    state: "PENDING",
+    state: args.incident.trial ? "SIMULATED" : "PENDING",
     attempts: 0,
     next_attempt_at: args.nowIso,
     lease_until: null,
