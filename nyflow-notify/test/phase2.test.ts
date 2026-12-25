@@ -74,7 +74,7 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
     assert.match(text, /21\/12\/2569 08:00/);
     assert.match(text, /OPD สะสม: 128 ราย/);
     assert.match(text, /ER สะสม: < 5 \(ซ่อนตามนโยบาย\)/);
-    assert.match(text, /เตียงใช้งาน: 82\/90 \(91\.1%\) \| ว่าง: 8/);
+    assert.match(text, /เตียง: ว่าง 8 จาก 90 เตียง \(ใช้ 82\)/);
     assert.match(text, /ส่วนข้อมูลที่ขาด: lab/);
   });
 
@@ -84,7 +84,7 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
       fetchedAtLabel: "2026-12-21 07:59", qualityStatus: "VALID", missingParts: [],
     });
     assert.match(text, /OPD สะสม: ราว 130 ราย \| ER สะสม: < 5/);
-    assert.match(text, /เตียงใช้งาน: ราว 80\/90 \(ราว 90%\) \| ว่าง: ราว 10/);
+    assert.match(text, /เตียง: ว่างราว 10 จาก 90 เตียง \(ใช้ราว 80\)/);
     const few = renderDailyBrief({
       generatedAtIso: "2026-12-21T01:00:00Z", opdCumulative: 130, erCumulative: -3, occupiedBeds: 80, openBeds: 90, rounded: true,
       fetchedAtLabel: "2026-12-21 07:59", qualityStatus: "VALID", missingParts: [],

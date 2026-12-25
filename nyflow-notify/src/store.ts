@@ -153,6 +153,11 @@ function incidentLastActivityMs(inc: AlertIncident): number {
  * invariants as PostgreSQL 16 (unique active incident, unique dedup_key,
  * unique idempotency_key, atomic lease claiming) for fast unit/replay/concurrency tests.
  */
+/** The last value told may be an exact bed count: it is kept only while the alarm still needs it. */
+function withoutSpentValue(inc: AlertIncident): AlertIncident {
+  return inc.state === "RESOLVED" && inc.last_notified_value != null ? { ...inc, last_notified_value: null } : inc;
+}
+
 export class InMemoryNotifyStore implements NotifyStore {
   private readonly rules = new Map<string, AlertRule>();
   private readonly incidents = new Map<string, AlertIncident>();
@@ -234,8 +239,9 @@ export class InMemoryNotifyStore implements NotifyStore {
         }
       }
     }
-    this.incidents.set(incident.id, incident);
-    return incident;
+    const saved = withoutSpentValue(incident);
+    this.incidents.set(saved.id, saved);
+    return saved;
   }
 
   async commitIncidentTransition(args: {
@@ -671,7 +677,7 @@ export class PostgresNotifyStore implements NotifyStore {
   async getActiveIncident(ruleId: string, scope: string): Promise<AlertIncident | null> {
     const res = await this.q<AlertIncident & QueryResultRow>(
       `SELECT id, rule_id, scope, state, severity, breach_started_at, opened_at, acknowledged_at,
-              recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem
+              recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem, trial, last_notified_value
        FROM notify.alert_incidents
        WHERE rule_id = $1 AND scope = $2 AND state IN ('PENDING','OPEN','ACKNOWLEDGED','RECOVERY_PENDING')
        LIMIT 1`,
@@ -683,7 +689,7 @@ export class PostgresNotifyStore implements NotifyStore {
   async getIncidentById(id: string): Promise<AlertIncident | null> {
     const res = await this.q<AlertIncident & QueryResultRow>(
       `SELECT id, rule_id, scope, state, severity, breach_started_at, opened_at, acknowledged_at,
-              recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem
+              recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem, trial, last_notified_value
        FROM notify.alert_incidents WHERE id = $1`,
       [id],
     );
@@ -693,25 +699,27 @@ export class PostgresNotifyStore implements NotifyStore {
   async listIncidents(): Promise<readonly AlertIncident[]> {
     const res = await this.q<AlertIncident & QueryResultRow>(
       `SELECT id, rule_id, scope, state, severity, breach_started_at, opened_at, acknowledged_at,
-              recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem
+              recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem, trial, last_notified_value
        FROM notify.alert_incidents ORDER BY created_at DESC LIMIT 200`,
     );
     return res.rows;
   }
 
-  async upsertIncident(inc: AlertIncident): Promise<AlertIncident> {
+  async upsertIncident(incident: AlertIncident): Promise<AlertIncident> {
+    const inc = withoutSpentValue(incident);
     await this.q(
       `INSERT INTO notify.alert_incidents
          (id, rule_id, scope, state, severity, breach_started_at, opened_at, acknowledged_at,
-          recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+          recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem, trial, last_notified_value)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
        ON CONFLICT (id) DO UPDATE SET
          state = EXCLUDED.state, severity = EXCLUDED.severity,
          breach_started_at = EXCLUDED.breach_started_at, opened_at = EXCLUDED.opened_at,
          acknowledged_at = EXCLUDED.acknowledged_at, recovery_started_at = EXCLUDED.recovery_started_at,
          resolved_at = EXCLUDED.resolved_at, resolution_reason = EXCLUDED.resolution_reason,
          last_valid_observed_at = EXCLUDED.last_valid_observed_at, last_notified_at = EXCLUDED.last_notified_at,
-         data_stale = EXCLUDED.data_stale, delivery_problem = EXCLUDED.delivery_problem, updated_at = NOW()`,
+         data_stale = EXCLUDED.data_stale, delivery_problem = EXCLUDED.delivery_problem,
+         last_notified_value = EXCLUDED.last_notified_value, updated_at = NOW()`,
       [
         inc.id,
         inc.rule_id,
@@ -728,6 +736,8 @@ export class PostgresNotifyStore implements NotifyStore {
         inc.last_notified_at,
         inc.data_stale,
         inc.delivery_problem ?? null,
+        inc.trial ?? false,
+        inc.last_notified_value ?? null,
       ],
     );
     return inc;

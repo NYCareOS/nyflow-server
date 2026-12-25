@@ -193,9 +193,13 @@ describe("FR-02 & FR-03 Rule Engine, Hysteresis, Stale-Not-Recovery, and Concurr
     assert.equal(jrnRes.kind, "skipped");
 
     const dryRes = await evaluateRule({ store, ruleId: "INS-DRY", snapshot: snap, nowIso: BASE_TIME });
-    assert.equal(dryRes.kind, "dry_run");
-    assert.equal(dryRes.wouldEmit, "OPENED");
-    assert.equal((await store.listOutbox()).length, 0);
+    assert.equal(dryRes.kind, "evaluated");
+    const trialRows = await store.listOutbox();
+    assert.deepEqual(trialRows.map((r) => r.state), ["SIMULATED"], "recorded as what would have been sent, never sendable");
+    assert.equal((await store.listIncidents()).filter((i) => i.trial).length, 1);
+
+    const forced = await evaluateRule({ store, ruleId: "INS-DRY", snapshot: snap, nowIso: BASE_TIME, forceDryRun: true });
+    assert.equal(forced.kind, "dry_run");
   });
 
   it("enforces persistence (10m), hysteresis (<85%), stale-is-not-recovery, and recovery duration (10m)", async () => {

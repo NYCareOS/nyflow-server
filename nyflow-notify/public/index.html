@@ -69,7 +69,7 @@
         <div class="card help-box">
           <h3>คำศัพท์ในหน้านี้</h3>
           <dl>
-            <dt>ทดลอง (ไม่ส่งจริง)</dt><dd>กฎทำงานและบันทึกผล แต่ไม่ส่งข้อความออก LINE</dd>
+            <dt>ทดลอง (ไม่ส่งจริง)</dt><dd>กฎทำงานและบันทึกว่า "ถ้าเปิดจริงจะส่งอะไร เมื่อไร" ดูได้ที่ประวัติการส่ง แต่ไม่ส่งข้อความออก LINE</dd>
             <dt>ส่งจริง</dt><dd>เมื่อเกินเกณฑ์ ระบบส่งข้อความไปยังปลายทางที่อนุมัติแล้ว</dd>
             <dt>ปลายทางทดสอบ</dt><dd>กลุ่ม LINE สำหรับทดสอบ ไม่ใช่กลุ่มใช้งานจริง</dd>
             <dt>รุ่นของกฎ</dt><dd>เลขที่เพิ่มทุกครั้งที่แก้ กันคนสองคนแก้ทับกัน</dd>
@@ -129,6 +129,16 @@
       <section id="panel-deliveries" class="panel hidden" role="tabpanel" aria-labelledby="tab-deliveries">
         <div class="panel-head"><h2>ประวัติการส่ง (ตัดข้อมูลอ่อนไหวแล้ว)</h2><button id="sendingBtn" class="btn btn-danger-outline" type="button">หยุดส่งทั้งหมด…</button></div>
         <p id="sendingNote" class="muted hidden"></p>
+        <div class="panel-head">
+          <p id="deliveryCount" class="muted small"></p>
+          <label class="filter">แสดง
+            <select id="deliveryFilter">
+              <option value="all">ทั้งหมด</option>
+              <option value="trial">ทดลอง</option>
+              <option value="live">ส่งจริง</option>
+            </select>
+          </label>
+        </div>
         <div class="table-wrap">
           <table>
             <caption class="sr-only">คิวและประวัติการส่งข้อความ</caption>

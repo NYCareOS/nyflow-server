@@ -277,3 +277,68 @@ describe("durability", () => {
     assert.throws(() => readConfig(env({ MOPH_CLIENT_KEY_PROD_BRIEF: "fake-client", MOPH_SECRET_KEY_PROD_BRIEF: "other" })), /SANDBOX/);
   });
 });
+
+describe("watching Notify", () => {
+  const env = (extra) => ({
+    RELAY_TOKEN: TOKEN, RELAY_ALLOW_LOCAL_MOPH: "true", RELAY_DRY_RUN: "false", MOPH_NOTIFY_URL: "http://127.0.0.1:9/x", RELAY_WATCH_REF: "sandbox:it-ops",
+    MOPH_CLIENT_KEY_SANDBOX_IT_OPS: "c", MOPH_SECRET_KEY_SANDBOX_IT_OPS: "s", RELAY_STATE_FILE: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "relay-")), "state.json"), ...extra,
+  });
+  const T0 = Date.parse("2026-12-21T03:00:00Z"); // 10:00
+  async function start(e, t, moph = async () => new Response(JSON.stringify({ message_code: 200 }))) {
+    const texts = [];
+    const server = createRelay(readConfig(e), { now: () => t.now, fetchImpl: async (u, i) => { const r = await moph(); texts.push(JSON.parse(i.body).messages[0].text); return r; } });
+    const port = await listen(server);
+    const beat = (token = TOKEN) => fetch(`http://127.0.0.1:${port}/heartbeat`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+    return { server, texts, beat, tick: (min) => { t.now = T0 + min * 60_000; return server.watchTick(); } };
+  }
+
+  it("refuses settings that would only look like watching", () => {
+    for (const v of ["0", "2", "-5", "abc", "99999"]) assert.throws(() => readConfig(env({ RELAY_WATCH_SILENT_MIN: v })), /RELAY_WATCH_SILENT_MIN/, v);
+    assert.throws(() => readConfig(env({ RELAY_WATCH_REF: "sandbox:other" })), /RELAY_WATCH_REF/);
+    assert.equal(readConfig(env({ RELAY_WATCH_REF: "sandbox:other", RELAY_DRY_RUN: "true" })).watchRef, "sandbox:other");
+    assert.equal(readConfig(env()).watchSilentMs, 600_000);
+  });
+
+  it("tells once after ten silent minutes, and once when the signal returns", async () => {
+    const t = { now: T0 }, r = await start(env(), t);
+    await r.tick(60);
+    assert.equal(r.texts.length, 0, "never heard from Notify: nothing to miss");
+    assert.equal((await r.beat("wrong-token-0123456789abcdef")).status, 401);
+    assert.deepEqual(await (await r.beat()).json(), { ok: true, watching: true, dry_run: false });
+    await r.tick(70);
+    assert.equal(r.texts.length, 0);
+    await r.tick(71); await r.tick(90);
+    assert.equal(r.texts.length, 1);
+    assert.match(r.texts[0], /หยุดทำงาน[\s\S]*ตั้งแต่ 11:00 น\./);
+    await r.beat(); await r.tick(91); await r.tick(92);
+    assert.equal(r.texts.length, 2);
+    assert.match(r.texts[1], /กลับมาส่งสัญญาณแล้ว/);
+    r.server.close();
+  });
+
+  it("remembers across a restart, and tries again when the message surely did not leave", async () => {
+    const e = env(), t = { now: T0 };
+    const a = await start(e, t); await a.beat(); a.server.close();
+    t.now = T0 + 5 * 60_000;
+    let down = true;
+    const b = await start(e, t, async () => { if (down) throw Object.assign(new TypeError("x"), { cause: { code: "ENOTFOUND" } }); return new Response(JSON.stringify({ message_code: 200 })); });
+    await b.tick(14); assert.equal(b.texts.length, 0, "ten minutes count from the restart");
+    await b.tick(16); assert.equal(b.texts.length, 0);
+    down = false; await b.tick(17); assert.equal(b.texts.length, 1);
+    b.server.close();
+    const c = await start(e, t); await c.tick(40); assert.equal(c.texts.length, 0, "already told before this restart");
+    c.server.close();
+  });
+
+  it("an alarm noted in dry run does not silence the live one", async () => {
+    const e = env(), t = { now: T0 };
+    const a = await start({ ...e, RELAY_DRY_RUN: "true" }, t); await a.beat(); await a.tick(11); assert.equal(a.texts.length, 0); a.server.close();
+    const b = await start(e, t); await b.tick(22); assert.equal(b.texts.length, 1); b.server.close();
+  });
+
+  it("does nothing when watching is not set up", async () => {
+    const t = { now: T0 }, r = await start(env({ RELAY_WATCH_REF: "" }), t);
+    assert.equal((await (await r.beat()).json()).watching, false);
+    await r.tick(60); assert.equal(r.texts.length, 0); r.server.close();
+  });
+});

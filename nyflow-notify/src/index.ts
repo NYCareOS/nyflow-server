@@ -9,5 +9,8 @@ export * from "./outboxWorker.js";
 export * from "./sandboxAdapter.js";
 export * from "./collectors.js";
 export * from "./scheduler.js";
+export * from "./policy.js";
+export * from "./bedText.js";
+export * from "./textStyles.js";
 export * from "./api.js";
 export * from "./httpServer.js";

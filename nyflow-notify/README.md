@@ -9,7 +9,7 @@
 - **No unverified MOPH Notify API:** ใช้ `SimulatedProviderAdapter` เป็นค่าเริ่มต้น (บันทึกว่า "จำลอง" ไม่มีข้อความออกจริง) หรือ `SandboxWebhookAdapter` ที่จำกัดส่งเฉพาะ route ที่ `sandbox=TRUE` เท่านั้น
 
 ## โครงสร้างหลัก
-- `db/migrations/` — Schema 13 ตารางใน PostgreSQL 16 (`001`–`004` มีทั้งไฟล์ขึ้น `up` และไฟล์ถอย `down`)
+- `db/migrations/` — Schema 13 ตารางใน PostgreSQL 16 (`001`–`005` มีทั้งไฟล์ขึ้น `up` และไฟล์ถอย `down`)
 - `src/qualityGate.ts` & `src/privacy.ts` — Data Quality Gate, Small-cell suppression (`n < 5`), PHI/UID/Research blocker
 - `src/templates.ts` — เทมเพลตภาษาไทย plain-text (Daily Brief 08:00, Alert, Recovery) + variable allowlist
 - `src/ruleEngine.ts` — State machine (`NORMAL → PENDING → OPEN → ACKNOWLEDGED → RECOVERY_PENDING → RESOLVED`), hysteresis, cooldown, `STALE ≠ RECOVERY`, Daily Brief dedup (`Asia/Bangkok`)
@@ -17,6 +17,17 @@
 - `src/outboxWorker.ts` & `src/sandboxAdapter.ts` — Atomic lease (`FOR UPDATE SKIP LOCKED`), exponential backoff + `Retry-After`, `UNKNOWN` timeout handling, Sandbox adapter
 - `src/rbac.ts`, `src/api.ts`, `src/httpServer.ts` — Internal REST API (`/api/v1/notify/*`), `/health`, RBAC ฝั่งเซิร์ฟเวอร์
 - `public/` — **NYFlow Notify Console** (`/`) และ **Shared Alert Strip** (`/alert-strip.js`) สำหรับฝังในหน้า Insight/Journey
+
+## การเตือนทำงานอย่างไร
+- **โหมดทดลอง (`dry_run`):** กฎเดินครบทุกขั้นเหมือนจริง และบันทึกข้อความที่จะส่งพร้อมเวลาไว้ในประวัติการส่ง แต่ไม่ส่งออก เมื่อเปลี่ยนเป็นส่งจริง เหตุการณ์ทดลองที่ค้างจะถูกปิดและเริ่มนับใหม่
+- **เตือนย้ำห่างขึ้น:** นับจากเปิดเหตุ 15, 30 นาที, 1, 2, 4 ชั่วโมง แล้วทุก 4 ชั่วโมง กด "รับทราบ" แล้วหยุดย้ำ
+- **แย่ลง:** ถ้าสูงกว่าค่าที่เตือนครั้งก่อนตั้งแต่ 5 จุดร้อยละ เตือนทันทีแม้กดรับทราบแล้ว
+- **สรุปเช้า 08:00 น.:** รอข้อมูลสดได้ถึง 08:30 น. และถ้าระบบดับตอนเช้า ส่งตามให้ได้ถึง 12:00 น. วันละ 1 ครั้ง
+- **เลขเตียงตรง:** ใช้เทียบเกณฑ์เท่านั้น อ่านจากพอร์ต 8091 ของ Insight ในเครือข่ายภายในของ Docker ด้วย `INTERNAL_BEDS_KEY` ข้อความ หน้าเว็บ และ log ใช้เลขปัด ถ้าอ่านเลขตรงไม่ได้ จะตัดสินจากเลขปัดแทน และบอกในแท็บ "สุขภาพระบบ"
+  - ข้อความอาจดูต่ำกว่าเกณฑ์ เช่น ใช้จริง 72 จาก 80 (90%) แต่เขียนว่า "ใช้ราว 70"
+  - คนที่รู้เกณฑ์และเห็นเวลาที่เตือน อาจเดาเลขเตียงรวมตอนนั้นได้ ไม่มีข้อมูลผู้ป่วย
+  - ค่าที่เตือนครั้งล่าสุดเก็บเป็นเลขตรงในฐาน Notify จนกว่าเหตุจะปิด จึงอาจอยู่ในไฟล์สำรอง
+- **เครื่องช่วยส่งเฝ้า Notify:** ดู [nyflow-relay](../nyflow-relay/README.md)
 
 ## การส่งข้อความและการแก้ปัญหา
 | สถานะ | ความหมาย | ต้องทำอะไร |
@@ -52,11 +63,20 @@ psql "$DATABASE_URL" -f db/migrations/001_notify_schema.up.sql
 psql "$DATABASE_URL" -f db/migrations/002_seed_mvp_rules.up.sql
 psql "$DATABASE_URL" -f db/migrations/003_fix_mon001_metric.up.sql
 psql "$DATABASE_URL" -f db/migrations/004_delivery_safety.up.sql
+psql "$DATABASE_URL" -f db/migrations/005_trial_and_worsening.up.sql
 NOTIFY_ADMIN_TOKEN=dev-admin-token-1234 DATABASE_URL="$DATABASE_URL" npm run start
 ```
 
 ### การย้อนกลับ (Rollback)
-**กลับไปใช้โปรแกรม v1.0.3:** สำรองฐานก่อน หยุด Notify รันไฟล์ถอยของ `004` แล้วจึงเปิดโปรแกรมรุ่นเก่า ถอยแค่ `004` ก็พอ
+**กลับไปใช้ v1.0.4 ถึง v1.2.0-rc.4:** สำรองฐานก่อน หยุด Notify รันไฟล์ถอยของ `005` แล้วจึงเปิดโปรแกรมรุ่นเก่า
+```bash
+docker compose stop notify
+docker compose exec -T notify-db psql -U notify -d notify -v ON_ERROR_STOP=1 < nyflow-notify/db/migrations/005_trial_and_worsening.down.sql
+docker compose exec -T notify-db psql -U notify -d notify -c "DELETE FROM notify._schema_migrations WHERE filename = '005_trial_and_worsening.up.sql'"
+```
+เหตุการณ์ทดลองที่ค้างจะถูกปิดให้ก่อน เพราะรุ่นเก่าแยกไม่ออกว่าเป็นของทดลอง
+
+**กลับไปใช้โปรแกรม v1.0.3:** ถอย `005` ตามด้านบนก่อน แล้วรันไฟล์ถอยของ `004` จึงเปิดโปรแกรมรุ่นเก่า
 ```bash
 docker compose stop notify
 docker compose exec -T notify-db psql -U notify -d notify -v ON_ERROR_STOP=1 < nyflow-notify/db/migrations/004_delivery_safety.down.sql
@@ -68,6 +88,7 @@ docker compose exec -T notify-db psql -U notify -d notify -c "DELETE FROM notify
 
 **ลบตารางของ Notify ทั้งหมด** (ประวัติหายหมด):
 ```bash
+psql "$DATABASE_URL" -f db/migrations/005_trial_and_worsening.down.sql
 psql "$DATABASE_URL" -f db/migrations/004_delivery_safety.down.sql
 psql "$DATABASE_URL" -f db/migrations/003_fix_mon001_metric.down.sql
 psql "$DATABASE_URL" -f db/migrations/002_seed_mvp_rules.down.sql

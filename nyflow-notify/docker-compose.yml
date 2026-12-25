@@ -15,6 +15,7 @@ services:
       - ./db/migrations/002_seed_mvp_rules.up.sql:/docker-entrypoint-initdb.d/002.sql:ro
       - ./db/migrations/003_fix_mon001_metric.up.sql:/docker-entrypoint-initdb.d/003.sql:ro
       - ./db/migrations/004_delivery_safety.up.sql:/docker-entrypoint-initdb.d/004.sql:ro
+      - ./db/migrations/005_trial_and_worsening.up.sql:/docker-entrypoint-initdb.d/005.sql:ro
     networks:
       - notify-internal
     # PostgreSQL port is NEVER published to the host LAN (Routine Zone internal only)

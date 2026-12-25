@@ -84,6 +84,10 @@ export const MetricSnapshotInputSchema = z.object({
   quality_status: QualityStatusSchema.optional(),
   coverage: z.number().min(0).max(1),
   definition_version: z.string().min(1).max(32),
+  /** The source rounds this value, so every text must say "ราว". */
+  approx: z.boolean().optional(),
+  /** What people may see when `value` is more exact than what may be shown. */
+  display_value: z.number().optional(),
 });
 export type MetricSnapshotInput = z.infer<typeof MetricSnapshotInputSchema>;
 
@@ -102,6 +106,8 @@ export interface ValidatedMetricSnapshot {
   readonly quality_reasons: readonly string[];
   readonly coverage: number;
   readonly definition_version: string;
+  readonly approx?: boolean | undefined;
+  readonly display_value?: number | undefined;
 }
 
 export interface AlertRule {
@@ -141,6 +147,9 @@ export interface AlertIncident {
   readonly data_stale: boolean;
   /** Set when the incident could not be put in the send queue; shown on the console. */
   readonly delivery_problem?: DeliveryProblem | null;
+  /** Opened while its rule was in trial mode: recorded only, never sent. */
+  readonly trial?: boolean;
+  readonly last_notified_value?: number | null;
 }
 
 export type DeliveryProblem = "no_route" | "privacy_blocked";

@@ -57,6 +57,7 @@ services:
       WARDS: ${WARDS:-}
       FETCH_MINUTES: ${FETCH_MINUTES:-5}
       TODAY_COUNTS: ${TODAY_COUNTS:-round5}
+      INTERNAL_BEDS_KEY: ${INTERNAL_BEDS_KEY:-}
       STALE_DAY_MINUTES: ${STALE_DAY_MINUTES:-30}
       REPLICA_LAG_MINUTES: ${REPLICA_LAG_MINUTES:-15}
       STALE_NIGHT_MINUTES: ${STALE_NIGHT_MINUTES:-120}
@@ -134,6 +135,7 @@ services:
       - ./nyflow-notify/db/migrations/002_seed_mvp_rules.up.sql:/docker-entrypoint-initdb.d/002.sql:ro
       - ./nyflow-notify/db/migrations/003_fix_mon001_metric.up.sql:/docker-entrypoint-initdb.d/003.sql:ro
       - ./nyflow-notify/db/migrations/004_delivery_safety.up.sql:/docker-entrypoint-initdb.d/004.sql:ro
+      - ./nyflow-notify/db/migrations/005_trial_and_worsening.up.sql:/docker-entrypoint-initdb.d/005.sql:ro
   notify:
     <<: *app
     profiles: [notify]
@@ -150,6 +152,9 @@ services:
       NOTIFY_ADMIN_TOKEN: ${NOTIFY_ADMIN_TOKEN}
       NYFLOW_SERVER_URL: http://server:8080
       NYFLOW_SERVER_PASSWORD: ${VIEW_PASSWORD}
+      NYFLOW_INTERNAL_URL: http://server:8091
+      NYFLOW_INTERNAL_KEY: ${INTERNAL_BEDS_KEY:-}
+      NOTIFY_TEXT_STYLE: ${NOTIFY_TEXT_STYLE:-}
       SANDBOX_WEBHOOK_URL: ${NOTIFY_RELAY_URL:-}
       SANDBOX_WEBHOOK_TOKEN: ${NOTIFY_RELAY_TOKEN:-}
       SANDBOX_ALLOW_LAN_HTTP: ${NOTIFY_RELAY_ALLOW_LAN_HTTP:-false}

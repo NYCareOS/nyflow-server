@@ -1,0 +1,4 @@
+{
+  "now": { "src": ".rc4/nyflow-notify/src", "relay": ".rc4/nyflow-relay/relay.mjs" },
+  "proposed": { "exactBeds": true, "heartbeat": true }
+}

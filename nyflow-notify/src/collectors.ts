@@ -42,6 +42,33 @@ export interface CollectedInsightBundle {
   readonly snapshots: readonly MetricSnapshotInput[];
   readonly dailyBrief: DailyBriefInput;
   readonly sourceHealth: "ok" | "stale" | "stopped" | "error" | "starting";
+  readonly bedNumbers?: BedNumbers;
+}
+
+/**
+ * Which bed count the threshold is compared with. exact_internal: from Insight's internal port;
+ * rounded_fallback: that port is set up but gave nothing usable; rounded: not set up;
+ * plain: Insight does not round (TODAY_COUNTS=exact); none: no bed count at all.
+ */
+export type BedNumbers = "exact_internal" | "rounded_fallback" | "rounded" | "plain" | "none";
+
+/** Insight's internal `GET /beds`: decides only, never shown, logged or sent. */
+export interface ExactBeds {
+  readonly fetchedAt: string;
+  readonly used: number;
+  readonly open: number;
+}
+
+const openBedsOf = (data: NyflowServerData): number =>
+  (data.today?.ward?.rows ?? []).reduce((acc, row) => acc + (typeof row[2] === "number" && row[2] > 0 ? row[2] : 0), 0);
+
+/** The exact count must belong to the very same reading as the rounded one, or the two could contradict each other. */
+export function matchingExact(raw: unknown, data: NyflowServerData): ExactBeds | null {
+  const e = raw as Partial<ExactBeds> | null;
+  const used = data.today?.ward?.used;
+  if (!e || typeof e !== "object" || !Number.isInteger(e.used) || !Number.isInteger(e.open) || typeof used !== "number" || used < 0) return null;
+  const same = e.used! >= 0 && e.open! > 0 && e.open === openBedsOf(data) && Math.abs(e.used! - used) <= 2;
+  return same && typeof e.fetchedAt === "string" && e.fetchedAt === data.status?.fetchedAt ? { fetchedAt: e.fetchedAt, used: e.used!, open: e.open! } : null;
 }
 
 /** Null when the source did not say when it read the data; "now" would make old data look fresh. */
@@ -61,6 +88,8 @@ export function mapNyflowServerToSnapshots(args: {
   readonly data: NyflowServerData | null;
   readonly nowIso: string;
   readonly dashboardUrl?: string | undefined;
+  /** Exact bed count for deciding only (see matchingExact); texts keep the rounded number. */
+  readonly exact?: ExactBeds | null | undefined;
 }): CollectedInsightBundle {
   const { health, data, nowIso, dashboardUrl } = args;
   const nowMs = Date.parse(nowIso);
@@ -68,16 +97,18 @@ export function mapNyflowServerToSnapshots(args: {
 
   if (!health || !data || !data.today) {
     const status = health?.data === "starting" ? "starting" : "error";
+    // Nothing has been read yet: that is not proof of health, so it must not close a source alarm.
+    const unknown = status === "starting";
     const monitorSnapshot: MetricSnapshotInput = {
       metric_key: "device_heartbeat_age_sec",
       scope: "INFRA",
       window_start: windowStart,
       window_end: nowIso,
       observed_at: nowIso,
-      value: status === "starting" ? 0 : 999,
+      value: unknown ? null : 999,
       unit: "sec",
       source: "nyflow-monitor",
-      quality_status: "VALID",
+      quality_status: unknown ? "UNAVAILABLE" : "VALID",
       coverage: 1,
       definition_version: "v1",
     };
@@ -130,9 +161,7 @@ export function mapNyflowServerToSnapshots(args: {
 
   // 1. Bed occupancy (INS-002): sum open staffed beds where beds > 0
   const ward = today.ward;
-  const openBeds = ward
-    ? ward.rows.reduce((acc, row) => acc + (typeof row[2] === "number" && row[2] > 0 ? row[2] : 0), 0)
-    : 0;
+  const openBeds = openBedsOf(data);
   const usedBeds = ward && typeof ward.used === "number" && ward.used >= 0 ? ward.used : null;
 
   let bedQuality: QualityStatus = "VALID";
@@ -145,6 +174,10 @@ export function mapNyflowServerToSnapshots(args: {
   } else {
     bedPct = Number(((usedBeds / openBeds) * 100).toFixed(1));
   }
+
+  const exact = args.exact ?? null;
+  const shownPct = bedPct;
+  if (exact && bedPct !== null) bedPct = (exact.used / exact.open) * 100;
 
   const bedSnapshot: MetricSnapshotInput = {
     metric_key: "bed_occupancy_pct",
@@ -159,6 +192,8 @@ export function mapNyflowServerToSnapshots(args: {
     quality_status: bedQuality,
     coverage: bedQuality === "VALID" ? 1 : 0.5,
     definition_version: "v1",
+    ...(today.rounded === true ? { approx: true } : {}),
+    ...(exact && shownPct !== null ? { display_value: shownPct } : {}),
   };
 
   // 2. Monitor health (MON-001): heartbeat age / data freshness
@@ -214,6 +249,9 @@ export function mapNyflowServerToSnapshots(args: {
 export interface NyflowServerCollectorConfig {
   readonly baseUrl: string;
   readonly viewPassword?: string | undefined;
+  /** Insight's internal port and its own key; without both, the rounded count decides. */
+  readonly internalUrl?: string | undefined;
+  readonly internalKey?: string | undefined;
   readonly dashboardUrl?: string | undefined;
   readonly timeoutMs?: number | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
@@ -248,30 +286,53 @@ export class NyflowServerCollector {
       health = null;
     }
 
-    if (health) {
-      try {
-        const headers: Record<string, string> = {};
-        if (this.config.viewPassword) {
-          headers.authorization =
-            "Basic " + Buffer.from(`nyflow:${this.config.viewPassword}`).toString("base64");
+    if (health) data = await this.readData(base);
+
+    const { internalUrl, internalKey } = this.config;
+    const rounded = data?.today?.rounded === true;
+    let exact: ExactBeds | null = null;
+    if (data && rounded && internalUrl && internalKey) {
+      exact = matchingExact(await this.readExact(internalUrl, internalKey), data);
+      if (!exact) {
+        // Insight may have finished a new reading between the two requests: take both again, once.
+        const again = await this.readData(base);
+        if (again?.today) {
+          data = again;
+          exact = matchingExact(await this.readExact(internalUrl, internalKey), again);
         }
-        const dRes = await this.fetchImpl(`${base}/api/data`, {
-          headers,
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
-        if (dRes.ok) {
-          data = (await dRes.json()) as NyflowServerData;
-        }
-      } catch {
-        data = null;
       }
     }
 
-    return mapNyflowServerToSnapshots({
+    const bundle = mapNyflowServerToSnapshots({
+      exact,
       health,
       data,
       nowIso,
       dashboardUrl: this.config.dashboardUrl,
     });
+    const known = (data?.today?.ward?.used ?? -1) >= 0;
+    const bedNumbers: BedNumbers = !known ? "none" : exact ? "exact_internal" : !rounded ? "plain" : internalUrl && internalKey ? "rounded_fallback" : "rounded";
+    return { ...bundle, bedNumbers };
+  }
+
+  private async readData(base: string): Promise<NyflowServerData | null> {
+    const headers: Record<string, string> = {};
+    if (this.config.viewPassword) {
+      headers.authorization = "Basic " + Buffer.from(`nyflow:${this.config.viewPassword}`).toString("base64");
+    }
+    return (await this.readJson(`${base}/api/data`, headers)) as NyflowServerData | null;
+  }
+
+  private readExact(internalUrl: string, key: string): Promise<unknown> {
+    return this.readJson(`${internalUrl.replace(/\/+$/, "")}/beds`, { authorization: `Bearer ${key}` });
+  }
+
+  private async readJson(url: string, headers: Record<string, string>): Promise<unknown> {
+    try {
+      const res = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(this.timeoutMs) });
+      return res.ok ? await res.json() : null;
+    } catch {
+      return null;
+    }
   }
 }
