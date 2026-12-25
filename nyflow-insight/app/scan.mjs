@@ -57,6 +57,26 @@ export function scanView(state, rooms, report, today, { unsure = {}, total = {},
     days: report ? [...((merge ? week?.rough : week?.days) ?? []).map(x => round(only(x))), round(dayRow(today, rooms, report, unsure, merge))] : [] };
 }
 
+/** ผลสแกนสำหรับช่วงวันที่กำหนดเอง [from, until]: ใช้เฉพาะวันที่มีข้อมูลในช่่วงนั้น */
+export function scanPeriodView(state, rooms, report, { from, until, unsure = {}, total = {}, round = null } = {}) {
+  const merge = Boolean(round); round ??= x => x;
+  const days = [];
+  for (let ms = Date.parse(from + "T00:00:00Z"), end = Date.parse(until + "T00:00:00Z"); ms <= end; ms += 24 * HOUR) {
+    days.push(new Date(ms).toISOString().slice(0, 10));
+  }
+  const on = report && rooms.includes("pharmacy");
+  const rec = on ? round(receiveOf(report, total, days, merge)) : null;
+  const rows = report ? days.filter(d => report.days[d]).map(d => round(dayRow(d, rooms, report, unsure, merge))) : [];
+  return {
+    state,
+    updatedAt: report?.updatedAt ?? null,
+    rooms,
+    week: { from, until },
+    receive: on ? { today: rec, week: rec } : null,
+    days: rows,
+  };
+}
+
 /** ด่านสุดท้ายก่อนเขียน Reporting DB: รับเฉพาะรูปแบบยอดรวมที่กำหนด ช่องอื่นหรือข้อความอื่นถือว่าผิด */
 export function assertScanReport(r) {
   const bad = why => { throw Object.assign(new Error("scan report shape"), { code: "NOT_AGGREGATE", why }); };

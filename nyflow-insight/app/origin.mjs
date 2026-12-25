@@ -15,18 +15,28 @@ export function originOf(body, day, mode) {
   return { opd: shown(n.opd, mode), unspecified: shown(n.unspecified, mode) };
 }
 
+/** เลขดิบจาก Link สำหรับโหมดเลขเต็มในหน่วยความจำเท่านั้น */
+export function originRawOf(body, day) {
+  const n = body?.by_origin, ok = x => Number.isSafeInteger(x) && x >= 0 && x < 1e5;
+  if (body?.date !== day || !ok(n?.opd) || !ok(n?.unspecified)) return null;
+  return { opd: n.opd, unspecified: n.unspecified };
+}
+
 /** on = ตั้งรหัสไว้, ok = เลขล่าสุดเป็นของวันนี้และยังไม่เก่า */
 export function createOrigin({ key, mode, now, log, every, url = ORIGIN_URL, get = fetch }) {
   let last = null, failing = false;
+  const fresh = () => Boolean(last) && last.at.slice(0, 10) === now().slice(0, 10) && Date.now() - last.ms <= 3 * every * 6e4;
   return {
     async refresh() {
       if (!key) return;
       const at = now();
       try {
         const r = await get(url, { headers: { Authorization: "Bearer " + key }, redirect: "error", signal: AbortSignal.timeout(3000) });
-        const got = r.ok ? originOf(await r.json(), at.slice(0, 10), mode) : null;
-        if (!got) throw Object.assign(new Error("bad answer"), { code: r.ok ? "BAD_ANSWER" : "HTTP_" + r.status });
-        last = { at, ms: Date.now(), ...got };
+        const body = r.ok ? await r.json() : null;
+        const got = body ? originOf(body, at.slice(0, 10), mode) : null;
+        const raw = body ? originRawOf(body, at.slice(0, 10)) : null;
+        if (!got || !raw) throw Object.assign(new Error("bad answer"), { code: r.ok ? "BAD_ANSWER" : "HTTP_" + r.status });
+        last = { at, ms: Date.now(), ...got, raw };
         if (failing) log("origin_recovered");
         failing = false;
       } catch (e) {
@@ -36,8 +46,13 @@ export function createOrigin({ key, mode, now, log, every, url = ORIGIN_URL, get
     },
     view() {
       if (!key) return { on: false };
-      const ok = Boolean(last) && last.at.slice(0, 10) === now().slice(0, 10) && Date.now() - last.ms <= 3 * every * 6e4;
+      const ok = fresh();
       return ok ? { on: true, ok, at: last.at, opd: last.opd, unspecified: last.unspecified } : { on: true, ok };
+    },
+    viewFull() {
+      if (!key) return { on: false };
+      const ok = fresh();
+      return ok ? { on: true, ok, at: last.at, opd: last.raw.opd, unspecified: last.raw.unspecified } : { on: true, ok };
     },
   };
 }

@@ -85,12 +85,11 @@ export function parseDateTimeMin(val) {
 }
 
 /**
- * คำนวณส่วนต่างเป็นนาทีจากค่านาทีตั้งแต่ 00:00 น. (0..1439) ที่แปลงแล้ว
+ * จำแนกผลต่างเวลาเป็นนาทีและสาเหตุเมื่อคำนวณไม่ได้: ok | missing | negative | overMax
  * - รองรับทั้งคู่ (date + min) และกรณีวันเดียวกัน (อนุญาตข้ามเที่ยงคืนได้ไม่เกิน 360 นาทีเมื่อเริ่ม >= 18:00 และจบ <= 06:00)
- * - คืน null หากเวลาไม่ครบ ติดลบ หรือเกิน maxMin (ค่าเริ่มต้น 480 นาที = 8 ชม.)
  */
-export function diffParsedMinutes(startDay, sm, endDay, em, maxMin = 480) {
-  if (sm === null || em === null || !Number.isInteger(sm) || !Number.isInteger(em)) return null;
+export function classifyDiff(startDay, sm, endDay, em, maxMin = 480) {
+  if (sm === null || em === null || !Number.isInteger(sm) || !Number.isInteger(em)) return { val: null, reason: "missing" };
   const sd = parseDay(startDay);
   const ed = parseDay(endDay);
   let diff;
@@ -102,7 +101,17 @@ export function diffParsedMinutes(startDay, sm, endDay, em, maxMin = 480) {
       diff += 1440;
     }
   }
-  return diff >= 0 && diff <= maxMin ? diff : null;
+  if (diff < 0) return { val: null, reason: "negative" };
+  if (diff > maxMin) return { val: null, reason: "overMax" };
+  return { val: diff, reason: "ok" };
+}
+
+/**
+ * คำนวณส่วนต่างเป็นนาทีจากค่านาทีตั้งแต่ 00:00 น. (0..1439) ที่แปลงแล้ว
+ * - คืน null หากเวลาไม่ครบ ติดลบ หรือเกิน maxMin (ค่าเริ่มต้น 480 นาที = 8 ชม.)
+ */
+export function diffParsedMinutes(startDay, sm, endDay, em, maxMin = 480) {
+  return classifyDiff(startDay, sm, endDay, em, maxMin).val;
 }
 
 /** คำนวณส่วนต่างเป็นนาทีจากค่า HHMM ดิบ (`int(4)` หรือ `varchar(4)`) โดยแปลงผ่าน parseHHMM เสมอ */
@@ -146,6 +155,28 @@ export function statsOf(values) {
   return { n, med, p25, p75, iqr: p75 - p25, p80 };
 }
 
+/** ชุดตัวชี้วัดแบบเลขเต็มสำหรับผู้มีสิทธิ์เท่านั้น: แสดงได้แม้ n = 1-4 พร้อมติดธง few เมื่อ n < 10 */
+export function statsOfExact(values) {
+  const clean = values.filter(v => Number.isFinite(v) && v >= 0 && v < 1e5);
+  const n = clean.length;
+  if (n === 0) return { n: 0, med: null, p25: null, p75: null, iqr: null, p80: null, few: false };
+  clean.sort((a, b) => a - b);
+  const p25 = percentile(clean, 0.25);
+  const med = percentile(clean, 0.50);
+  const p75 = percentile(clean, 0.75);
+  const p80 = percentile(clean, 0.80);
+  return { n, med, p25, p75, iqr: p75 - p25, p80, few: n < PART_MIN };
+}
+
+/** แยกคู่ 'YYYY-MM-DD HHMM' ที่ SQL จับคู่มาจากใบแล็บเดียวกัน (หรือใช้ฟิลด์แยกเดิมสำหรับข้อมูลทดสอบเก่า) */
+function splitLabStamp(dt, fallbackDay, fallbackTime) {
+  if (typeof dt === "string") {
+    const m = /^(\d{4}-\d{2}-\d{2}) (\d{4})$/.exec(dt.trim());
+    if (m) return { day: m[1], hm: parseHHMM(m[2]) };
+  }
+  return { day: fallbackDay || null, hm: parseHHMM(fallbackTime) };
+}
+
 export function bandOfHour(hour) {
   if (hour < 8) return "before08";
   if (hour < 10) return "08_10";
@@ -183,17 +214,23 @@ export function rowToMetrics(r) {
   const rxPrtMin = parseDateTimeMin(r.rx_prtdttm);
 
   // ช่วงเวลาซักประวัติและแพทย์ตรวจเสร็จ (drxtime = ตรวจเสร็จ ไม่ใช่เริ่มตรวจ; ต้องมี nrxtime/drxtime หรือ fallback ไป dr_srvdttm สำหรับ reg_to_dr เมื่อไม่มี drxtime)
-  const regToHx = nrx !== null ? diffParsedMinutes(vstDay, vstHM, null, nrx) : null;
-  const hxToDr = (nrx !== null && drx !== null) ? diffParsedMinutes(vstDay, nrx, null, drx) : null;
-  let regToDr = drx !== null ? diffParsedMinutes(vstDay, vstHM, null, drx) : null;
+  const hxDiff = classifyDiff(vstDay, vstHM, null, nrx);
+  const regToHx = hxDiff.val;
+  const hxDrDiff = classifyDiff(vstDay, nrx, null, drx);
+  const hxToDr = hxDrDiff.val;
+  let drDiff = classifyDiff(vstDay, vstHM, null, drx);
+  let regToDr = drDiff.val;
   if (regToDr === null && r.drxtime === undefined && drSrvMin !== null) {
     const d = drSrvMin - vstMin;
-    if (d >= 0 && d <= 480) regToDr = d;
+    if (d < 0) drDiff = { val: null, reason: "negative" };
+    else if (d > 480) drDiff = { val: null, reason: "overMax" };
+    else { regToDr = d; drDiff = { val: d, reason: "ok" }; }
   }
 
   // เวลาผลตรวจออกล่าสุด (แล็บ approvetime และ/หรือ เอกซเรย์ xrytime) -> แพทย์ตรวจเสร็จ (drxtime หรือ dr_srvdttm)
-  const labApproveDay = parseDay(r.lab_approvedate) !== null ? r.lab_approvedate : vstDay;
-  const labApproveHM = parseHHMM(r.lab_approvetime);
+  const labApp = splitLabStamp(r.lab_approve_dt, r.lab_approvedate, r.lab_approvetime);
+  const labApproveDay = parseDay(labApp.day) !== null ? labApp.day : vstDay;
+  const labApproveHM = labApp.hm;
   const xrDoneHM = parseHHMM(r.xr_xrytime);
 
   let dxAtToDr = null;
@@ -230,33 +267,35 @@ export function rowToMetrics(r) {
   }
 
   // เวลาลงทะเบียน -> พิมพ์ใบยาเข้าห้องยา (prscpoint.prtdttm เท่านั้น ห้ามใช้ prsctime)
-  let regToRx = null;
+  let regToRx = null, rxReason = "missing";
   if (rxPrtMin !== null) {
     const d = rxPrtMin - vstMin;
-    if (d >= 0 && d <= 480) regToRx = d;
+    if (d < 0) rxReason = "negative";
+    else if (d > 480) rxReason = "overMax";
+    else { regToRx = d; rxReason = "ok"; }
   }
 
-  // เวลาภายในห้องแล็บ: ใช้ srvtime ก่อน ค่อยตกกลับ sendtime ผูกกับคอลัมน์วันที่ถ้ามี
-  let labMin = null;
+  // เวลาภายในห้องแล็บ: ใช้ srvtime ก่อน ค่อยตกกลับ sendtime โดยจับคู่วันกับเวลาจากใบเดียวกันเมื่อมาจาก SQL รุ่นใหม่
+  let labMin = null, labReason = "missing";
   let labAttempted = hasLab;
   if (hasLab) {
-    const srvHM = parseHHMM(r.lab_srvtime);
-    const sendHM = parseHHMM(r.lab_sendtime);
-    const inHM = srvHM !== null ? srvHM : sendHM;
-    const inDay = srvHM !== null ? (r.lab_srvdate || vstDay) : (r.lab_senddate || vstDay);
-    if (inHM !== null && labApproveHM !== null) {
-      labMin = diffParsedMinutes(inDay, inHM, r.lab_approvedate || vstDay, labApproveHM);
-    }
+    const srv = splitLabStamp(r.lab_srv_dt, r.lab_srvdate, r.lab_srvtime);
+    const send = splitLabStamp(r.lab_send_dt, r.lab_senddate, r.lab_sendtime);
+    const inHM = srv.hm !== null ? srv.hm : send.hm;
+    const inDay = srv.hm !== null ? (srv.day || vstDay) : (send.day || vstDay);
+    const ld = classifyDiff(inDay, inHM, labApproveDay, labApproveHM);
+    labMin = ld.val;
+    labReason = ld.reason;
   }
 
-  // เวลาภายในเอกซเรย์: xryrqt.rqttime -> xryrgt.xrytime
-  let xrMin = null;
+  // เวลาภายในเอกซเรย์: xryrqt.rqttime -> xryrgt.xrytime (ตารางไม่มีสิทธิ์อ่านวันที่ จึงอิงวันลงทะเบียนและรองรับข้ามเที่ยงคืน)
+  let xrMin = null, xrReason = "missing";
   let xrAttempted = hasXr;
   if (hasXr) {
     const reqHM = parseHHMM(r.xr_rqttime);
-    if (reqHM !== null && xrDoneHM !== null) {
-      xrMin = diffParsedMinutes(vstDay, reqHM, null, xrDoneHM);
-    }
+    const xd = classifyDiff(vstDay, reqHM, null, xrDoneHM);
+    xrMin = xd.val;
+    xrReason = xd.reason;
   }
 
   return {
@@ -280,6 +319,14 @@ export function rowToMetrics(r) {
     labMin,
     xrAttempted,
     xrMin,
+    reasons: {
+      regToHx: hxDiff.reason,
+      hxToDr: hxDrDiff.reason,
+      regToDr: drDiff.reason,
+      regToRx: rxReason,
+      lab: labReason,
+      xr: xrReason,
+    },
   };
 }
 
@@ -602,6 +649,7 @@ export async function aggregateJourney(rawRows, { from, until, capabilities, rep
   return {
     from,
     until,
+    empty: items.length === 0,
     capabilities: {
       hasTimeCols: Boolean(capabilities?.hasTimeCols),
       hasLabDates: Boolean(capabilities?.hasLabDates),
@@ -609,6 +657,157 @@ export async function aggregateJourney(rawRows, { from, until, capabilities, rep
     },
     // ทุกหน่วยส่งเฉพาะยอดรวม ถ้าส่งรายละเอียดด้วยจะเอายอดคลินิกอื่นมาลบหากันได้
     clinics: JOURNEY_CLINICS.map(([id, label]) => (id === "all" ? { id, label, n: S.out("all.n") } : summarizeClinic(S, id, label, items.filter(x => x.clinic === id)))),
+  };
+}
+
+// --- โหมดเลขเต็ม (เฉพาะผู้มีสิทธิ์ล็อกอินรายบุคคล อยู่ในหน่วยความจำเท่านั้น ห้ามปนกับจอรวมหรือส่งออก) ---
+const timingExact = (items, key) => statsOfExact(items.map(x => x[key]));
+const shareExact = (yes, no) => ({ pct: yes + no ? Math.round(100 * yes / (yes + no)) : null, bound: 0, hid: false, yes, total: yes + no });
+const qualityOf = (items, key, filter = () => true) => {
+  const q = { ok: 0, missing: 0, negative: 0, overMax: 0 };
+  for (const x of items) if (filter(x)) q[x.reasons?.[key] || "missing"]++;
+  return q;
+};
+
+function summarizePartFull(arr) {
+  const atRx = has("regToRx"), pass = count(arr, x => atRx(x) && x.regToRx <= PASS_MAX), over = count(arr, x => atRx(x) && x.regToRx > PASS_MAX);
+  const route = r => arr.filter(x => x.route === r);
+  return {
+    n: arr.length,
+    few: arr.length > 0 && arr.length < PART_MIN,
+    rx120: shareExact(pass, over),
+    regToHx: timingExact(arr, "regToHx"),
+    hxToDr: timingExact(arr, "hxToDr"),
+    regToDr: timingExact(arr, "regToDr"),
+    regToRx: timingExact(arr, "regToRx"),
+    lab: timingExact(arr.filter(x => x.labMin !== null && x.labMin >= 5), "labMin"),
+    labToDr: timingExact(route("lab_only"), "dxAtToDr"),
+    xr: timingExact(arr.filter(x => x.xrAttempted), "xrMin"),
+    xrToDr: timingExact(route("xr_only"), "dxAtToDr"),
+  };
+}
+
+function summarizeClinicFull(id, label, items, splitOn) {
+  const atRx = has("regToRx"), passN = count(items, x => atRx(x) && x.regToRx <= PASS_MAX), overN = count(items, x => atRx(x) && x.regToRx > PASS_MAX);
+  const routes = ROUTES.map(rid => {
+    const arr = items.filter(x => x.route === rid);
+    return {
+      id: rid,
+      n: arr.length,
+      rxN: count(arr, x => x.hasRx),
+      regToHx: timingExact(arr, "regToHx"),
+      hxToDr: timingExact(arr, "hxToDr"),
+      regToDr: timingExact(arr, "regToDr"),
+      dxAtToDr: timingExact(arr, "dxAtToDr"),
+      regToRx: timingExact(arr, "regToRx"),
+    };
+  });
+  const heatmap = range(24).map(h => {
+    const arr = items.filter(x => x.hour === h);
+    return { h, n: arr.length, regToRx: timingExact(arr, "regToRx") };
+  });
+  const bands = BANDS.map(bid => {
+    const arr = items.filter(x => x.band === bid);
+    const bp = count(arr, x => atRx(x) && x.regToRx <= PASS_MAX), bo = count(arr, x => atRx(x) && x.regToRx > PASS_MAX);
+    return { id: bid, n: arr.length, rx120: shareExact(bp, bo), regToRx: timingExact(arr, "regToRx") };
+  });
+
+  const erRetrospective = id === ER;
+  const noDx = routes.find(r => r.id === "no_dx");
+  const labOnly = routes.find(r => r.id === "lab_only");
+  const delta = key => (!erRetrospective && noDx[key].med !== null && labOnly[key].med !== null ? labOnly[key].med - noDx[key].med : null);
+  const peak = heatmap.reduce((a, x) => (x.n > (a?.n ?? 0) ? x : a), null);
+
+  const labItems = items.filter(x => x.labAttempted);
+  const labOk = labItems.filter(x => x.labMin !== null);
+  const lab04 = labOk.filter(x => x.labMin < 5), lab5 = labOk.filter(x => x.labMin >= 5);
+  const xrItems = items.filter(x => x.xrAttempted);
+  const xrOk = xrItems.filter(x => x.xrMin !== null);
+  const xr04 = xrOk.filter(x => x.xrMin < 5), xr5 = xrOk.filter(x => x.xrMin >= 5);
+
+  const hxYes = count(items, has("regToHx")), drYes = count(items, has("regToDr"));
+  const hasDrRec = id === ER && items.every(x => x.drRecord !== null);
+  const hasStamp = hasDrRec && items.every(x => x.stamp !== null);
+
+  return {
+    id,
+    label,
+    n: items.length,
+    few: items.length > 0 && items.length < PART_MIN,
+    erRetrospective,
+    drRecord: hasDrRec ? { yes: count(items, x => x.drRecord), no: count(items, x => !x.drRecord) } : null,
+    stamp: hasStamp ? Object.fromEntries(Object.entries(STAMPS).map(([g, list]) => [g, Object.fromEntries(list.map(s => [s, count(items, x => x.drRecord === (g === "yes") && x.stamp === s)]))])) : null,
+    overall: {
+      regToHx: timingExact(items, "regToHx"),
+      hxToDr: timingExact(items, "hxToDr"),
+      regToDr: timingExact(items, "regToDr"),
+      hxCov: shareExact(hxYes, items.length - hxYes),
+      drCov: shareExact(drYes, items.length - drYes),
+      rx120: { ...shareExact(passN, overN), over: overN },
+      dxAtToDr: timingExact(items, "dxAtToDr"),
+      regToRx: timingExact(items, "regToRx"),
+    },
+    bottlenecks: {
+      labDeltaHx: delta("hxToDr"),
+      labDeltaReg: delta("regToDr"),
+      postLabMed: labOnly.dxAtToDr.med,
+      postLabP80: labOnly.dxAtToDr.p80,
+      peakHour: peak ? peak.h : null,
+      peakN: peak ? peak.n : null,
+      peakFew: Boolean(peak && peak.n > 0 && peak.n < 5),
+    },
+    flow: {
+      total: items.length,
+      routes: Object.fromEntries(ROUTES.map(r => [r, count(items, x => x.route === r)])),
+      rxByRoute: Object.fromEntries(ROUTES.map(r => [r, count(items, x => x.route === r && x.hasRx)])),
+      rxTotal: count(items, x => x.hasRx),
+      outcomes: Object.fromEntries(OUTCOMES.map(o => [o, count(items, x => x.outStatus === o)])),
+    },
+    routes,
+    lab: {
+      total: labItems.length,
+      cov: shareExact(labOk.length, labItems.length - labOk.length),
+      zeroToFour: shareExact(lab04.length, lab5.length),
+      geFive: timingExact(lab5, "labMin"),
+    },
+    xr: {
+      total: xrItems.length,
+      cov: shareExact(xrOk.length, xrItems.length - xrOk.length),
+      zeroToFour: shareExact(xr04.length, xr5.length),
+      geFive: timingExact(xr5, "xrMin"),
+      stats: timingExact(xrItems, "xrMin"),
+    },
+    quality: {
+      regToHx: qualityOf(items, "regToHx"),
+      hxToDr: qualityOf(items, "hxToDr"),
+      regToDr: qualityOf(items, "regToDr"),
+      regToRx: qualityOf(items, "regToRx", x => x.hasRx),
+      lab: qualityOf(items, "lab", x => x.labAttempted),
+      xr: qualityOf(items, "xr", x => x.xrAttempted),
+    },
+    heatmap,
+    bands,
+    split: splitOn && id === SPLIT ? Object.fromEntries(VISIT_TYPES.map(([t, is]) => [t, summarizePartFull(items.filter(is))])) : null,
+    parts: id === "other" ? PARTS.map(([pid, name]) => ({ id: pid, label: name, ...summarizePartFull(items.filter(x => partOf(x) === pid)) })) : null,
+  };
+}
+
+/** รวมผลแบบเลขเต็ม (Zero-PII แต่ไม่ซ่อน 1-4) ใช้เฉพาะผู้มีสิทธิ์ล็อกอินรายบุคคลเท่านั้น */
+export function aggregateJourneyFull(rawRows, { from, until, capabilities }) {
+  const items = rawRows.map(rowToMetrics).filter(Boolean);
+  const splitOn = canSplit(items);
+  return {
+    from,
+    until,
+    full: true,
+    rounded: false,
+    empty: items.length === 0,
+    capabilities: {
+      hasTimeCols: Boolean(capabilities?.hasTimeCols),
+      hasLabDates: Boolean(capabilities?.hasLabDates),
+      hasXrReq: Boolean(capabilities?.hasXrReq),
+    },
+    clinics: JOURNEY_CLINICS.map(([id, label]) => (id === "all" ? { id, label, n: items.length } : summarizeClinicFull(id, label, items.filter(x => x.clinic === id), splitOn))),
   };
 }
 
@@ -622,6 +821,11 @@ const DR_ROWS = staffRows(5);
 // นับเฉพาะ ER เพื่อไม่เพิ่มงานให้ฐานสำรองกับหน่วยที่ไม่ใช้
 const sameTime = len => `IF(${CLN_EXPR}='${ER}',${staffRows(len, ` AND ABS(HOUR(d.srvdttm)*60+MINUTE(d.srvdttm)-FLOOR(o.drxtime/100)*60-MOD(o.drxtime,100))<=${STAMP_GAP}`)},NULL)`;
 
+// จัดรูปเวลา HHMM ให้เป็นเลข 4 หลักเติมศูนย์นำหน้า (เช่น '930' -> '0930') เพื่อให้ MIN/MAX เรียงตามเวลาจริงไม่ใช่ตัวอักษร
+const NORM_HHMM = c => `CASE WHEN TRIM(${c}) REGEXP '^[0-9]{1,2}:[0-9]{2}' AND CAST(REPLACE(SUBSTRING_INDEX(TRIM(${c}),':',2),':','') AS UNSIGNED) BETWEEN 1 AND 2359 AND MOD(CAST(REPLACE(SUBSTRING_INDEX(TRIM(${c}),':',2),':','') AS UNSIGNED),100)<60 THEN LPAD(REPLACE(SUBSTRING_INDEX(TRIM(${c}),':',2),':',''),4,'0') WHEN TRIM(${c}) REGEXP '^[0-9]{1,4}$' AND CAST(TRIM(${c}) AS UNSIGNED) BETWEEN 1 AND 2359 AND MOD(CAST(TRIM(${c}) AS UNSIGNED),100)<60 THEN LPAD(TRIM(${c}),4,'0') END`;
+// จับคู่วันกับเวลาจากใบแล็บเดียวกัน (YYYY-MM-DD HHMM) เพื่อไม่ให้ MIN/MAX หยิบวันจากใบหนึ่งและเวลาจากอีกใบหนึ่ง
+const LAB_STAMP = (d, t) => `CONCAT(COALESCE(IF(${d}>='1000-01-01',DATE_FORMAT(${d},'%Y-%m-%d'),NULL),DATE_FORMAT(o.vstdttm,'%Y-%m-%d')),' ',${NORM_HHMM(t)})`;
+
 // คิวรีแบบเต็ม (เมื่อบัญชี nyflow มีสิทธิ์คอลัมน์ Journey ครบ)
 const SQL_FULL = appt => `SELECT${appt}
   DATE_FORMAT(o.vstdttm,'%Y-%m-%d %H:%i') AS vstdttm,
@@ -634,12 +838,9 @@ const SQL_FULL = appt => `SELECT${appt}
   ${sameTime(5)} AS dr_same,
   ${sameTime(4)} AS nr_same,
   (SELECT COUNT(*) FROM lbbk l WHERE l.vn=o.vn) AS has_lab,
-  (SELECT MIN(DATE_FORMAT(l.senddate,'%Y-%m-%d')) FROM lbbk l WHERE l.vn=o.vn AND l.senddate>='1000-01-01') AS lab_senddate,
-  (SELECT MIN(NULLIF(l.sendtime,0)) FROM lbbk l WHERE l.vn=o.vn) AS lab_sendtime,
-  (SELECT MIN(DATE_FORMAT(l.srvdate,'%Y-%m-%d')) FROM lbbk l WHERE l.vn=o.vn AND l.srvdate>='1000-01-01') AS lab_srvdate,
-  (SELECT MIN(NULLIF(l.srvtime,0)) FROM lbbk l WHERE l.vn=o.vn) AS lab_srvtime,
-  (SELECT MAX(DATE_FORMAT(l.approvedate,'%Y-%m-%d')) FROM lbbk l WHERE l.vn=o.vn AND l.approvedate>='1000-01-01') AS lab_approvedate,
-  (SELECT MAX(NULLIF(TRIM(l.approvetime),'')) FROM lbbk l WHERE l.vn=o.vn) AS lab_approvetime,
+  (SELECT MIN(${LAB_STAMP("l.senddate", "l.sendtime")}) FROM lbbk l WHERE l.vn=o.vn) AS lab_send_dt,
+  (SELECT MIN(${LAB_STAMP("l.srvdate", "l.srvtime")}) FROM lbbk l WHERE l.vn=o.vn) AS lab_srv_dt,
+  (SELECT MAX(${LAB_STAMP("l.approvedate", "l.approvetime")}) FROM lbbk l WHERE l.vn=o.vn) AS lab_approve_dt,
   (SELECT COUNT(*) FROM xryrqt x WHERE x.vn=o.vn) AS has_xr,
   (SELECT MIN(NULLIF(x.rqttime,0)) FROM xryrqt x WHERE x.vn=o.vn) AS xr_rqttime,
   (SELECT MAX(NULLIF(g.xrytime,0)) FROM xryrgt g WHERE g.vn=o.vn) AS xr_xrytime,
@@ -655,7 +856,7 @@ const SQL_BASE = appt => `SELECT${appt}
   (SELECT DATE_FORMAT(MIN(d.srvdttm),'%Y-%m-%d %H:%i') FROM ovstdr d WHERE d.vn=o.vn AND d.srvdttm>='1000-01-01') AS dr_srvdttm,
   ${DR_ROWS} AS dr_rows,
   (SELECT COUNT(*) FROM lbbk l WHERE l.vn=o.vn) AS has_lab,
-  (SELECT MAX(NULLIF(TRIM(l.approvetime),'')) FROM lbbk l WHERE l.vn=o.vn) AS lab_approvetime,
+  (SELECT MAX(${NORM_HHMM("l.approvetime")}) FROM lbbk l WHERE l.vn=o.vn) AS lab_approvetime,
   (SELECT COUNT(*) FROM xryrqt x WHERE x.vn=o.vn) AS has_xr,
   (SELECT MAX(NULLIF(g.xrytime,0)) FROM xryrgt g WHERE g.vn=o.vn) AS xr_xrytime,
   (SELECT DATE_FORMAT(MAX(f.prtdttm),'%Y-%m-%d %H:%i') FROM prsc p JOIN prscpoint f ON f.prscno=p.prscno WHERE p.vn=o.vn AND f.prtdttm>='1000-01-01') AS rx_prtdttm
@@ -664,17 +865,26 @@ WHERE ${IN_RANGE} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')`;
 
 export const isPermOrFieldErr = e => /ER_(COLUMNACCESS_DENIED|TABLEACCESS_DENIED|BAD_FIELD)|ACCESS_DENIED/.test(e?.code || "");
 
-/** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 3 บรรทัด */
-export async function buildJourney(q, from, to, onSkip = () => {}, report = null, merge = false) {
+/** ดึงข้อมูลครั้งเดียวแล้วสร้างทั้งชุดปกปิด (จอรวม/ส่งออก) และชุดเลขเต็ม (ในแรมสำหรับผู้มีสิทธิ์) */
+export async function buildJourneyWithFull(q, from, to, onSkip = () => {}, report = null, merge = false) {
   const until = new Date(Date.parse(to + "T00:00:00Z") - 864e5).toISOString().slice(0, 10);
   const appt = report?.appt === null ? "" : APPT; // หน้า /details อ่านตารางนัดไม่ได้ในรอบนี้ Journey จึงไม่แยก แต่ส่วนอื่นยังทำงาน
+  let rows, capabilities;
   try {
-    const rows = await q(SQL_FULL(appt), [from, to]);
-    return aggregateJourney(rows, { from, until, report, merge, capabilities: { hasTimeCols: true, hasLabDates: true, hasXrReq: true } });
+    rows = await q(SQL_FULL(appt), [from, to]);
+    capabilities = { hasTimeCols: true, hasLabDates: true, hasXrReq: true };
   } catch (e) {
     if (e.fatal || !isPermOrFieldErr(e)) throw e;
     onSkip("journey_full", e);
-    const rows = await q(SQL_BASE(appt), [from, to]);
-    return aggregateJourney(rows, { from, until, report, merge, capabilities: { hasTimeCols: false, hasLabDates: false, hasXrReq: false } });
+    rows = await q(SQL_BASE(appt), [from, to]);
+    capabilities = { hasTimeCols: false, hasLabDates: false, hasXrReq: false };
   }
+  const masked = await aggregateJourney(rows, { from, until, report, merge, capabilities });
+  const full = aggregateJourneyFull(rows, { from, until, capabilities });
+  return { masked, full };
+}
+
+/** ดึงข้อมูลและคำนวณยอดรวม NYFlow Journey โดยลองโหมดเต็มก่อน แล้วลดระดับอัตโนมัติหากยังไม่ได้เพิ่มสิทธิ์ 3 บรรทัด */
+export async function buildJourney(q, from, to, onSkip = () => {}, report = null, merge = false) {
+  return (await buildJourneyWithFull(q, from, to, onSkip, report, merge)).masked;
 }

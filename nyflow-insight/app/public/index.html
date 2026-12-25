@@ -51,6 +51,7 @@
         <div class="tb-group" role="group" aria-label="ช่วงเวลา">
           <button type="button" class="tb-tab" id="tToday" aria-pressed="true">วันนี้</button>
           <button type="button" class="tb-tab" id="tWeek" aria-pressed="false">สัปดาห์ล่าสุดที่จบแล้ว</button>
+          <button type="button" class="tb-tab" id="tCustom" aria-pressed="false">เลือกวัน/เดือน</button>
         </div>
         <button type="button" class="tb-action" id="tvBtn" aria-pressed="false">โหมดทีวี</button>
         <span id="hiwin"></span>
@@ -58,6 +59,7 @@
       </div>
     </header>
     <main>
+      <div class="period-bar" id="periodBar" hidden></div>
       <div id="alert" role="status" aria-live="polite"></div>
       <div id="view"><p>กำลังโหลด</p></div>
     </main>
@@ -65,6 +67,8 @@
 </div>
 <script src="/hiwin.js" data-src="/health" data-page="figures"></script>
 <script src="/shell.js"></script>
+<script src="/full-ui.js"></script>
+<script src="/period-ui.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
