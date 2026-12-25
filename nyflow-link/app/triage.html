@@ -55,6 +55,7 @@
   .side { display:grid; gap:14px; }
   .item { display:flex; gap:10px; align-items:center; padding:10px 0; border-top:1px solid #e2e8f0; font-size:14px; }
   .item:first-child { border-top:0; }
+  #dupList { max-height:46vh; overflow-y:auto; margin-top:10px; background:#fff; border:1px solid var(--line); border-radius:9px; padding:0 10px; }
   .item > div { flex:1; min-width:0; overflow-wrap:anywhere; }
   .chip { flex:none; width:38px; height:38px; border-radius:9px; display:grid; place-items:center; font-size:20px; font-weight:800; border:1px solid transparent; }
   .chip.e5 { border-color:#94a3b8; }
@@ -194,6 +195,7 @@
         <span>จะล้างหน้าจออัตโนมัติใน <b id="countdownSec">15</b> วินาที</span>
         <button type="button" id="btnExtend" class="btn small">ต่อเวลา</button>
       </div>
+      <div id="dupList" hidden></div>
       <div id="actions"></div>
     </section>
     <section id="esi" aria-label="เลือกระดับ ESI"></section>
@@ -211,6 +213,7 @@
   </div>
   <div class="side">
     <section id="waitBox" class="panel" hidden><h2>รอเชื่อมบัตร</h2><div id="waiting"></div></section>
+    <section id="dupBox" class="panel" hidden><h2>เคสซ้ำที่ตัดออก (24 ชม.)</h2><div id="dupes"></div></section>
     <section id="openBox" class="panel" hidden><h2>อยู่ใน ER ตอนนี้</h2>
       <div class="muted" style="font-size:13px">บัตรหายหรือแตะไม่ได้ ให้กด «จัดการ» ที่รายนั้น</div><div id="openList"></div></section>
     <section class="panel"><h1>คัดกรองล่าสุด</h1><div id="recent" class="muted">กำลังโหลด</div></section>
@@ -275,7 +278,8 @@ $('originChips').append(...Object.entries(ORIGINS).map(([code, lbl]) => {
   return b;
 }));
 
-// S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | switch | saving | done | error
+// S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | twin | link | switch | dup | saving | done | error
+// twin = แตะบัตรใหม่แต่เพิ่งมีเคสไม่มีบัตรที่ ESI เดียวกัน; dup = หัวหน้าเวรกำลังเลือกว่าซ้ำกับเคสไหน
 let S = {mode:'idle'}, timer = null, timerTotal = 0, timerLeft = 0;
 let bindState = {hn:null, vn:null};
 let selectedDelay = null;
@@ -286,6 +290,7 @@ const DISP_CHECK = {
   lwbs: 'ใช้เมื่อผู้ป่วยออกจาก ER ก่อนพบแพทย์เท่านั้น'
 };
 let openCases = [];
+let clockSkew = 0;                             // เวลาระบบลบเวลาเครื่องนี้ ใช้เทียบว่าเคสเพิ่งบันทึกหรือยัง
 
 function clearDepartConfirm() {
   pendingDisp = null;
@@ -424,6 +429,7 @@ function render() {
     if (guess) a.push([`ยืนยัน ESI ${guess}`, () => pick(guess), 'main']);
     if (byCase && !S.card.has_card) a.push(['เชื่อมบัตร', () => show({mode:'link', item:caseItem(S.card)}, 60), 'main']);
     if (e && (S.card.has_card || !byCase)) a.push([byCase ? 'บัตรหายหรือเปลี่ยนบัตร' : 'เปลี่ยนบัตร', () => { S.showSwitch = true; S.showDepart = S.showRetriage = false; render(); }]);
+    if (byCase && !S.card.has_card && STAFF.required) a.push(['เคสซ้ำ', () => openDuplicate(S.card)]);
     if (byCase && isTriaged && !S.showDepart) a.push(['จำหน่ายออกจาก ER', () => { S.showDepart = true; render(); }]);
     if (!byCase && isTriaged && !isBound && !S.showDepart) {
       a.push(['จำหน่ายออกเลย (ไม่ผูก Visit)', () => { S.showDepart = true; render(); }]);
@@ -438,7 +444,7 @@ function render() {
     title = `เลือก ${levelName(S.esi)} แล้ว แตะบัตรได้เลย`;
     detail = S.note || 'ยังไม่บันทึกจนกว่าจะแตะบัตร หรือกดบันทึกโดยไม่ใช้บัตร';
     if (openCases.some(x => !x.card_label)) detail += '\nถ้าเป็นผู้ป่วยเดิมที่ยังไม่มีบัตร ให้กด «จัดการ» ที่รายนั้นใน «รอเชื่อมบัตร» จะไม่เกิดรายการซ้ำ';
-    a.push([S.esi === 1 ? 'บันทึกทันที ไม่รอบัตร' : 'บันทึกโดยไม่ใช้บัตร', saveNoCard, S.esi === 1 ? 'red' : 'main']);
+    a.push([S.esi === 1 ? 'บันทึกทันที ไม่รอบัตร' : 'บันทึกโดยไม่ใช้บัตร', saveNoCard, S.esi === 1 ? 'red' : '']);
     if (!S.showTime) a.push(timeBtn);
     a.push(cancel);
   } else if (m === 'confirm') {
@@ -473,6 +479,27 @@ function render() {
     if (warn) detail = `${warn} แตะ${want}แทนได้ หรือยืนยันใช้ใบนี้\n` + detail;
     a.push([merge ? 'ใช่ รายเดียวกัน' : `ยืนยัน ESI ${S.esi}`, () => merge ? saveLink(true) : saveCard(true), 'main'], cancel);
     }
+  } else if (m === 'twin') {
+    title = `ยังไม่บันทึก: ${S.card.card_label} เป็นคนเดียวกับ ${S.twins.map(x => x.temp_code).join(' หรือ ')} ไหม`;
+    detail = (S.note ? S.note + '\n' : '') + `เพิ่งบันทึก ESI ${S.esi} แบบไม่มีบัตรไว้ ถ้าเป็นคนเดียวกันให้เชื่อมบัตร จะไม่นับซ้ำ\n` +
+      S.twins.map(x => `${x.temp_code} · คัดกรอง ${dhm(x.triaged_at)}${x.bed_label ? ' · ' + x.bed_label : ''}`).join('\n') +
+      ($('bed').value.trim() ? '\nถ้าเชื่อมกับรายเดิม เตียงที่พิมพ์ไว้รอบนี้จะไม่ถูกใช้' : '');
+    for (const x of S.twins) a.push([`คนเดียวกัน เชื่อมกับ ${x.temp_code}`, () => linkTwin(x)]);
+    a.push([`คนละคน บันทึก ESI ${S.esi} รายใหม่`, () => clash(S.card, S.esi) ? confirmCard() : saveCard(false)], cancel);
+  } else if (m === 'dup') {
+    const c = S.pick, me = S.card.card_label;
+    if (c) {
+      title = `ตัด ${me} ออก เพราะเป็นคนเดียวกับ ${c.label}?`;
+      detail = `ตัดออก: ${me} · ${dupLine(S.card.encounter.current_acuity ? acuityNum(S.card.encounter.current_acuity) : 0, S.card.encounter)}\nเก็บไว้: ${c.label} · ${dupLine(c.esi, c)}\n` +
+        (c.esi !== acuityNum(S.card.encounter.current_acuity) ? 'ระวัง: ESI ไม่เท่ากัน ตรวจให้แน่ใจว่าเป็นคนเดียวกัน\n' : '') +
+        `ยอดจะลดลง 1 ราย เวลามาถึงที่นับคือของ ${c.label} ประวัติของ ${me} ยังอยู่ และเอากลับได้ใน 24 ชม.`;
+      a.push([`ใช่ ตัด ${me} ออก`, () => markDuplicate(S.card, c, S.key), 'main'], ['เลือกเคสอื่น', () => { S.pick = null; render(); }], cancel);
+    } else {
+      title = `${me} ซ้ำกับเคสไหน`;
+      detail = `${dupLine(acuityNum(S.card.encounter.current_acuity), S.card.encounter)}\n` +
+        (S.found.length ? 'เลือกเคสที่เป็นผู้ป่วยรายเดียวกัน เรียงจากเวลามาถึงใกล้ที่สุด' : 'ไม่พบเคสอื่นที่มาถึงห่างกันไม่เกิน 12 ชั่วโมง');
+      a.push(cancel);
+    }
   } else if (m === 'switch') {
     title = `แตะบัตรใบใหม่ที่ว่าง แทน ${S.card.card_label}`;
     detail = (S.note ? S.note + '\n' : '') + SWITCH_NOTE[S.reason] + '\n' + cardDetail(S.card);
@@ -485,6 +512,7 @@ function render() {
   } else if (m === 'saving') { title = 'กำลังบันทึก'; detail = 'รอการยืนยันจากระบบ'; }
   else if (m === 'done') {
     title = S.title; detail = S.detail;
+    if (S.undoDup) a.push(['เอากลับเข้ายอด', () => undoDuplicate(S.undoDup)]);
     if (S.undoDepart) a.push(['ยกเลิกการจำหน่าย (ดึงเคสกลับ)', () => undoDepart(S.undoDepart)]);
   }
   else if (m === 'error') {
@@ -492,9 +520,12 @@ function render() {
     if (S.retry) a.push(['ลองบันทึกอีกครั้ง', S.retry, 'main']);
     a.push(['เริ่มใหม่', resetAll]);
   }
-  $('status').className = 'panel ' + (['link','switch'].includes(m) ? 'armed' : m);
+  $('status').className = 'panel ' + (['link','switch'].includes(m) ? 'armed' : ['twin','dup'].includes(m) ? 'confirm' : m);
   $('title').textContent = title;
   $('detail').textContent = detail;
+  const picking = m === 'dup' && !S.pick && S.found.length > 0;
+  if (picking && $('dupList').hidden) $('dupList').innerHTML = S.found.map(dupItem).join('');
+  $('dupList').hidden = !picking;
   $('bedField').hidden = m !== 'armed';
   $('reasonField').hidden = !(m === 'confirm' && !S.kind && S.card.encounter?.current_acuity);
   drawOrigin();
@@ -518,7 +549,7 @@ function render() {
       ? 'เลือกประเภทการจำหน่ายออกจาก ER (จะมีกล่องยืนยันก่อนคืนบัตร)'
       : 'จำหน่ายออกจาก ER โดยยังไม่ได้ผูก Visit (เช่น ส่งต่อด่วน หรือกลับก่อนตรวจ)';
   }
-  const hideEsi = m === 'switch' || S.kind === 'switch' || (m === 'card' && (!!S.showSwitch || (isTriaged && !S.showRetriage)));
+  const hideEsi = m === 'switch' || m === 'dup' || S.kind === 'switch' || (m === 'card' && (!!S.showSwitch || (isTriaged && !S.showRetriage)));
   $('esi').hidden = hideEsi;
   $('actions').replaceChildren(...a.map(([text, fn, cls]) => {
     const b = document.createElement('button');
@@ -527,7 +558,7 @@ function render() {
   }));
   document.querySelectorAll('.esi').forEach(b => {
     b.disabled = m === 'saving' || m === 'link' || m === 'switch' || !!S.kind;
-    b.setAttribute('aria-pressed', String(['armed','confirm'].includes(m) && S.esi === +b.dataset.n));
+    b.setAttribute('aria-pressed', String(['armed','confirm','twin'].includes(m) && S.esi === +b.dataset.n));
   });
 }
 
@@ -576,12 +607,28 @@ let doneAt = -1e9;
 function pick(n) {
   // กดเบิ้ล: ครั้งที่สองหลังบันทึกเสร็จต้องไม่กลายเป็น ESI ที่รอลงบัตรคนถัดไป
   if (S.mode === 'done' && performance.now() - doneAt < 1000) return;
-  if (S.mode === 'card') { S.esi = n; S.key = newKey(); needsConfirm(S.card) || clash(S.card, n) ? confirmCard() : saveCard(false); }
-  else if (S.mode === 'confirm') { S.esi = n; S.key = newKey(); render(); }
+  if (S.mode === 'card' || S.mode === 'twin') { S.esi = n; S.key = newKey(); if (askTwin()) return; needsConfirm(S.card) || clash(S.card, n) ? confirmCard() : saveCard(false); }
+  else if (S.mode === 'confirm') { S.esi = n; S.key = newKey(); if (!S.kind && !S.item && askTwin()) return; render(); }
   else show({mode:'armed', esi:n, key:newKey(), keepFields: S.mode === 'armed', showTime: S.mode === 'armed' && S.showTime}, 60);
 }
 const needsConfirm = c => c.encounter && (c.by_case || (c.encounter.current_acuity || c.encounter.is_old || c.encounter.is_other_location));
 const confirmCard = () => show({mode:'confirm', card:S.card, esi:S.esi, key:S.key, keepFields:true, showTime:S.showTime}, clash(S.card, S.esi) ? 60 : 90);
+// เคสไม่มีบัตรที่เพิ่งบันทึกใน 10 นาทีและ ESI เท่ากัน อาจเป็นคนที่กำลังแตะบัตรอยู่ (เทียบกับเวลาของระบบ ไม่ใช่นาฬิกาเครื่อง)
+const TWIN_MS = 10 * 60000;
+const twins = esi => openCases.filter(x => !x.card_label && x.temp_code && x.esi === esi && Math.abs(Date.now() + clockSkew - new Date(x.triaged_at)) < TWIN_MS)
+  .sort((a, b) => new Date(b.triaged_at) - new Date(a.triaged_at)).slice(0, 3);
+// ESI 1 ไม่ถาม บันทึกทันที แล้วค่อยบอกบนจอที่บันทึกเสร็จ
+function askTwin() {
+  if (needsConfirm(S.card) || S.esi === 1) return false;
+  const found = twins(S.esi);
+  if (!found.length) return false;
+  show({mode:'twin', card:S.card, esi:S.esi, key:S.key, twins:found, keepFields:true, showTime:S.showTime}, 60);
+  return true;
+}
+function linkTwin(item) {
+  S = {mode:'link', item, card:S.card, key:newKey()};
+  saveLink(false);
+}
 // จอเตือนสีของบัตรว่าง: แตะบัตรว่างใบอื่นแทนได้ทันที
 const swapWait = () => S.mode === 'confirm' && !S.kind && S.ack && !S.card.encounter;
 
@@ -681,6 +728,59 @@ async function openCase(id, esi) {
   else show({mode:'card', card:c}, 90);
   $('status').scrollIntoView({block:'nearest'});
 }
+// เคสซ้ำ: หัวหน้าเวรเลือกเคสที่เป็นคนเดียวกัน ยืนยัน แล้วเคสไม่มีบัตรนี้หลุดจากยอด เซิร์ฟเวอร์ตรวจสิทธิ์อีกครั้งเสมอ
+const HEAD_ONLY = 'เคสซ้ำตัดออกหรือเอากลับได้เฉพาะหัวหน้าเวร ให้หัวหน้าเวรกด «เปลี่ยนคน» แล้วล็อกอินก่อน';
+const isHead = async () => (await STAFF.ensure()) !== null && !!STAFF.me?.supervisor;
+const dupLine = (esi, e) => [esi ? `ESI ${esi}` : 'ยังไม่คัดกรอง', `มาถึง ${dhm(e.arrived_at)}`, e.bed_label,
+  e.status === 'closed' ? `ออก ER แล้ว${e.disposition ? ` (${DISP_LABEL[e.disposition] || e.disposition})` : ''}` : e.status ? 'ยังอยู่ใน ER' : ''].filter(Boolean).join(' · ');
+const dupItem = x => `<div class="item"><span class="chip e${x.esi || 5}" aria-hidden="true">${x.esi || '-'}</span><div><b>${esc(x.label)}</b>` +
+  `<br><span class="muted">${esc(dupLine(x.esi, x))}</span></div><button type="button" class="btn small" data-dup="${esc(x.encounter_id)}" aria-label="เลือก ${esc(x.label)}">เลือก</button></div>`;
+async function openDuplicate(card) {
+  const at = S;
+  const head = await isHead();
+  if (S !== at) return;
+  if (!head) { S.note = HEAD_ONLY; return render(); }
+  let r;
+  try { r = await fetch('/api/triage/duplicate-candidates?id=' + encodeURIComponent(card.encounter.id)).then(x => x.json()); } catch { r = {ok:false, message:'โหลดรายการไม่ได้'}; }
+  if (S !== at) return;
+  if (!r.ok) { loadLists(); return show({mode:'error', title:'ตัดเคสซ้ำไม่ได้', detail:r.message}); }
+  show({mode:'dup', card, found:r.candidates, pick:null, key:newKey()}, 120);
+}
+$('dupList').onclick = e => {
+  const c = S.mode === 'dup' && S.found.find(x => x.encounter_id === e.target.dataset.dup);
+  if (!c) return;
+  S.pick = c; S.key = newKey(); render();
+};
+async function markDuplicate(card, pick, key) {
+  show({mode:'saving'});
+  const r = await post('/api/triage/duplicate', {workstation_id:WS, encounter_id:card.encounter.id, duplicate_of:pick.encounter_id,
+    expected_revision:card.encounter.revision ?? null, confirmed:true, idempotency_key:key});
+  if (r.ok) {
+    show({mode:'done', title:`ตัดเคสซ้ำแล้ว: ${r.label}`, detail:`เป็นคนเดียวกับ ${r.duplicate_of_label} · ไม่นับในยอดแล้ว ประวัติยังอยู่ครบ`,
+      undoDup:{encounter_id:r.encounter_id, label:r.label, key:newKey()}}, 20);
+    return loadLists();
+  }
+  const unsure = UNSURE.includes(r.outcome);
+  show({mode:'error', title: unsure ? 'ยังไม่ยืนยันว่าตัดเคสซ้ำแล้ว' : 'ยังไม่ได้ตัดเคสซ้ำ', detail:r.message || 'เกิดข้อผิดพลาด', retry: unsure ? () => markDuplicate(card, pick, key) : null});
+  loadLists();
+}
+async function undoDuplicate(info) {
+  show({mode:'saving'});
+  const r = await post('/api/triage/undo-duplicate', {workstation_id:WS, encounter_id:info.encounter_id, idempotency_key:info.key});
+  const unsure = UNSURE.includes(r.outcome);
+  if (r.ok) show({mode:'done', title:`เอา ${r.label} กลับเข้ายอดแล้ว`, detail:'กลับไปอยู่ในรายการ «รอเชื่อมบัตร» เวลาและ ESI เดิมอยู่ครบ'}, 12);
+  else show({mode:'error', title: unsure ? 'ยังไม่ยืนยันว่าเอากลับแล้ว' : 'เอากลับไม่ได้', detail:r.message || 'เกิดข้อผิดพลาด', retry: unsure ? () => undoDuplicate(info) : null});
+  loadLists();
+}
+$('dupes').onclick = async e => {
+  const id = e.target.dataset.undup;
+  if (!id || S.mode === 'saving' || (S.mode === 'error' && S.retry)) return;
+  const at = S, head = await isHead();
+  if (S !== at) return;
+  $('status').scrollIntoView({block:'nearest'});
+  if (!head) return show({mode:'error', title:'เอากลับไม่ได้', detail:HEAD_ONLY});
+  undoDuplicate({encounter_id:id, key:newKey()});
+};
 async function startSwitch(reason) {
   const base = S.card;
   if (!base.by_case) {
@@ -731,6 +831,8 @@ function success(r) {
     CARD_LINKED: ['เชื่อมบัตรแล้ว', `${r.encounter.temp_code} ใช้บัตร ${r.card_label} · ${when}`],
     CARD_MERGED: ['เชื่อมบัตรแล้ว', `รวมเข้ารายการของบัตร ${r.card_label} · ${when}`]
   }[r.outcome];
+  const same = r.outcome === 'RECORDED' && r.esi === 1 ? twins(1).filter(x => x.encounter_id !== r.encounter_id) : [];
+  if (same.length) D[1] += `\nเพิ่งมี ${same.map(x => x.temp_code).join(', ')} ที่ ESI 1 เหมือนกัน ถ้าเป็นคนเดียวกัน ให้หัวหน้าเวรกด «จัดการ» ที่รายนั้น แล้วเลือก «เคสซ้ำ»`;
   show({mode:'done', title:`${D[0]}: ${levelName(r.esi)} · ${who}`, detail:D[1]}, 20);
   doneAt = performance.now();
   loadLists();
@@ -753,11 +855,13 @@ function onTap(c) {
     return show({mode:'confirm', kind:'switch', card, reason, newCard:c, key:newKey()}, 60);
   }
   if (!c.ok) {
-    if (S.mode === 'armed' || swapWait()) { S.note = c.message; return render(); }
+    if (['armed','twin'].includes(S.mode) || swapWait()) { S.note = c.message; return render(); }
     return show({mode:'error', title:'ใช้บัตรนี้ไม่ได้', detail:c.message});
   }
-  if (S.mode === 'armed' || (swapWait() && !c.encounter)) {
+  if (['armed','twin'].includes(S.mode) || (swapWait() && !c.encounter)) {
+    const asked = S.mode === 'confirm';         // ผ่านคำถามเคสซ้ำมาแล้ว แค่เปลี่ยนใบให้ตรงสี
     S.card = c; S.key = 'tap-' + c.tap_id; S.ack = null;
+    if (!asked && askTwin()) return;
     return needsConfirm(c) || clash(c, S.esi) ? confirmCard() : saveCard(false);
   }
   show({mode:'card', card:c}, 90);
@@ -765,7 +869,7 @@ function onTap(c) {
 
 // ออกจากหน้านี้ไปทำอย่างอื่น: ล้าง ESI ที่เลือกรอไว้ ไม่ให้ไปลงบัตรของคนถัดไป
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && (['armed','link','switch'].includes(S.mode) || (S.mode === 'confirm' && S.ack))) show({mode:'idle', note:'ยกเลิกรายการ ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
+  if (document.hidden && (['armed','link','switch','twin'].includes(S.mode) || (S.mode === 'confirm' && S.ack))) show({mode:'idle', note:'ยกเลิกรายการ ที่เลือกค้างไว้ เพราะออกจากหน้านี้'});
 });
 
 function listItem(x, link) {
@@ -792,6 +896,11 @@ async function loadLists() {
   listShown = no;
   if (o.ok) {
     openCases = o.cases;
+    if (o.now) clockSkew = new Date(o.now) - Date.now();
+    $('dupBox').hidden = !o.duplicates?.length;
+    $('dupes').innerHTML = (o.duplicates || []).map(x => `<div class="item"><span class="chip e${x.esi || 5}" aria-hidden="true">${x.esi || '-'}</span><div><b>${esc(x.label)}</b> ซ้ำกับ <b>${esc(x.duplicate_of_label)}</b>` +
+      `<br><span class="muted">ตัดออก ${dhm(x.marked_at)}${x.marked_by ? ' โดย ' + esc(x.marked_by) : ''}</span></div>` +
+      (STAFF.required ? `<button type="button" class="btn small" data-undup="${esc(x.encounter_id)}" aria-label="เอา ${esc(x.label)} กลับ">เอากลับ</button>` : '') + '</div>').join('');
     const wait = openCases.filter(x => !x.card_label), carded = openCases.filter(x => x.card_label);
     $('waitBox').hidden = !wait.length;
     $('waiting').innerHTML = wait.map(x => listItem(x, true)).join('');

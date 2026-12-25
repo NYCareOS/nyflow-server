@@ -205,7 +205,11 @@ def triage_rpc(sql: str, params: tuple, guard=None) -> dict:
 # Paths that take an ESI, and paths that act on a case picked from the list instead of a tapped card.
 TRIAGE_ESI_PATHS = {"/api/triage/record", "/api/triage/record-no-card", "/api/triage/record-case"}
 TRIAGE_CASE_PATHS = {"/api/triage/link-card", "/api/triage/record-case", "/api/triage/switch-card",
-                     "/api/triage/depart-case", "/api/triage/undo-depart-case", "/api/triage/origin"}
+                     "/api/triage/depart-case", "/api/triage/undo-depart-case", "/api/triage/origin",
+                     "/api/triage/duplicate", "/api/triage/undo-duplicate"}
+# Taking a case out of the totals, or back in: only the head nurse, and with a PIN typed recently
+SUPERVISOR_PATHS = {"/api/triage/duplicate", "/api/triage/undo-duplicate"}
+HEAD_NURSE_ONLY = "เคสซ้ำตัดออกหรือเอากลับได้เฉพาะหัวหน้าเวร ให้หัวหน้าเวรล็อกอินก่อน"
 
 
 def triage_tap(ws: str, uid: str, reader: str, page: dict | None) -> dict:
@@ -778,13 +782,18 @@ class Handler(BaseHTTPRequestHandler):
     def _staff_gate(self, path: str, body: dict) -> bool:
         """Who is saving. Returns False after it has already answered. The body can only disagree, never choose."""
         ws, ip = str(body.get("workstation_id") or "")[:60] or None, self.client_ip
-        admin = path.startswith("/api/staff/admin/")
+        head_nurse = path in SUPERVISOR_PATHS
+        admin = path.startswith("/api/staff/admin/") or head_nurse
         who = STAFF.current(self._staff_token(), touch=True, fresh=admin)
         if not who:
             again = admin and STAFF.current(self._staff_token(), touch=False)  # logged in, but the PIN was typed too long ago
             if not again:
                 STAFF.denied("write_denied", None, ws, ip, path)
-            why = "ใส่ PIN อีกครั้งก่อนจัดการบัญชีเจ้าหน้าที่" if again else "ล็อกอินด้วยบัญชีของตัวเองก่อนบันทึก"
+            if again and head_nurse and not again["supervisor"]:   # a PIN would not help this person
+                STAFF.denied("admin_denied", again, ws, ip, path)
+                self._json(403, staff.fail("NOT_SUPERVISOR", HEAD_NURSE_ONLY))
+                return False
+            why = ("ใส่ PIN อีกครั้งก่อนตัดหรือเอาเคสซ้ำกลับ" if head_nurse else "ใส่ PIN อีกครั้งก่อนจัดการบัญชีเจ้าหน้าที่") if again else "ล็อกอินด้วยบัญชีของตัวเองก่อนบันทึก"
             self._send(401, "application/json; charset=utf-8",
                        json.dumps(staff.fail("STAFF_LOGIN_REQUIRED", why), ensure_ascii=False).encode("utf-8"),
                        {"X-Staff-Required": "1"})
@@ -795,7 +804,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if admin and not who["supervisor"]:
             STAFF.denied("admin_denied", who, ws, ip, path)
-            self._json(403, staff.fail("NOT_SUPERVISOR", "หน้านี้ใช้ได้เฉพาะหัวหน้าเวร"))
+            self._json(403, staff.fail("NOT_SUPERVISOR", HEAD_NURSE_ONLY if head_nurse else "หน้านี้ใช้ได้เฉพาะหัวหน้าเวร"))
             return False
         request_staff_id.set(who["id"])
         return True
@@ -854,8 +863,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("origin is not in the list")
             if path in TRIAGE_CASE_PATHS:
                 encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
+            if path == "/api/triage/duplicate":
+                duplicate_of = str(uuid.UUID(body.get("duplicate_of") or ""))
         except (ValueError, TypeError, AttributeError) as e:
             self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง", "error": str(e)})
+            return
+
+        if path in SUPERVISOR_PATHS and not STAFF.required(self.command, path, self.point):
+            # Without a login per person nobody can tell who the head nurse is, so nobody may
+            self._json(403, staff.fail("STAFF_LOGIN_OFF", "ต้องเปิดล็อกอินรายคนก่อน จึงจะตัดเคสซ้ำได้"))
             return
 
         colour = ("select app.er_colour_guard(%s::jsonb, %s::int, %s)", (colour_ack, ws))
@@ -904,6 +920,11 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/triage/undo-depart-case":
             res = triage_rpc("select app.er_undo_depart_case(%s, %s::uuid, %s)", (ws, encounter_id, key))
+        elif path == "/api/triage/duplicate":
+            res = triage_rpc("select app.er_mark_duplicate(%s, %s::uuid, %s::uuid, %s::bigint, %s, %s)",
+                             (ws, encounter_id, duplicate_of, revision, body.get("confirmed") is True, key))
+        elif path == "/api/triage/undo-duplicate":
+            res = triage_rpc("select app.er_undo_duplicate(%s, %s::uuid, %s)", (ws, encounter_id, key))
         else:
             self._json(404, {"ok": False, "error": "not_found"})
             return
@@ -1041,15 +1062,16 @@ class Handler(BaseHTTPRequestHandler):
             res = triage_rpc("select app.triage_recent(%s)", (15,))
             self._json(200 if res["ok"] else 503, res)
         elif parsed.path == "/api/triage/open-cases":
-            res = triage_rpc("select app.er_open_cases()", ())
+            res = triage_rpc("select app.er_open_cases() || app.er_recent_duplicates()", ())
             self._json(200 if res["ok"] else 503, res)
-        elif parsed.path == "/api/triage/case":
+        elif parsed.path in ("/api/triage/case", "/api/triage/duplicate-candidates"):
             try:
                 encounter_id = str(uuid.UUID((qs.get("id") or [""])[0]))
             except ValueError:
                 self._json(400, {"ok": False, "outcome": "BAD_REQUEST", "message": "ข้อมูลที่ส่งไม่ถูกต้อง"})
                 return
-            res = triage_rpc("select app.er_case_context(%s::uuid)", (encounter_id,))
+            res = triage_rpc("select app.er_case_context(%s::uuid)" if parsed.path == "/api/triage/case" else
+                             "select app.er_duplicate_candidates(%s::uuid)", (encounter_id,))
             self._json(503 if res.get("outcome") in ("ERROR", "NOT_INSTALLED") else 200, res)
         elif parsed.path == "/api/triage/recent-visits":
             try:

@@ -150,14 +150,14 @@ out = A.write("/api/triage/depart-case", {"encounter_id": r1["encounter"]["id"],
 check("discharge carries the person", out["ok"] and sql(f"select actor_id from app.encounter_event where encounter_id='{r1['encounter']['id']}' order by created_at desc limit 1") == A.id, out)
 
 # ---- no valid login, no write ----
-paths = ["record", "record-no-card", "record-case", "link-card", "switch-card", "depart", "depart-case", "undo-depart", "undo-depart-case", "bind"]
+paths = ["record", "record-no-card", "record-case", "link-card", "switch-card", "depart", "depart-case", "undo-depart", "undo-depart-case", "bind", "duplicate", "undo-duplicate"]
 before = sql("select count(*) from app.encounter_event")
 nobody = Browser()
 for path in ["/api/triage/" + p for p in paths] + ["/api/cards/register", "/api/cards/toggle", "/api/cards/rename", "/api/staff/admin/list", "/api/staff/admin/add"]:
     code, r = nobody.write(path, {"esi": 2, "staff_id": A.id})
     if code != 401 or nobody.headers.get("X-Staff-Required") != "1":
         raise SystemExit(f"FAIL {path} open without login: {code} {r}")
-check("15 write paths refuse a browser with only the ER code", sql("select count(*) from app.encounter_event") == before)
+check("17 write paths refuse a browser with only the ER code", sql("select count(*) from app.encounter_event") == before)
 check("refused write is logged", sql(f"select count(*) from app.staff_audit where event='write_denied' and workstation_id='{WS}'") >= "1")
 forged = Browser(); forged.cookies["nys"] = "x" * 43; forged.id = A.id
 check("made-up token refused", forged.write(NOCARD, {"esi": 2})[0] == 401)
@@ -252,8 +252,27 @@ check("login history cannot be changed", "append-only" in sql("update app.staff_
 purge = sql("select app_private.purge_expired(90)")
 check("90-day patient purge still runs", '"ok": true' in purge, purge)
 
+# ---- duplicate cases: head nurse only ----
+twin_a, twin_b = (A.write(NOCARD, {"esi": 5})[1]["encounter"] for _ in "ab")
+cut = {"encounter_id": twin_a["id"], "duplicate_of": twin_b["id"], "expected_revision": twin_a["revision"], "confirmed": True}
+still_open = f"select status from app.encounter where id='{twin_a['id']}'"
+code, r = A.write("/api/triage/duplicate", cut)
+check("a nurse cannot cut a duplicate case", code == 403 and r["outcome"] == "NOT_SUPERVISOR" and sql(still_open) == "open", r)
+if SHIFT:
+    sql(f"update app.staff_session set created_at = now() - interval '11 minutes' where staff_id in ('{SUP.id}','{A.id}')")
+    code, r = SUP.write("/api/triage/duplicate", cut)
+    check("cutting a case later in the shift asks for the PIN again", code == 401 and SUP.headers.get("X-Staff-Required") == "1" and sql(still_open) == "open", r)
+    code, r = A.write("/api/triage/duplicate", cut)
+    check("a nurse is told it needs the head nurse, not a PIN", code == 403 and r["outcome"] == "NOT_SUPERVISOR", r)
+    SUP.login(code_s, "605284"); A.login(code_a, "482913")
+check("the head nurse can cut it and put it back", SUP.write("/api/triage/duplicate", cut)[1].get("outcome") == "DUPLICATE_MARKED"
+      and A.write("/api/triage/undo-duplicate", {"encounter_id": twin_a["id"]})[0] == 403 and sql(still_open) == "closed"
+      and SUP.write("/api/triage/undo-duplicate", {"encounter_id": twin_a["id"]})[1].get("outcome") == "DUPLICATE_UNDONE")
+
 logs = subprocess.run(["docker", "logs", APP], capture_output=True, text=True)
 text = logs.stdout + logs.stderr + sql("select string_agg(row_to_json(a)::text, ' ') from app.staff_audit a")
+# A random id or the microseconds of a timestamp can equal a made-up PIN by chance; neither can carry a typed one
+text = re.sub(r"\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|(?<=\d\d:\d\d:\d\d)\.\d{1,6}", "", text)
 leaks = [p for p in set(typed_pins) if len(p) >= 6 and p not in (code_a,) and re.search(rf"(?<!\d){re.escape(p)}(?!\d)", text)]
 check("no PIN or token in the logs or login history", not leaks and SUP.cookies["nys"] not in text, len(leaks))
 

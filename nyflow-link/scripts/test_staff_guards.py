@@ -30,6 +30,7 @@ GUARDS = [
     ("temporary PIN must be changed", "temporary PIN must be replaced", S, "if must_change and not new_pin:", "if False:"),
     ("easy PINs refused", "weak PIN refused", S, "if len(steps) == 1 and steps <= {0, 1, 9} or pin == staff_code:", "if False:"),
     ("only supervisors manage accounts", "a nurse cannot manage accounts", V, 'if admin and not who["supervisor"]:', "if False:"),
+    ("only the head nurse cuts duplicate cases", "a nurse cannot cut a duplicate case", V, "head_nurse = path in SUPERVISOR_PATHS", "head_nurse = False"),
     ("PIN reset cuts off", "PIN reset ends the login", S, '            self._revoke(conn, row[0])\n            self._audit(conn, "pin_reset"', '            self._audit(conn, "pin_reset"'),
     ("refused writes are logged", "refused write is logged", V, 'STAFF.denied("write_denied", None, ws, ip, path)', "pass"),
     ("registration desk kept out of the ER login", "registration desk cannot use the ER login", L, '"/api/er/", "/api/staff/")', '"/api/er/")'),
@@ -38,6 +39,7 @@ GUARDS = [
     ("shift: ends with the shift", "the end of the shift ends the login", S, "and x.expires_at > clock_timestamp()", ""),
     ("shift: old logins stay dead", "a login from before shift mode does not come back", S, "= {shift_end(0) % SHIFT_S} and", ">= 0 and"),
     ("shift: PIN again for accounts", "managing accounts later in the shift asks for the PIN again", S, "(%s = 0 or", "(%s >= 0 or"),
+    ("shift: PIN again before cutting a case", "cutting a case later in the shift asks for the PIN again", V, "touch=True, fresh=admin)", "touch=True, fresh=admin and not head_nurse)"),
     ("shift: end on the boundary", "login lasts to the end of a shift", S, "+ SHIFT_GRACE_S\n", "+ SHIFT_GRACE_S + 60\n"),
     ("login history cannot be changed", "login history cannot be changed", "sql", "drop trigger staff_audit_append_only on app.staff_audit", ""),
 ]
