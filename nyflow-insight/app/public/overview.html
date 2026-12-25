@@ -29,6 +29,7 @@ meter::-webkit-meter-bar{background:#e3edf1;border:none}
 meter::-webkit-meter-optimum-value{background:#007d77;border-radius:1em}
 #levels meter::-webkit-meter-optimum-value{background:#3667a5}
 #status{color:#006458;font-weight:600}#status.warn,mark{background:#fff0c7;color:#804400;border-radius:.45em;padding:.32em .7em}
+#erOpd{margin-top:.45em;padding-top:.45em;border-top:1px solid #d6e3e7;font-size:.91em}
 [hidden]{display:none!important}
 @media(max-width:850px){section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}section:last-child{grid-template-columns:1fr}article{padding:.85em}.line{gap:.4em}a{font-size:.85em}}
 @media(max-width:640px){nav{flex-wrap:wrap;gap:.5em .8em}nav strong,nav a,nav mark{white-space:nowrap}#hiwin{order:9}}
@@ -44,7 +45,7 @@ meter::-webkit-meter-optimum-value{background:#007d77;border-radius:1em}
 <section>
 <article>รับบริการทั้งหมด<b id="total"></b><small>ครั้ง · ทุกหน่วย</small></article>
 <article>ผู้ป่วยนอกทั่วไป<b id="opd"></b><small>ครั้ง · OPD</small></article>
-<article>ฉุกเฉิน<b id="er"></b><small>ครั้ง · ER</small></article>
+<article>ฉุกเฉิน<b id="er"></b><small>ครั้ง · ลงทะเบียน ER</small><p hidden id="erOpd"></p></article>
 <article>ครองเตียง<b id="occupancy"></b><small id="capacity"></small></article>
 </section>
 <section>
@@ -52,7 +53,7 @@ meter::-webkit-meter-optimum-value{background:#007d77;border-radius:1em}
 <article><h2>ER · ระดับคัดกรอง</h2><small>จำนวนครั้งตามระดับที่บันทึกใน HiWin</small><div id="levels"></div></article>
 </section>
 </div>
-<footer><span hidden id="rounded">ยอดปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง · </span>ตรวจข้อมูลใหม่ทุกนาที · ขีดหมายถึงข้อมูลที่ซ่อนหรือไม่พร้อมแสดง · ความยาวแท่งเทียบกับค่าสูงสุดในแต่ละกราฟ<br>นับการรับบริการเป็นครั้ง คนเดียวอาจมาหลายครั้ง · คิวที่ไม่มีเวลาเริ่มอาจยังรออยู่หรือไม่ได้บันทึกเวลา</footer>
+<footer><span hidden id="rounded">ยอดปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง · </span>ตรวจข้อมูลใหม่ทุกนาที · ขีดหมายถึงข้อมูลที่ซ่อนหรือไม่พร้อมแสดง · ความยาวแท่งเทียบกับค่าสูงสุดในแต่ละกราฟ<br>นับการรับบริการเป็นครั้ง คนเดียวอาจมาหลายครั้ง · คิวที่ไม่มีเวลาเริ่มอาจยังรออยู่หรือไม่ได้บันทึกเวลา<span hidden id="erNote"><br>OPD ส่งเข้า ER มาจากที่พยาบาลเลือกใน NYFlow Link นับคนละแบบกับยอดลงทะเบียน จึงห้ามบวกกัน</span></footer>
 </main>
 <script src="/hiwin.js" data-src="/health" data-page="board"></script>
 </body></html>

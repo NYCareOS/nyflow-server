@@ -145,6 +145,14 @@
         <tbody id="delayBody"></tbody>
       </table>
     </section>
+
+    <section class="panel">
+      <h2>ส่งมาจาก</h2>
+      <table>
+        <thead><tr><th>ที่มา</th><th class="num-col">จำนวน (ราย)</th></tr></thead>
+        <tbody id="originBody"></tbody>
+      </table>
+    </section>
   </div>
 
   <section class="panel">
@@ -185,6 +193,7 @@ const DELAY_LABEL = {
   wait_relative: 'รอญาติ / รับกลับ',
   other: 'อื่นๆ'
 };
+const ORIGIN_LABEL = {walk_in:'มาเอง', opd:'OPD', other_unit:'หน่วยอื่น', other_hospital:'รพ.อื่น', unspecified:'ไม่ได้ระบุ'};
 
 $('ws').textContent = WS;
 $('navReg').href = '/?ws=' + encodeURIComponent(WS);
@@ -227,6 +236,7 @@ function buildCopyText(d) {
     `• เวลาอยู่ใน ER (LOS): มัธยฐาน ${l.median_min ?? '-'} นาที (เฉลี่ย ${l.avg_min ?? '-'} นาที · เกิน 2 ชม. ${l.over_2h_count} ราย)`,
     `• ผูก VN แล้ว: ${c.bound}/${c.total} ราย (รอผูก ${c.pending_bind})`
   ];
+  if (d.by_origin) lines.push('• ส่งมาจาก: ' + Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `${lbl} ${d.by_origin[k]}`).join(' | '));
   if (d.delay_reasons && d.delay_reasons.length) {
     const top = d.delay_reasons.map(x => `${DELAY_LABEL[x.code] || x.code} (${x.count})`).join(', ');
     lines.push(`• สาเหตุเกิน 2 ชม.: ${top}`);
@@ -286,6 +296,10 @@ async function loadSummary() {
   $('delayBody').innerHTML = (r.delay_reasons && r.delay_reasons.length)
     ? r.delay_reasons.map(x => `<tr><td>${esc(DELAY_LABEL[x.code] || x.code)}</td><td class="num-col">${x.count}</td></tr>`).join('')
     : '<tr><td colspan="2" class="muted">ยังไม่มีเคสที่ระบุสาเหตุเกิน 2 ชม. ในช่วงเวลานี้</td></tr>';
+
+  $('originBody').innerHTML = r.by_origin
+    ? Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `<tr><td>${esc(lbl)}</td><td class="num-col">${r.by_origin[k]}</td></tr>`).join('')
+    : '<tr><td colspan="2" class="muted">วันนี้เก็บสรุปไว้ก่อนมีช่องนี้</td></tr>';
 
   lastText = buildCopyText(r);
   $('copyPreview').textContent = lastText;

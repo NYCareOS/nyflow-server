@@ -86,6 +86,11 @@
   .delay-chip { border:1.5px solid #cbd5e1; background:#fff; color:var(--ink); border-radius:999px; padding:6px 11px; font-size:13px; font-weight:600; }
   .delay-chip.sel { border-color:#b45309; background:#b45309; color:#fff; }
   @media (max-width:600px) { .depart-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  #originBox { margin-top:10px; font-size:14px; }
+  #originBox .delay-chip { min-height:40px; padding:6px 14px; font-size:14px; }
+  #originBox .delay-chip.sel { border-color:var(--blue); background:var(--blue); }
+  #originBox .delay-chip:disabled { opacity:.6; cursor:default; }
+  #originMsg { margin-top:4px; font-weight:600; color:#b91c1c; }
   #demo { margin-top:14px; border-style:dashed; }
   #demo .row { display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }
 
@@ -126,6 +131,11 @@
         <input id="reason" maxlength="200" autocomplete="off" placeholder="เช่น อาการแย่ลง"></label>
       <label id="timeField" class="field" hidden>เวลาคัดกรองจริง (ระบบจะระบุว่าเป็นเวลาประมาณการ)
         <input id="time" type="time"></label>
+      <div id="originBox" role="group" aria-label="ส่งมาจาก ไม่บังคับ" hidden>
+        <b>ส่งมาจาก</b> <span class="muted">(ไม่บังคับ กดซ้ำเพื่อยกเลิก)</span>
+        <div id="originChips" class="delay-chips"></div>
+        <div id="originMsg" role="alert"></div>
+      </div>
       <div id="bindBox" hidden>
         <div style="font-size:14px;font-weight:700">ผูกใบคิว HN ที่หน้า ER (สแกนบาร์โค้ด HN จากใบคิวแล้วกด Enter)</div>
         <div class="bind-row">
@@ -238,6 +248,7 @@ const DELAY_REASONS = [
   ['wait_relative', 'รอญาติ / รับกลับ'],
   ['other', 'อื่นๆ']
 ];
+const ORIGINS = {walk_in:'มาเอง', opd:'OPD', other_unit:'หน่วยอื่น', other_hospital:'รพ.อื่น'};
 const DELAY_MAP = Object.fromEntries(DELAY_REASONS);
 
 $('ws').textContent = WS;
@@ -257,11 +268,19 @@ $('delayChips').append(...DELAY_REASONS.map(([code, lbl]) => {
   return b;
 }));
 
+$('originChips').append(...Object.entries(ORIGINS).map(([code, lbl]) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'delay-chip'; b.dataset.code = code; b.textContent = lbl;
+  b.onclick = () => pickOrigin(code);
+  return b;
+}));
+
 // S คือสถานะเดียวของหน้าจอ: idle | card | armed | confirm | link | switch | saving | done | error
 let S = {mode:'idle'}, timer = null, timerTotal = 0, timerLeft = 0;
 let bindState = {hn:null, vn:null};
 let selectedDelay = null;
 let pendingDisp = null;
+let pickedOrigin = null, originBusy = false; // เลือกไว้ก่อนบันทึก ESI ส่งไปพร้อมกัน
 const DISP_CHECK = {
   dead: 'ตรวจหมายเลขบัตรหรือเตียงให้ตรงกับผู้เสียชีวิตก่อนยืนยัน',
   lwbs: 'ใช้เมื่อผู้ป่วยออกจาก ER ก่อนพบแพทย์เท่านั้น'
@@ -277,6 +296,8 @@ function clearDepartConfirm() {
 function clearBindBox() {
   bindState = {hn:null, vn:null};
   selectedDelay = null;
+  pickedOrigin = null;
+  $('originMsg').textContent = '';
   clearDepartConfirm();
   $('bindHn').value = '';
   $('bindRecent').innerHTML = '';
@@ -339,11 +360,38 @@ function cardDetail(c) {
     L.push(`ESI เดิม: ${acuityName(e.current_acuity)}` + (h ? ` เมื่อ ${dhm(h.triaged_at)}${h.recorded_by ? ' โดย ' + h.recorded_by : ''}` : ' (ไม่มีเวลาบันทึกเดิม)'));
     if (e.history.length > 1) L.push('ประวัติ: ' + [...e.history].reverse().map(x => `${x.esi} (${hm(x.triaged_at)}${x.recorded_by ? ' ' + x.recorded_by : ''})`).join(' → '));
   } else L.push('ยังไม่เคยคัดกรอง');
+  if (e.origin) L.push(`ส่งมาจาก: ${ORIGINS[e.origin]}`);
   const off = clash(c, acuityNum(e.current_acuity));
   if (off) L.push(`ระวัง: ใช้บัตร${COLOURS[off]} แต่ตอนนี้เป็น ${e.current_acuity.replace('-', ' ')}`);
   if (e.is_old) L.push('ระวัง: รายการนี้เปิดค้างเกิน 12 ชั่วโมง บัตรอาจเป็นของผู้ป่วยรายก่อน');
   if (e.is_other_location) L.push('ระวัง: รายการนี้ไม่ได้อยู่ที่ ER');
   return L.join('\n');
+}
+
+// เคสที่อยู่ใน ER แล้วบันทึกทันทีที่กด ส่วนเคสที่ยังไม่มีรายการส่งไปพร้อม ESI; ไม่เลือกก็บันทึกได้ทุกทาง
+const originCase = () => { const e = S.mode === 'card' && S.card.encounter; return e && !e.is_other_location ? e : null; };
+function drawOrigin() {
+  const m = S.mode, saved = m === 'confirm' && S.card.encounter?.origin;
+  $('originBox').hidden = !(m === 'armed' || (m === 'card' && !S.showSwitch) || (m === 'confirm' && !S.kind && !saved));
+  const now = originCase() ? originCase().origin : pickedOrigin;
+  $('originChips').querySelectorAll('button').forEach(b => {
+    b.disabled = originBusy;
+    b.classList.toggle('sel', b.dataset.code === now);
+    b.setAttribute('aria-pressed', String(b.dataset.code === now));
+  });
+}
+async function pickOrigin(code) {
+  const at = S, e = originCase();
+  $('originMsg').textContent = '';
+  if (!e) { pickedOrigin = pickedOrigin === code ? null : code; return drawOrigin(); }
+  const origin = e.origin === code ? null : code;
+  originBusy = true; drawOrigin();
+  const r = await post('/api/triage/origin', {workstation_id:WS, encounter_id:e.id, origin, idempotency_key:newKey()});
+  originBusy = false;
+  if (r.ok) { e.origin = r.origin; loadLists(); }
+  if (S !== at) return drawOrigin();            // ระหว่างรอผลเปลี่ยนไปทำรายอื่นแล้ว
+  if (!r.ok) $('originMsg').textContent = 'ยังไม่ได้บันทึกว่าส่งมาจากไหน: ' + (r.message || 'ลองกดอีกครั้ง');
+  render();
 }
 
 function render() {
@@ -449,6 +497,7 @@ function render() {
   $('detail').textContent = detail;
   $('bedField').hidden = m !== 'armed';
   $('reasonField').hidden = !(m === 'confirm' && !S.kind && S.card.encounter?.current_acuity);
+  drawOrigin();
   $('timeField').hidden = !(S.showTime && ['card','armed','confirm'].includes(m));
   const enc = m === 'card' ? S.card.encounter : null;
   const isTriaged = !!(enc && enc.current_acuity);
@@ -599,17 +648,17 @@ function saveCard(confirmed, thenSwitch) {
   const e = S.card.encounter, card_level_ack = S.ack || null;
   const ctx = {card:S.card, esi:S.esi, key:S.key, showTime:S.showTime, thenSwitch};
   if (S.card.by_case) return save('/api/triage/record-case', {
-    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity, expected_revision:e.revision ?? null, card_level_ack,
+    workstation_id:WS, encounter_id:e.id, esi:S.esi, confirmed, expected_acuity:e.current_acuity, expected_revision:e.revision ?? null, card_level_ack, origin:pickedOrigin,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
   }, ctx);
   save('/api/triage/record', {
     workstation_id:WS, card_uid:S.card.card_uid, esi:S.esi, confirmed,
-    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null, expected_revision: e?.revision ?? null, card_level_ack,
+    expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null, expected_revision: e?.revision ?? null, card_level_ack, origin:pickedOrigin,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
   }, ctx);
 }
 function saveNoCard() {
-  save('/api/triage/record-no-card', {workstation_id:WS, esi:S.esi, bed_label:$('bed').value.trim() || null, triaged_at:backTime(), idempotency_key:S.key},
+  save('/api/triage/record-no-card', {workstation_id:WS, esi:S.esi, bed_label:$('bed').value.trim() || null, triaged_at:backTime(), origin:pickedOrigin, idempotency_key:S.key},
     {esi:S.esi, key:S.key});
 }
 function saveLink(confirmed) {
@@ -673,7 +722,8 @@ async function saveSwitch() {
 
 function success(r) {
   const who = r.card_label || r.encounter.temp_code, q = QUALITY[r.time_quality];
-  const when = `เวลาคัดกรอง ${dhm(r.triaged_at)}${q ? ` (${q})` : ''}`;
+  const from = r.encounter.origin ? ` · ส่งมาจาก ${ORIGINS[r.encounter.origin]}` : '';
+  const when = `เวลาคัดกรอง ${dhm(r.triaged_at)}${q ? ` (${q})` : ''}${from}`;
   const D = {
     RECORDED: ['บันทึกแล้ว', when],
     RETRIAGED: ['เปลี่ยนแล้ว', `จาก ${acuityName(r.previous_acuity)} · ${when}`],
@@ -719,7 +769,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function listItem(x, link) {
-  const tags = [x.previous_acuity ? `เดิม ${x.previous_acuity.replace('-', ' ')}` : '', x.times > 1 ? `คัดกรอง ${x.times} ครั้ง` : '', QUALITY[x.time_quality] || '', x.reason || '', x.recorded_by ? 'โดย ' + x.recorded_by : '']
+  const tags = [x.previous_acuity ? `เดิม ${x.previous_acuity.replace('-', ' ')}` : '', x.times > 1 ? `คัดกรอง ${x.times} ครั้ง` : '', QUALITY[x.time_quality] || '', x.reason || '', x.recorded_by ? 'โดย ' + x.recorded_by : '', x.origin ? 'จาก ' + ORIGINS[x.origin] : '']
     .filter(Boolean).map(esc).join(' · ');
   const reg = x.status === 'closed' && x.disposition
     ? `ออก ER (${DISP_LABEL[x.disposition] || x.disposition})`

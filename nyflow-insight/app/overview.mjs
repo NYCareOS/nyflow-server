@@ -32,7 +32,7 @@ export function overviewAccess({ DASHBOARD_CLIENT_SHA256: pin, DASHBOARD_ALLOWED
 
 // Project only the already protected totals. Never rebuild a suppressed total from its parts.
 const count = n => Number.isSafeInteger(n) && (n === 0 || n === FEW || (n >= 5 && n < 1e6)) ? n : null;
-export function overview(report, status, demo) {
+export function overview(report, status, demo, origin) {
   const at = /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(status.fetchedAt) ? status.fetchedAt : null;
   if (!report || !at) return { demo, state: "waiting" };
   if (report.from !== status.now.slice(0, 10) || report.balanced === false || status.error || status.stopped)
@@ -45,5 +45,7 @@ export function overview(report, status, demo) {
     wait: [0, 1, 2, 3, 4].map(i => count(report.wait?.[i])),
     levels: ["1-2", "3", "4", "5", "-"].map(id => count(report.er?.find(row => row[0] === id)?.[1])),
     beds: count(beds) && used !== null ? { used, capacity: beds } : null,
+    // นับจาก NYFlow Link คนละวิธีกับ visits ห้ามบวกกัน
+    ...(origin?.on && { origin: origin.ok ? { ok: true, opd: count(origin.opd) } : { ok: false } }),
   };
 }

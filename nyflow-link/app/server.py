@@ -17,6 +17,7 @@ import uuid
 import psycopg
 import hiwin
 import linkauth
+import origin_api
 import staff
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -30,6 +31,7 @@ DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-0
 TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
 CARDS_ACTOR_ID = os.environ.get("CARDS_ACTOR_ID", "00000000-0000-4000-8000-000000000003")
 PORT = int(os.environ.get("PORT", "8787"))
+ORIGIN_KEY = os.environ.get("INTERNAL_ORIGIN_KEY", "")  # Dashboard reads the "sent from" counts with this key
 RETENTION_DAYS = int(os.environ.get("LINK_RETENTION_DAYS") or "90")  # 0 = ไม่ลบ
 RETENTION_INTERVAL_SEC = 6 * 3600
 RECENT_ER_MINUTES = 120
@@ -203,7 +205,7 @@ def triage_rpc(sql: str, params: tuple, guard=None) -> dict:
 # Paths that take an ESI, and paths that act on a case picked from the list instead of a tapped card.
 TRIAGE_ESI_PATHS = {"/api/triage/record", "/api/triage/record-no-card", "/api/triage/record-case"}
 TRIAGE_CASE_PATHS = {"/api/triage/link-card", "/api/triage/record-case", "/api/triage/switch-card",
-                     "/api/triage/depart-case", "/api/triage/undo-depart-case"}
+                     "/api/triage/depart-case", "/api/triage/undo-depart-case", "/api/triage/origin"}
 
 
 def triage_tap(ws: str, uid: str, reader: str, page: dict | None) -> dict:
@@ -661,6 +663,7 @@ STAFF_HTML = (Path(__file__).parent / "staff.html").read_bytes()
 HIWIN_JS = (Path(__file__).parent / "hiwin.js").read_bytes()
 STAFF_JS = (Path(__file__).parent / "staff.js").read_bytes()
 
+ORIGIN_LABELS = {"walk_in": "มาเอง", "opd": "OPD", "other_unit": "หน่วยอื่น", "other_hospital": "รพ.อื่น", "unspecified": "ไม่ได้ระบุ"}
 DELAY_LABELS = {
     "wait_doctor": "รอแพทย์ตรวจ / ปรึกษาแพทย์",
     "wait_lab_xray": "รอผล Lab / X-ray / CT",
@@ -841,6 +844,10 @@ class Handler(BaseHTTPRequestHandler):
             revision = body.get("expected_revision")
             if revision is not None and type(revision) is not int:
                 raise ValueError("expected_revision must be a number")
+            # Where the patient came from: optional everywhere, never blocks saving an ESI
+            origin = body.get("origin")
+            if origin is not None and origin not in origin_api.ORIGINS:
+                raise ValueError("origin is not in the list")
             if path in TRIAGE_CASE_PATHS:
                 encounter_id = str(uuid.UUID(body.get("encounter_id") or ""))
         except (ValueError, TypeError, AttributeError) as e:
@@ -848,8 +855,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         colour = ("select app.er_colour_guard(%s::jsonb, %s::int, %s)", (colour_ack, ws))
-        save = ("select app.er_save_guard(%s::jsonb, %s::int, %s, %s::bigint, %s)",
-                (colour_ack, ws, revision, "expected_revision" in body))
+        save = ("select app.er_origin_guard(app.er_save_guard(%s::jsonb, %s::int, %s, %s::bigint, %s), %s, %s)",
+                (colour_ack, ws, revision, "expected_revision" in body, origin, ws))
         if path == "/api/triage/record":
             res = triage_rpc(
                 "select app.triage_record_by_card(%s, %s, %s, %s::uuid, %s, %s, %s, %s::timestamptz, %s)",
@@ -861,7 +868,10 @@ class Handler(BaseHTTPRequestHandler):
             res = triage_rpc(
                 "select app.triage_record_without_card(%s, %s, %s, %s::timestamptz, %s)",
                 (ws, esi, body.get("bed_label"), triaged_at, key),
+                ("select app.er_origin_guard(%s::jsonb, %s, %s)", (origin, ws)),
             )
+        elif path == "/api/triage/origin":
+            res = triage_rpc("select app.er_set_origin(%s, %s::uuid, %s)", (ws, encounter_id, origin))
         elif path == "/api/triage/link-card":
             res = triage_rpc(
                 "select app.triage_link_card(%s, %s::uuid, %s, %s::uuid, %s, %s)",
@@ -895,7 +905,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if res["ok"]:
             broadcast_triage_update()
-            if path not in TRIAGE_ESI_PATHS:
+            if path not in TRIAGE_ESI_PATHS and path != "/api/triage/origin":
                 broadcast_cards_update()
         elif res.get("outcome") == "STALE" and "card" not in res and path in ("/api/triage/record", "/api/triage/record-case"):
             # The screen needs the newest values to show what changed
@@ -998,6 +1008,8 @@ class Handler(BaseHTTPRequestHandler):
                 ("กลับก่อนตรวจ", dp["lwbs"]),
                 ("เสียชีวิต", dp["dead"]),
                 ("จำหน่ายแบบอื่นๆ", dp["other"]),
+                # A day that was purged before this field existed has no by_origin
+                *((f"ส่งมาจาก: {label}", res["by_origin"][k]) for k, label in ORIGIN_LABELS.items() if "by_origin" in res),
                 ("LOS มัธยฐาน (นาที)", l["median_min"] if l["median_min"] is not None else ""),
                 ("LOS เฉลี่ย (นาที)", l["avg_min"] if l["avg_min"] is not None else ""),
                 ("LOS สูงสุด (นาที)", l["max_min"] if l["max_min"] is not None else ""),
@@ -1451,7 +1463,7 @@ if __name__ == "__main__":
         sys.exit(1)
     hiwin_mode = "ovst_readonly" if hiwin.is_enabled() else "local_demo"
     problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE,
-                             sample=not hiwin.is_real()) + STAFF.problems(hiwin.is_real())
+                             sample=not hiwin.is_real()) + STAFF.problems(hiwin.is_real()) + origin_api.problems(ORIGIN_KEY)
     if problems:
         print("NYFlow Link ไม่เริ่มทำงาน ต้องแก้ค่าใน .env ก่อน:\n- " + "\n- ".join(problems), file=sys.stderr, flush=True)
         sys.exit(2)
@@ -1482,5 +1494,6 @@ if __name__ == "__main__":
             print("NYFlow Link ไม่เริ่มทำงาน: LINK_RETENTION_DAYS ต้องเป็น 0 (ไม่ลบ) หรืออย่างน้อย 30", file=sys.stderr, flush=True)
             sys.exit(2)
         threading.Thread(target=retention_loop, name="retention", daemon=True).start()
+    origin_api.start(ORIGIN_KEY, lambda: db_rpc("select app.er_summary(null, 'all')", ()))
     ThreadingHTTPServer.request_queue_size = 128  # the default 5 drops connections when many screens call at once
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
