@@ -1,4 +1,5 @@
 import { overview, overviewAccess } from "./overview.mjs";
+import { createOrigin, goodOriginKey } from "./origin.mjs";
 import http from "node:http";
 import fs from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -30,6 +31,10 @@ const every = num("FETCH_MINUTES", 5, 5), staleDay = num("STALE_DAY_MINUTES", 30
 // ยอดของวันนี้: round5 = ปัดทีละ 5 ทุกหน้า, exact = ยอดตรง (คนที่จดเลขไว้หลายวันลบกันแล้วรู้กลุ่ม 1-4 ครั้งได้)
 const mode = env.TODAY_COUNTS || MODES[0];
 if (!MODES.includes(mode)) stop(`TODAY_COUNTS ต้องเป็น ${MODES.join(" หรือ ")}`);
+// ที่มาของผู้ป่วย ER จาก NYFlow Link เว้นว่าง = ไม่แสดง
+const originKey = env.INTERNAL_ORIGIN_KEY || "";
+if (originKey && !goodOriginKey(originKey)) stop("INTERNAL_ORIGIN_KEY ต้องเป็นตัวอักษรอังกฤษหรือตัวเลข 32-128 ตัว หรือเว้นว่างเพื่อปิด");
+const origin = createOrigin({ key: originKey, mode, now: thai, log, every });
 // รหัสหอ:ชื่อ:เตียง เว้นเตียงว่างได้ถ้ายังไม่ยืนยัน
 const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:").split(",").map(s => {
   const [code, label, beds] = s.split(":").map(x => x.trim());
@@ -118,6 +123,7 @@ async function fillCompare() {
 }
 
 async function fetchAll() {
+  const linked = origin.refresh(); // แยกจาก HiWin: ไม่โยน error และรอไม่เกิน 3 วินาที
   try {
     await withReadOnly(db, async q => {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
@@ -149,6 +155,7 @@ async function fetchAll() {
     error = problem(e);
     log("fetch_failed", { problem: error, code: e.code || "UNKNOWN", ...(e.privileges && { privileges: e.privileges }) });
   }
+  await linked;
   tried = true;
   if (!error) await fillCompare();
   setTimeout(fetchAll, every * 6e4);
@@ -209,14 +216,14 @@ http.createServer((req, res) => {
   if (path === "/hiwin.js") return send(200, "text/javascript", fs.readFileSync(new URL("hiwin.js", PUB))); // ไม่มีข้อมูลในไฟล์ ใช้ร่วมกันทุกหน้าที่รหัสต่างกัน
   if (path === "/" || path === "/overview.js" || path === "/api/overview") {
     if (permitted(req.headers)) {
-      if (path === "/api/overview") return send(200, "application/json", JSON.stringify(overview(state.today, status(), db.host === "sample")));
+      if (path === "/api/overview") return send(200, "application/json", JSON.stringify(overview(state.today, status(), db.host === "sample", origin.view())));
       const script = path === "/overview.js";
       return send(200, script ? "text/javascript" : "text/html", fs.readFileSync(new URL(script ? "overview.js" : "overview.html", PUB)));
     }
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
-  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), today: state.today, week: weekOut(state.week, mode), weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek, round: mode === "exact" ? undefined : round5 }) }));
+  if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), origin: origin.view(), today: state.today, week: weekOut(state.week, mode), weekAt: state.weekAt, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek, round: mode === "exact" ? undefined : round5 }) }));
   if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt, report: { version, sample: db.host === "sample" } }));
   if (path === "/api/compare") {
     try {

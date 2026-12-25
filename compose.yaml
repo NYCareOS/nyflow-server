@@ -72,6 +72,8 @@ services:
       ER_SCANNER_KEY: ${ER_SCANNER_KEY:-}
       SCAN_ADMINS: ${SCAN_ADMINS:-}
       SCAN_VIEWERS: ${SCAN_VIEWERS:-}
+      # อ่านจำนวน "ส่งมาจาก" ของ ER จาก Link ภายในเครื่องนี้
+      INTERNAL_ORIGIN_KEY: ${INTERNAL_ORIGIN_KEY:-}
   link-db:
     <<: *pg
     profiles: [link]
@@ -105,6 +107,7 @@ services:
       LINK_REQUIRE_HTTPS: ${LINK_REQUIRE_HTTPS:-}
       LINK_STAFF_LOGIN: ${LINK_STAFF_LOGIN:-}
       LINK_STAFF_IDLE_MIN: ${LINK_STAFF_IDLE_MIN:-}
+      INTERNAL_ORIGIN_KEY: ${INTERNAL_ORIGIN_KEY:-}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
       # เกณฑ์ข้อมูลช้าของป้ายสถานะ HiWin ใช้ค่าเดียวกับ Insight
       STALE_DAY_MINUTES: ${STALE_DAY_MINUTES:-30}

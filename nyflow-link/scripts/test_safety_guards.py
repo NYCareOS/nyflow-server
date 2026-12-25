@@ -505,8 +505,47 @@ def purge_keeps_open():
     psql(f"update app.encounter set arrived_at=now() where id='{enc}'")
 
 
+def origin_of(enc):
+    return psql(f"select coalesce(origin, '-') from app.encounter where id='{enc}'")
+
+
+def origin_kept():
+    """ประเมินซ้ำโดยเลือกที่มาอื่น: ค่าที่มีคนเลือกไว้แล้วต้องไม่ถูกทับ"""
+    uid = new_card()
+    enc = record(uid, 3, tap(uid), origin="opd")["encounter_id"]
+    r = record(uid, 2, tap(uid), confirmed=True, origin="walk_in")
+    ok(r["ok"] and origin_of(enc) == "opd", r)
+
+
+def origin_closed():
+    """แก้ที่มาของเคสที่จำหน่ายแล้ว: ต้องไม่ผ่าน"""
+    uid, enc = patient(3)
+    leave(uid, enc)
+    r = post("origin", encounter_id=enc, origin="opd")
+    ok(r["outcome"] == "CLOSED_VISIT" and origin_of(enc) == "-", r)
+
+
+def origin_logged():
+    """ทุกครั้งที่เปลี่ยนที่มาต้องมีประวัติว่าเปลี่ยนจากอะไรเป็นอะไร"""
+    _, enc = patient(3)
+    post("origin", encounter_id=enc, origin="opd")
+    post("origin", encounter_id=enc, origin="walk_in")
+    got = psql(f"select string_agg(coalesce(old_value,'-')||'>'||new_value, ' ' order by created_at) from app.encounter_event where encounter_id='{enc}' and event_type='er_origin_set'")
+    ok(got == "->opd opd>walk_in", got)
+
+
+def origin_merge():
+    """รวมเคสไม่มีบัตรเข้ากับรายการของบัตร: ที่มาต้องตามไปด้วย"""
+    uid = new_card()
+    psql(f"select app.registration_open_temporary_visit('{uid}','er')")
+    src = no_card(3, origin="opd")
+    r = link(src, uid, tap(uid), confirmed=True)
+    ok(r["ok"] and r["encounter_id"] != src and origin_of(r["encounter_id"]) == "opd", r)
+
+
 # ---------------------------------------------------------------- guard removal: scenario -> (file, [(old, new)...]) or raw SQL
 T, C, S, L, P = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql", "13_patient_safety.sql"
+O = "14_er_origin.sql"
 F = "if false then"
 REPLAY = """    if (v_cached->>'ok')::boolean and exists (select 1 from app.encounter where id = p_encounter_id and status = 'closed') then
       return app_private.triage_fail('DUPLICATE_REQUEST', 'ยังไม่ได้เปิดเคส เพราะคำขอนี้เคยใช้ไปแล้วและเคสถูกจำหน่ายอีกครั้ง โหลดหน้าใหม่แล้วลองอีกครั้ง');
@@ -557,6 +596,10 @@ MUTANTS = [
     ("ค่ายืนยันต้องเป็น true จริง", bind_text_false, S, [('ws,\n                        hn,\n                        body.get("vn"),\n                        body.get("identity_verified") is True,', 'ws,\n                        hn,\n                        body.get("vn"),\n                        bool(body.get("identity_verified")),')]),
     ("ตรวจ HN เมื่อรหัสคำขอซ้ำ", bind_key_reuse, P, [("then v_cached->>'request_hash' = v_hash", "then true")]),
     ("ตรวจเคสก่อนผูก HN ที่หน้า ER", bind_new_patient, S, [('if expected and (sess.get("encounter") or {}).get("id") != expected:', "if False:")]),
+    ("ไม่ทับที่มาที่เลือกไว้แล้ว", origin_kept, O, [("where id = v_id and origin is null;", "where id = v_id;")]),
+    ("ห้ามแก้ที่มาของเคสที่ปิดแล้ว", origin_closed, O, [("if v_enc.status <> 'open' or v_enc.merged_into is not null then", F)]),
+    ("เก็บประวัติการเปลี่ยนที่มา", origin_logged, O, [("      v_enc.origin, p_origin, 'ws='", "      null, p_origin, 'ws='")]),
+    ("ที่มาตามไปเมื่อรวมรายการ", origin_merge, O, [("update app.encounter set origin = new.origin where id = new.merged_into and origin is null;", "update app.encounter set origin = origin where false;")]),
     ("ยกเลิกจำหน่ายต้องใช้บัตรใบเดิม", undo_wrong_card, P, [("where a.encounter_id = v_enc.id and a.card_id = v_card.id and upper(a.period) = v_enc.departed_at) then", "where true) then")]),
     ("ไม่ตอบสำเร็จเมื่อเคสถูกปิดอีกครั้ง", undo_replay, P, [(REPLAY, REPLAY.replace("if (v_cached->>'ok')::boolean and exists", "if false and exists"))]),
     ("ไม่ลบเคสที่ยังเปิด", purge_keeps_open, P, [("where e.status = 'closed' and e.arrived_at < v_cutoff", "where e.arrived_at < v_cutoff")]),

@@ -17,6 +17,19 @@ const PART = { out: "หลังรับบริการไปไหน", wa
 const card = (title, ok, body) => `<div class="card"><h2>${title}</h2>${ok ? body() : '<p class="mut">ดึงข้อมูลส่วนนี้ไม่ได้ในรอบล่าสุด ส่วนอื่นใช้ได้ตามปกติ</p>'}</div>`;
 const table = (h, rows) => `<div class="scroll" tabindex="0"><table><thead><tr>${h.map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(x => `<td>${x}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 
+// ที่มาของผู้ป่วย ER จาก NYFlow Link: คนละวิธีนับกับ HiWin จึงแสดงแยกบรรทัดและไม่มีผลรวม
+let originDrawn = "";
+const originBody = (o, er) => `<h2>ผู้ป่วย ER วันนี้: นับแยกสองทาง</h2>
+<div class="row"><span>ลงทะเบียน ER <small>(HiWin)</small></span><strong>${er === undefined ? "—" : `${about(er)} ครั้ง`}</strong></div>
+${o.ok ? `<div class="row"><span>OPD ส่งเข้า ER <small>(NYFlow Link)</small></span><strong>${about(o.opd)} ราย</strong></div>
+<p class="mut">ยังไม่ได้ระบุที่มา ${about(o.unspecified)} ราย · อ่านเมื่อ ${o.at.slice(11)} น.</p>` : '<p class="mut">OPD ส่งเข้า ER: อ่านจาก NYFlow Link ไม่ได้ ส่วนอื่นใช้ได้ตามปกติ</p>'}
+<p class="mut"><strong>ห้ามบวกกัน</strong> นับคนละแบบ ผู้ป่วยที่ OPD ส่งมายังเป็น OPD ใน HiWin ยอดของ Link มาจากที่พยาบาลเลือกตอนคัดกรอง จึงอาจน้อยกว่าจริง</p>`;
+function drawOrigin(force) {
+  const box = $("origin"); if (!box) return;
+  const on = live && D?.origin?.on === true, html = on ? originBody(D.origin, D.today?.clin.find(c => c.id === "20100")?.n) : "";
+  if (force || html !== originDrawn) { originDrawn = html; box.innerHTML = html; box.hidden = !on; }
+}
+
 let D = null, live = true, clinic = "all", drawn = "", offline = false, scanDrawn = "";
 
 // การ์ดผลสแกน: วาดแยกจากส่วนอื่น จึงแสดงได้แม้ดึง HiWin ไม่สำเร็จ และไม่พาส่วนอื่นพัง
@@ -55,6 +68,7 @@ function draw() {
 <div class="kpi"><span>ครองเตียง</span><b>${R.ward ? p(used, beds, 999) : "—"}</b><small>${R.ward ? `${about(used)} จาก ${beds} เตียง (${bedRows.map(w => w[0]).join(" และ ")})` : "ดึงข้อมูลไม่ได้"}</small></div></div>
 <div class="card"><div class="head"><h2>ผู้รับบริการมาเมื่อไร</h2><label>หน่วย <select id="clin">${R.clin.map(c => `<option value="${c.id}">${c.label} (${f(c.n)})</option>`).join("")}</select></label></div>
 <p class="mut">นับตามเวลาลงทะเบียน หน่วยเป็นครั้ง</p><div id="when"></div></div>
+<div class="card" id="origin" hidden></div>
 <div class="card" id="scan"></div>
 <div class="two">
 ${card("OPD: สร้างคิวถึงเริ่มเรียก", W, () => `<p class="mut">จากระบบคิว Q4U มีเวลาเริ่ม ${about(started)} จาก ${about(q)} คิว (${p(started, q)})</p>${stack(W.slice(0, 4), started < 0 ? q : started)}${leg([["c0", `ไม่ถึง 10 นาที ${f(W[0])}`], ["c1", `10-29 นาที ${f(W[1])}`], ["c2", `30-59 นาที ${f(W[2])}`], ["c3", `60 นาทีขึ้นไป ${f(W[3])}`]])}
@@ -73,7 +87,7 @@ ${card("บริการร่วม", true, () => table(["บริการ"
 </div>
 <p class="mut">เพื่อความเป็นส่วนตัว ช่องที่มี 1-4 ครั้งแสดงเป็น &lt;5 และบางช่องแสดงเป็น "ซ่อน" เพื่อให้คำนวณย้อนกลับได้ยาก${rough() || dayRough() ? ` · ${live ? "ยอดวันนี้" : "ยอดรายวัน"}แสดง 0–4 เมื่อไม่มีเลยหรือมี 1-4 ครั้ง` : ""}</p>
 <p class="mut">HiWin ไม่ได้บันทึกเวลารับยาจริง จึงมีเฉพาะครั้งที่สแกนจ่ายยา และยังไม่มีเวลารอแพทย์ของ ER (กว่าครึ่งไม่มีบันทึกแพทย์)</p>`;
-  drawScan(true);
+  drawScan(true); drawOrigin(true);
   const hours = () => { const c = cl(clinic); $("when").innerHTML = (live ? "" : `<h3>รายวัน${dayRough() ? " (ปัดทีละ 5)" : ""}</h3>${bars(c.day, R.days.map(dShort))}`) + `<h3>รายชั่วโมง${live ? "" : " รวมทั้งสัปดาห์"}</h3><div class="scroll hours" tabindex="0" aria-label="กราฟรายชั่วโมง เลื่อนซ้ายขวาได้">${bars(c.hr, c.hr.map((_, h) => String(h).padStart(2, "0")), true)}</div>${c.hr.includes(-3) ? '<p class="mut">ชั่วโมงที่ไม่มีตัวเลขคือ 0–4 ครั้ง</p>' : ""}`; };
   $("clin").value = clinic; $("clin").onchange = e => { clinic = e.target.value; hours(); }; hours();
 }
@@ -99,7 +113,7 @@ async function load() {
     const r = await fetch("api/data", { cache: "no-store", signal: AbortSignal.timeout(15000) });
     if (!r.ok) throw 0;
     D = await r.json(); offline = false;
-    if (D.status.fetchedAt !== drawn || !$("scan")) { drawn = D.status.fetchedAt; draw(); } else drawScan();
+    if (D.status.fetchedAt !== drawn || !$("scan")) { drawn = D.status.fetchedAt; draw(); } else { drawScan(); drawOrigin(); }
   } catch { offline = true; }
   banner();
   setTimeout(load, D?.today ? 60000 : 10000);

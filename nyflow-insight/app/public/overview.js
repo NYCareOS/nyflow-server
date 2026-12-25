@@ -29,6 +29,8 @@ function draw(d) {
   rough = d.rounded === true;
   el("rounded").hidden = !rough;
   ["total", "opd", "er"].forEach((id, i) => el(id).textContent = about(d.visits[i]));
+  el("erOpd").hidden = el("erNote").hidden = !d.origin;
+  if (d.origin) el("erOpd").textContent = d.origin.ok ? "OPD ส่งเข้า ER: " + about(d.origin.opd) + " ราย (แยกนับ)" : "OPD ส่งเข้า ER: อ่านจาก Link ไม่ได้";
   const b = d.beds;
   el("occupancy").textContent = !b ? "—" : b.used < 0 ? "น้อย" : rough && b.used ? "ราว " + Math.round(100 * b.used / b.capacity) + "%" : Math.round(100 * b.used / b.capacity) + "%";
   el("capacity").textContent = !b ? "เฉพาะหอที่ระบุเตียง" : b.used < 0 ? "ใช้ 0–4 จาก " + number(b.capacity) + " เตียง" : b.used > b.capacity
