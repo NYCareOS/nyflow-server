@@ -19,8 +19,21 @@ class StaffTest(unittest.TestCase):
             self.assertEqual(a.required("POST", "/api/triage/record", "er"), on)
 
     def test_bad_settings_stop_the_start(self):
-        for env in ({"LINK_STAFF_LOGIN": "ture"}, {"LINK_STAFF_IDLE_MIN": "0"}, {"LINK_STAFF_IDLE_MIN": "61"}, {"LINK_STAFF_IDLE_MIN": "ten"}):
+        for env in ({"LINK_STAFF_LOGIN": "ture"}, {"LINK_STAFF_IDLE_MIN": "0"}, {"LINK_STAFF_IDLE_MIN": "61"}, {"LINK_STAFF_IDLE_MIN": "ten"}, {"LINK_STAFF_SHIFT": "ture"}):
             self.assertEqual(len(staff.StaffAuth(env, "").problems()), 1, env)
+
+    def test_shift_is_off_unless_turned_on(self):
+        for flag, on in ((None, False), ("", False), ("false", False), ("true", True)):
+            a = staff.StaffAuth({"LINK_STAFF_LOGIN": "true", "LINK_STAFF_SHIFT": flag}, "")
+            self.assertEqual((a.shift, a.problems()), (on, []))
+
+    def test_shift_login_ends_with_the_shift(self):
+        from datetime import datetime, timedelta, timezone
+        th = timezone(timedelta(hours=7))
+        for login, ends in (("25 07:45", "25 16:30"), ("25 08:00", "25 16:30"), ("25 14:59", "25 16:30"), ("25 15:00", "26 00:30"),
+                            ("25 23:10", "26 08:30"), ("25 22:59", "26 00:30"), ("26 00:10", "26 08:30"), ("26 06:59", "26 08:30")):
+            now = datetime.strptime("2026-12-" + login, "%Y-%m-%d %H:%M").replace(tzinfo=th)
+            self.assertEqual(datetime.fromtimestamp(staff.shift_end(now.timestamp()), th).strftime("%d %H:%M"), ends, login)
 
     def test_which_requests_need_a_person(self):
         a = staff.StaffAuth({"LINK_STAFF_LOGIN": "true"}, "")

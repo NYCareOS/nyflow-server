@@ -4,6 +4,9 @@ Each person has a staff code (digits) and a PIN only they know. A session lives 
 account or resetting a PIN cuts the person off at once. The browser holds a random token; only its hash is stored.
 Every ER write takes the actor from this session, never from the request body.
 
+A login ends after LINK_STAFF_IDLE_MIN without use. With LINK_STAFF_SHIFT=true it stays until the end of the shift
+instead, and managing accounts asks for the PIN again.
+
 On the server (first supervisor, or when nobody can log in):
   docker compose exec link-app python staff.py add 1001 "ชื่อ สกุล" --supervisor
   docker compose exec link-app python staff.py reset 1001 | disable 1001 | enable 1001 | list
@@ -15,11 +18,15 @@ import re
 import secrets
 import sys
 import threading
+import time
 
 import psycopg
 
 COOKIE = "nys"
 SESSION_HOURS = 12
+# Shift mode: 08:00, 16:00 and 24:00 Bangkok time (the shifts of er_shift_summary). People log in up to an hour before
+# their shift and finish the last records up to half an hour after it.
+SHIFT_S, SHIFT_EARLY_S, SHIFT_GRACE_S, BANGKOK_S = 8 * 3600, 3600, 1800, 7 * 3600
 MAX_FAILS, LOCK_MIN = 5, 5
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 # Writes that change patient or card records, or staff accounts.
@@ -74,6 +81,11 @@ def cookie_header(token: str, secure: bool = False) -> str:
     return f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_HOURS * 3600 if token else 0}{'; Secure' if secure else ''}"
 
 
+def shift_end(now: float) -> int:
+    """When a login made at `now` ends in shift mode, as Unix time."""
+    return (int(now + SHIFT_EARLY_S + BANGKOK_S) // SHIFT_S + 1) * SHIFT_S - BANGKOK_S + SHIFT_GRACE_S
+
+
 def fail(outcome: str, message: str) -> dict:
     return {"ok": False, "outcome": outcome, "message": message}
 
@@ -83,6 +95,8 @@ class StaffAuth:
         self.url = database_url
         self.flag = (env.get("LINK_STAFF_LOGIN") or "").strip().lower()
         self.enabled = self.flag in ("true", "on", "1", "yes")
+        self.shift_flag = (env.get("LINK_STAFF_SHIFT") or "").strip().lower()
+        self.shift = self.shift_flag in ("true", "on", "1", "yes")
         self.idle_raw = (env.get("LINK_STAFF_IDLE_MIN") or "10").strip()
         self.idle_min = int(self.idle_raw) if self.idle_raw.isdigit() else 0
 
@@ -94,6 +108,8 @@ class StaffAuth:
             out.append("LINK_STAFF_LOGIN ต้องเป็น true หรือ false")
         if not 2 <= self.idle_min <= 60:
             out.append("LINK_STAFF_IDLE_MIN ต้องเป็น 2 ถึง 60 นาที")
+        if not self.shift and self.shift_flag not in ("", "false", "off", "0", "no"):
+            out.append("LINK_STAFF_SHIFT ต้องเป็น true หรือ false")
         return out
 
     def required(self, method: str, path: str, point: str | None) -> bool:
@@ -120,19 +136,27 @@ class StaffAuth:
         with self._db() as conn:
             return conn.execute("select count(*) from app.staff_account where is_supervisor and active").fetchone()[0]
 
-    def current(self, token: str, touch: bool) -> dict | None:
-        """The person behind this token, or None. touch=True also restarts the idle timer."""
+    def current(self, token: str, touch: bool, fresh: bool = False) -> dict | None:
+        """The person behind this token, or None. touch=True also restarts the idle timer.
+        fresh=True (account administration) wants a PIN typed recently, because a shift login has no idle limit."""
         if not token:
             return None
-        live = """x.token_hash = %s and x.revoked_at is null and x.expires_at > clock_timestamp()
-                  and x.last_seen_at > clock_timestamp() - make_interval(mins => %s)
+        # A shift login ends on a shift boundary. One left over from idle mode does not, and must not come back to life.
+        limit = (f"extract(epoch from x.expires_at)::bigint %% {SHIFT_S} = {shift_end(0) % SHIFT_S} and (%s = 0 or x.created_at > clock_timestamp() - make_interval(mins => %s))"
+                 if self.shift else "x.last_seen_at > clock_timestamp() - make_interval(mins => %s)")
+        args = (int(fresh), self.idle_min) if self.shift else (self.idle_min,)
+        live = f"""x.token_hash = %s and x.revoked_at is null and x.expires_at > clock_timestamp()
+                  and {limit}
                   and s.staff_id = x.staff_id and s.active and u.id = s.staff_id"""
-        cols = "s.staff_id::text, u.display_name, s.is_supervisor"
+        cols = "s.staff_id::text, u.display_name, s.is_supervisor, extract(epoch from x.expires_at)::bigint"
         q = (f"update app.staff_session x set last_seen_at = clock_timestamp() from app.staff_account s, app.app_user u where {live} returning {cols}"
              if touch else f"select {cols} from app.staff_session x, app.staff_account s, app.app_user u where {live}")
         with self._db() as conn:
-            row = conn.execute(q, (self._hash(token), self.idle_min)).fetchone()
-        return {"id": row[0], "name": row[1], "supervisor": row[2]} if row else None
+            row = conn.execute(q, (self._hash(token), *args)).fetchone()
+        return self._person(*row) if row else None
+
+    def _person(self, staff_id, name, supervisor, ends) -> dict:
+        return {"id": str(staff_id), "name": name, "supervisor": supervisor, **({"until": ends} if self.shift else {})}
 
     def denied(self, event: str, staff: dict | None, ws, ip, path: str) -> None:
         with self._db() as conn:
@@ -185,10 +209,11 @@ class StaffAuth:
                 conn.execute("update app.staff_session set revoked_at = clock_timestamp() where token_hash = %s and revoked_at is null", (self._hash(old_token),))
             conn.execute("delete from app.staff_session where expires_at < clock_timestamp() - interval '7 days'")
             token = secrets.token_urlsafe(32)
-            conn.execute("insert into app.staff_session (token_hash, staff_id, workstation_id, ip, expires_at) values (%s,%s,%s,%s, clock_timestamp() + make_interval(hours => %s))",
-                         (self._hash(token), staff_id, ws, ip, SESSION_HOURS))
+            ends = shift_end(time.time()) if self.shift else int(time.time()) + SESSION_HOURS * 3600
+            conn.execute("insert into app.staff_session (token_hash, staff_id, workstation_id, ip, expires_at) values (%s,%s,%s,%s, to_timestamp(%s))",
+                         (self._hash(token), staff_id, ws, ip, ends))
             self._audit(conn, "login", staff_id, staff_id, ws, ip)
-        return {"ok": True, "staff": {"id": str(staff_id), "name": ok[0], "supervisor": ok[1]}}, token
+        return {"ok": True, "staff": self._person(staff_id, *ok, ends)}, token
 
     def logout(self, token: str, ws=None, ip=None) -> None:
         if not token:

@@ -1,7 +1,8 @@
 """Per-person login of the ER pages. Run ONLY against a throwaway instance with synthetic data, started with
 LINK_STAFF_LOGIN=true, LINK_CODE_ER=11112222, LINK_CODE_REG=33334444, DEMO_MODE=true.
 
-usage: python3 scripts/test_staff_login.py http://127.0.0.1:<port> <db-container>[/<database>] <app-container>
+usage: python3 scripts/test_staff_login.py http://127.0.0.1:<port> <db-container>[/<database>] <app-container> [--shift]
+--shift: the instance was started with LINK_STAFF_SHIFT=true as well
 """
 import json
 import re
@@ -13,6 +14,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 BASE, DB, APP = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3]
+SHIFT = "--shift" in sys.argv
 DB, _, DBNAME = DB.partition("/")
 WS = "WS-STAFF-TEST"
 RUN = str(uuid.uuid4().int)[:5]
@@ -165,17 +167,42 @@ check("registration desk cannot use the ER login", reg_desk.req("/api/staff/logi
 check("registration desk still works on its point code", reg_desk.req("/api/staff/me")[1]["required"] is False
       and reg_desk.req("/api/cards/register", {"uid": "E" + uuid.uuid4().hex[:7].upper(), "label": "RG-" + uuid.uuid4().hex[:6]})[1]["ok"])
 
-A2 = Browser(); A2.login(code_a, "482913")
-sql(f"update app.staff_session set last_seen_at = now() - interval '11 minutes' where workstation_id='{WS}' and staff_id='{A.id}'")
-check("idle for longer than the limit: must log in again", A.write(NOCARD, {"esi": 2})[0] == 401 and A.req("/api/staff/me")[1]["staff"] is None)
-A.login(code_a, "482913")
-sql(f"update app.staff_session set last_seen_at = now() - interval '9 minutes' where staff_id='{A.id}'")
-A.req("/api/staff/me"); A.req("/api/triage/recent")
-aged = sql(f"select max(last_seen_at) < now() - interval '8 minutes' from app.staff_session where staff_id='{A.id}'")
-check("background refresh does not keep a login alive", aged == "t", aged)
-check("use keeps it alive", A.req("/api/staff/touch", {})[1]["ok"] and sql(f"select max(last_seen_at) > now() - interval '1 minute' from app.staff_session where staff_id='{A.id}'") == "t")
-sql(f"update app.staff_session set expires_at = now() where staff_id='{A.id}'")
-check("12-hour limit ends the login even when in use", A.write(NOCARD, {"esi": 2})[0] == 401)
+if SHIFT:
+    A.login(code_a, "482913")
+    session = f"where token_hash = encode(sha256('{A.cookies['nys']}'), 'hex')"
+    me = A.req("/api/staff/me")[1]["staff"]
+    ends = sql(f"select to_char(expires_at at time zone 'Asia/Bangkok', 'HH24:MI') || '|' || (expires_at - clock_timestamp() between interval '89 minutes' and interval '9 hours 31 minutes') from app.staff_session {session}")
+    check("login lasts to the end of a shift plus 30 minutes", ends in ("08:30|true", "16:30|true", "00:30|true"), ends)
+    check("the screen is told when it ends", str(me["until"]) == sql(f"select extract(epoch from expires_at)::bigint from app.staff_session {session}"), me)
+    sql(f"update app.staff_session set created_at = now() - interval '9 hours', last_seen_at = now() - interval '9 hours' {session}")
+    check("a pause does not end a shift login", A.write(NOCARD, {"esi": 2})[1].get("ok") is True)
+    sql(f"update app.staff_session set expires_at = expires_at - interval '16 hours' {session}")
+    check("the end of the shift ends the login even when in use", A.write(NOCARD, {"esi": 2})[0] == 401 and A.req("/api/staff/me")[1]["staff"] is None)
+    A.login(code_a, "482913")
+    sql(f"update app.staff_session set expires_at = now() + interval '3 hours 7 seconds' where staff_id='{A.id}' and revoked_at is null")
+    check("a login from before shift mode does not come back", A.write(NOCARD, {"esi": 2})[0] == 401)
+    sql(f"update app.staff_session set created_at = now() - interval '9 minutes' where staff_id='{SUP.id}'")
+    check("accounts can be managed right after the PIN", SUP.write("/api/staff/admin/list", {})[1]["ok"])
+    sql(f"update app.staff_session set created_at = now() - interval '11 minutes' where staff_id='{SUP.id}'")
+    denied = "select count(*) from app.staff_audit where event='write_denied'"
+    n = sql(denied)
+    check("managing accounts later in the shift asks for the PIN again", all(SUP.write("/api/staff/admin/" + p, {"code": code_b, "active": False, "name": "x", "supervisor": True})[0] == 401 for p in ("list", "add", "reset", "active"))
+          and sql(f"select active from app.staff_account where staff_code='{code_b}'") == "t" and sql(denied) == n)
+    check("the supervisor can still record patients", SUP.write(NOCARD, {"esi": 4})[1]["ok"])
+    check("the PIN opens account administration again", SUP.login(code_s, "605284")["ok"] and SUP.write("/api/staff/admin/list", {})[1]["ok"])
+else:
+    check("no end time is shown outside shift mode", "until" not in A.req("/api/staff/me")[1]["staff"])
+    A2 = Browser(); A2.login(code_a, "482913")
+    sql(f"update app.staff_session set last_seen_at = now() - interval '11 minutes' where workstation_id='{WS}' and staff_id='{A.id}'")
+    check("idle for longer than the limit: must log in again", A.write(NOCARD, {"esi": 2})[0] == 401 and A.req("/api/staff/me")[1]["staff"] is None)
+    A.login(code_a, "482913")
+    sql(f"update app.staff_session set last_seen_at = now() - interval '9 minutes' where staff_id='{A.id}'")
+    A.req("/api/staff/me"); A.req("/api/triage/recent")
+    aged = sql(f"select max(last_seen_at) < now() - interval '8 minutes' from app.staff_session where staff_id='{A.id}'")
+    check("background refresh does not keep a login alive", aged == "t", aged)
+    check("use keeps it alive", A.req("/api/staff/touch", {})[1]["ok"] and sql(f"select max(last_seen_at) > now() - interval '1 minute' from app.staff_session where staff_id='{A.id}'") == "t")
+    sql(f"update app.staff_session set expires_at = now() where staff_id='{A.id}'")
+    check("12-hour limit ends the login even when in use", A.write(NOCARD, {"esi": 2})[0] == 401)
 A.login(code_a, "482913")
 old = dict(A.cookies)
 A.req("/api/staff/logout", {}); A.cookies = old
