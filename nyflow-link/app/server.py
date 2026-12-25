@@ -1479,6 +1479,165 @@ def retention_loop() -> None:
         time.sleep(RETENTION_INTERVAL_SEC)
 
 
+ER_METRICS_SQL = """
+with win as (
+  select
+    ((%s::date)::timestamp at time zone 'Asia/Bangkok') as v_start,
+    ((%s::date + 1)::timestamp at time zone 'Asia/Bangkok') as v_end
+),
+base as (
+  select
+    e.id,
+    e.status,
+    coalesce(e.current_acuity, 'unassigned') as esi,
+    e.registration_status,
+    e.arrived_at,
+    e.arrived_time_quality,
+    e.departed_at,
+    case when e.status = 'open' then 'open' else coalesce(e.disposition, 'other') end as disp,
+    coalesce(e.origin, 'unspecified') as origin,
+    e.delay_reason,
+    t.triaged_at,
+    t.time_quality as triage_quality,
+    case
+      when t.triaged_at is not null then round(extract(epoch from (t.triaged_at - e.arrived_at)) / 60.0)::int
+      else null
+    end as raw_triage_min,
+    case
+      when e.departed_at is not null then round(extract(epoch from (e.departed_at - e.arrived_at)) / 60.0)::int
+      else null
+    end as raw_los_min,
+    case
+      when e.status = 'open' then greatest(0, round(extract(epoch from (clock_timestamp() - e.arrived_at)) / 60.0)::int)
+      else null
+    end as open_min
+  from app.encounter e
+  cross join win
+  left join lateral (
+    select r.triaged_at, r.time_quality
+      from app.triage_record r
+     where r.encounter_id = e.id
+     order by r.seq asc
+     limit 1
+  ) t on true
+  where e.current_location in ('er', 'triage')
+    and e.merged_into is null
+    and e.arrived_at >= win.v_start
+    and e.arrived_at < win.v_end
+),
+valid_triage as (
+  select * from base
+   where raw_triage_min is not null
+     and raw_triage_min >= 0
+     and raw_triage_min <= 480
+),
+valid_los as (
+  select * from base
+   where raw_los_min is not null
+     and raw_los_min >= 0
+     and raw_los_min <= 1440
+),
+esi_levels(level) as (
+  values ('ESI-1'), ('ESI-2'), ('ESI-3'), ('ESI-4'), ('ESI-5'), ('unassigned')
+),
+esi_agg as (
+  select
+    l.level,
+    jsonb_build_object(
+      'n', (select count(*)::int from base b where b.esi = l.level),
+      'los', jsonb_build_object(
+        'n', (select count(*)::int from valid_los v where v.esi = l.level),
+        'med', (select round(percentile_cont(0.5) within group (order by raw_los_min))::int from valid_los v where v.esi = l.level),
+        'p25', (select round(percentile_cont(0.25) within group (order by raw_los_min))::int from valid_los v where v.esi = l.level),
+        'p75', (select round(percentile_cont(0.75) within group (order by raw_los_min))::int from valid_los v where v.esi = l.level),
+        'p80', (select round(percentile_cont(0.8) within group (order by raw_los_min))::int from valid_los v where v.esi = l.level)
+      )
+    ) as obj
+  from esi_levels l
+),
+purged as (
+  select count(*)::int as n
+    from app.er_daily_summary s
+   where s.day >= %s::date and s.day <= %s::date
+     and not exists (
+       select 1 from base b
+        where (b.arrived_at at time zone 'Asia/Bangkok')::date = s.day
+     )
+)
+select jsonb_build_object(
+  'ok', true,
+  'from', %s::text,
+  'until', %s::text,
+  'purged_days', (select n from purged),
+  'counts', jsonb_build_object(
+    'total', (select count(*)::int from base),
+    'closed', (select count(*)::int from base where status = 'closed'),
+    'open', (select count(*)::int from base where status = 'open'),
+    'bound', (select count(*)::int from base where registration_status = 'bound'),
+    'pending_bind', (select count(*)::int from base where registration_status <> 'bound')
+  ),
+  'triage', jsonb_build_object(
+    'n', (select count(*)::int from valid_triage),
+    'med', (select round(percentile_cont(0.5) within group (order by raw_triage_min))::int from valid_triage),
+    'p25', (select round(percentile_cont(0.25) within group (order by raw_triage_min))::int from valid_triage),
+    'p75', (select round(percentile_cont(0.75) within group (order by raw_triage_min))::int from valid_triage),
+    'p80', (select round(percentile_cont(0.8) within group (order by raw_triage_min))::int from valid_triage),
+    'le5', (select count(*)::int from valid_triage where raw_triage_min <= 5),
+    'le10', (select count(*)::int from valid_triage where raw_triage_min <= 10),
+    'retro', (select count(*)::int from valid_triage where arrived_time_quality <> 'observed' or triage_quality <> 'observed')
+  ),
+  'los', jsonb_build_object(
+    'n', (select count(*)::int from valid_los),
+    'med', (select round(percentile_cont(0.5) within group (order by raw_los_min))::int from valid_los),
+    'p25', (select round(percentile_cont(0.25) within group (order by raw_los_min))::int from valid_los),
+    'p75', (select round(percentile_cont(0.75) within group (order by raw_los_min))::int from valid_los),
+    'p80', (select round(percentile_cont(0.8) within group (order by raw_los_min))::int from valid_los),
+    'le240', (select count(*)::int from valid_los where raw_los_min <= 240),
+    'over2h', (select count(*)::int from valid_los where raw_los_min >= 120),
+    'over4h', (select count(*)::int from valid_los where raw_los_min > 240),
+    'open_over2h', (select count(*)::int from base where open_min >= 120)
+  ),
+  'by_esi', (select jsonb_object_agg(level, obj) from esi_agg),
+  'by_disposition', jsonb_build_object(
+    'discharge', (select count(*)::int from base where disp = 'discharge'),
+    'admit', (select count(*)::int from base where disp = 'admit'),
+    'refer', (select count(*)::int from base where disp = 'refer'),
+    'opd', (select count(*)::int from base where disp = 'opd'),
+    'lwbs', (select count(*)::int from base where disp = 'lwbs'),
+    'dead', (select count(*)::int from base where disp = 'dead'),
+    'other', (select count(*)::int from base where disp = 'other'),
+    'open', (select count(*)::int from base where disp = 'open')
+  ),
+  'by_origin', jsonb_build_object(
+    'walk_in', (select count(*)::int from base where origin = 'walk_in'),
+    'opd', (select count(*)::int from base where origin = 'opd'),
+    'other_unit', (select count(*)::int from base where origin = 'other_unit'),
+    'other_hospital', (select count(*)::int from base where origin = 'other_hospital'),
+    'unspecified', (select count(*)::int from base where origin = 'unspecified')
+  ),
+  'delay_reasons', jsonb_build_object(
+    'wait_doctor', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_doctor'),
+    'wait_lab_xray', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_lab_xray'),
+    'wait_observe', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_observe'),
+    'wait_bed', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_bed'),
+    'wait_refer', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_refer'),
+    'wait_pharmacy', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_pharmacy'),
+    'wait_relative', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_relative'),
+    'other', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'other')
+  )
+)
+"""
+
+
+def query_er_metrics(from_day: str, until_day: str) -> dict:
+    with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
+        conn.read_only = True
+        with conn.cursor() as cur:
+            cur.execute(ER_METRICS_SQL, (from_day, until_day, from_day, until_day, from_day, until_day))
+            row = cur.fetchone()
+            return row[0] if row and isinstance(row[0], dict) else {"ok": False}
+
+
 if __name__ == "__main__":
     if "--check-hiwin" in sys.argv[1:]:
         ok, lines = hiwin.check_hiwin()
@@ -1520,6 +1679,6 @@ if __name__ == "__main__":
             print("NYFlow Link ไม่เริ่มทำงาน: LINK_RETENTION_DAYS ต้องเป็น 0 (ไม่ลบ) หรืออย่างน้อย 30", file=sys.stderr, flush=True)
             sys.exit(2)
         threading.Thread(target=retention_loop, name="retention", daemon=True).start()
-    origin_api.start(ORIGIN_KEY, lambda: db_rpc("select app.er_summary(null, 'all')", ()))
+    origin_api.start(ORIGIN_KEY, lambda: db_rpc("select app.er_summary(null, 'all')", ()), metrics=query_er_metrics)
     ThreadingHTTPServer.request_queue_size = 128  # the default 5 drops connections when many screens call at once
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

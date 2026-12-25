@@ -1,5 +1,6 @@
 import { overview, overviewAccess } from "./overview.mjs";
 import { createOrigin, goodOriginKey } from "./origin.mjs";
+import { createErLink, ER_LINK_WORDS } from "./er-link.mjs";
 import http from "node:http";
 import fs from "node:fs";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -33,10 +34,11 @@ const every = num("FETCH_MINUTES", 5, 5), staleDay = num("STALE_DAY_MINUTES", 30
 // ยอดของวันนี้: round5 = ปัดทีละ 5 ทุกหน้า, exact = ยอดตรง (คนที่จดเลขไว้หลายวันลบกันแล้วรู้กลุ่ม 1-4 ครั้งได้)
 const mode = env.TODAY_COUNTS || MODES[0];
 if (!MODES.includes(mode)) stop(`TODAY_COUNTS ต้องเป็น ${MODES.join(" หรือ ")}`);
-// ที่มาของผู้ป่วย ER จาก NYFlow Link เว้นว่าง = ไม่แสดง
+// ที่มาของผู้ป่วย ER และเวลาคัดกรอง/LOS จาก NYFlow Link เว้นว่าง = ไม่แสดง
 const originKey = env.INTERNAL_ORIGIN_KEY || "";
 if (originKey && !goodOriginKey(originKey)) stop("INTERNAL_ORIGIN_KEY ต้องเป็นตัวอักษรอังกฤษหรือตัวเลข 32-128 ตัว หรือเว้นว่างเพื่อปิด");
 const origin = createOrigin({ key: originKey, mode, now: thai, log, every });
+const erLink = createErLink({ key: originKey, mode, now: thai, log, every });
 // รหัสหอ:ชื่อ:เตียง เว้นเตียงว่างได้ถ้ายังไม่ยืนยัน
 const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด LR:").split(",").map(s => {
   const [code, label, beds] = s.split(":").map(x => x.trim());
@@ -46,7 +48,7 @@ const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด
 // ช่องภายในให้ Notify อ่านเลขเตียงตรงไปเทียบเกณฑ์ เว้นว่าง = ปิด แล้ว Notify ใช้เลขที่ปัดแทน
 const internalKey = env.INTERNAL_BEDS_KEY || "";
 if (internalKey && !goodInternalKey(internalKey)) stop("INTERNAL_BEDS_KEY ต้องเป็นตัวอักษรอังกฤษหรือตัวเลข 32-128 ตัว หรือเว้นว่างเพื่อปิด");
-const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...COMPARE_WORDS, ...ROOMS, ...MODES]);
+const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...ER_LINK_WORDS, ...COMPARE_WORDS, ...ROOMS, ...MODES]);
 
 // ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
 const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
@@ -134,6 +136,7 @@ const periods = createPeriodStore({
     const pair = await fetchJourneyPair(q, period.from, period.to, reportMasked, merge);
     return { ...pair, fetchedAt: thai() };
   }),
+  queryErLink: period => erLink.fetchPeriod(period),
 });
 /** เติมสรุปรายสัปดาห์ของหน้าเปรียบเทียบ แยกจากรอบหลัก: พลาดแล้วหน้าอื่นต้องไม่กระทบ */
 async function fillCompare() {
@@ -142,7 +145,7 @@ async function fillCompare() {
 }
 
 async function fetchAll() {
-  const linked = origin.refresh(); // แยกจาก HiWin: ไม่โยน error และรอไม่เกิน 3 วินาที
+  const linked = Promise.all([origin.refresh(), erLink.refreshToday()]); // แยกจาก HiWin: ไม่โยน error และรอไม่เกิน 3 วินาที
   try {
     await withReadOnly(db, async q => {
       const now = thai(), day = now.slice(0, 10), limit = thai(Date.now() + 5 * 6e4), since = addDays(day, -1);
@@ -188,6 +191,7 @@ async function fetchAll() {
     log("fetch_failed", { problem: error, code: e.code || "UNKNOWN", ...(e.privileges && { privileges: e.privileges }) });
   }
   await linked;
+  if (state.week?.from && state.week?.until) await erLink.refreshWeek(state.week.from, state.week.until);
   tried = true;
   if (!error) await fillCompare();
   setTimeout(fetchAll, every * 6e4);
@@ -290,7 +294,9 @@ http.createServer((req, res) => {
     const auth = fullAuth.authorize(req.headers.cookie);
     if (!auth) return json(401, { error: "ต้องเข้าสู่ระบบโหมดเลขเต็มก่อน" });
     fullAuth.auditView(auth, "journey");
-    return json(200, { status: status(), today: fullState.journeyToday || null, week: fullState.journeyWeek || null, weekAt: state.weekAt, report: { version, sample: db.host === "sample" }, full: { user: auth.user, via: auth.via, remainingMs: auth.remainingMs } });
+    const erLinkFull = { today: erLink.viewFull("today"), week: erLink.viewFull("week") };
+    assertAggregate(erLinkFull, words);
+    return json(200, { status: status(), today: fullState.journeyToday || null, week: fullState.journeyWeek || null, weekAt: state.weekAt, erLink: erLinkFull, report: { version, sample: db.host === "sample" }, full: { user: auth.user, via: auth.via, remainingMs: auth.remainingMs } });
   }
   if (path === "/api/period/data" || path === "/api/full/period/data" || path === "/api/period/journey" || path === "/api/full/period/journey") {
     const isFull = path.startsWith("/api/full/");
@@ -309,7 +315,7 @@ http.createServer((req, res) => {
       if (isFull) fullAuth.auditView(auth, `${isJourney ? "period_journey" : "period_data"}:${period.label}`);
       const fullInfo = isFull ? { full: { user: auth.user, via: auth.via, remainingMs: auth.remainingMs } } : { fullAvailable: fullAuth.on };
       if (isJourney) {
-        return json(200, { period, status: status(), journey: isFull ? pair.full : pair.masked, fetchedAt: pair.fetchedAt, report: { version, sample: db.host === "sample" }, ...fullInfo });
+        return json(200, { period, status: status(), journey: isFull ? pair.full : pair.masked, erLink: isFull ? pair.erLinkFull : pair.erLinkMasked, fetchedAt: pair.fetchedAt, report: { version, sample: db.host === "sample" }, ...fullInfo });
       }
       return json(200, { period, status: status(), data: isFull ? pair.full : pair.masked, fetchedAt: pair.fetchedAt, scan: periodScanPayload(period, isFull), ...fullInfo });
     }).catch(e => {
@@ -319,7 +325,11 @@ http.createServer((req, res) => {
     });
   }
   if (path === "/api/data") return send(200, "application/json", JSON.stringify({ status: status(), origin: origin.view(), today: state.today, week: weekOut(state.week, mode), weekAt: state.weekAt, fullAvailable: fullAuth.on, scan: scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek, round: mode === "exact" ? undefined : round5 }) }));
-  if (path === "/api/journey") return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt, fullAvailable: fullAuth.on, report: { version, sample: db.host === "sample" } }));
+  if (path === "/api/journey") {
+    const erLinkPub = { today: erLink.view("today"), week: erLink.view("week") };
+    assertAggregate(erLinkPub, words);
+    return send(200, "application/json", JSON.stringify({ status: status(), today: state.journeyToday || null, week: state.journeyWeek || null, weekAt: state.weekAt, erLink: erLinkPub, fullAvailable: fullAuth.on, report: { version, sample: db.host === "sample" } }));
+  }
   if (path === "/api/compare") {
     try {
       const today = thai().slice(0, 10), out = compare(cmp.weeks(), parseCompare(new URL(req.url, "http://x").searchParams), today);

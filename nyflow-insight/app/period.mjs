@@ -68,6 +68,7 @@ export function parsePeriod(searchParams, today) {
 export function createPeriodStore({
   queryReport,
   queryJourney,
+  queryErLink = null,
   mode = "round5",
   words,
   everyMinutes = 5,
@@ -146,11 +147,22 @@ export function createPeriodStore({
       const again = readCache(journeyCache, period.key);
       if (again) return again;
       const merge = period.kind === "day" && mode !== "exact";
-      const raw = await queryJourney(period, rep.rawMasked, merge);
+      const [raw, erLink] = await Promise.all([
+        queryJourney(period, rep.rawMasked, merge),
+        queryErLink ? queryErLink(period).catch(() => ({ masked: { on: true, ok: false }, full: { on: true, ok: false } })) : Promise.resolve(null),
+      ]);
       const masked = period.kind === "day" ? todayOut(raw.masked, mode) : raw.masked;
       if (masked) assertAggregate(masked, words);
       if (raw.full) assertAggregate(raw.full, words);
-      const val = { masked, full: raw.full, fetchedAt: raw.fetchedAt || rep.fetchedAt || null };
+      if (erLink?.masked) assertAggregate(erLink.masked, words);
+      if (erLink?.full) assertAggregate(erLink.full, words);
+      const val = {
+        masked,
+        full: raw.full,
+        erLinkMasked: erLink?.masked || { on: false },
+        erLinkFull: erLink?.full || { on: false },
+        fetchedAt: raw.fetchedAt || rep.fetchedAt || null,
+      };
       writeCache(journeyCache, period.key, val, period);
       return val;
     });
