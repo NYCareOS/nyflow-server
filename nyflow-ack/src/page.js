@@ -3,6 +3,7 @@ export const PAGE = `<!doctype html>
 <meta name="robots" content="noindex"><title>รับทราบการแจ้งเตือน</title><link rel="stylesheet" href="/app.css"></head>
 <body><main>
 <p class="brand">NYFlow Notify</p>
+<nav id="tabs" aria-label="จัดการคน" hidden></nav>
 <h1 id="title" tabindex="-1">กำลังเปิด</h1>
 <p id="meta"></p>
 <p id="status" role="status">รอสักครู่</p>
@@ -22,6 +23,8 @@ button{width:100%;min-height:3.5rem;border:0;border-radius:.75rem;background:var
 button:disabled{opacity:.55}button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}.note{color:var(--soft);font-size:.9rem}
 [hidden]{display:none!important}label{display:block;font-weight:700}input{width:100%;min-height:3.25rem;margin:.35rem 0 1rem;padding:0 .9rem;border:2px solid var(--soft);border-radius:.75rem;background:var(--bg);color:var(--ink);font:inherit}
 input:focus-visible{outline:3px solid var(--go);outline-offset:2px}ul{list-style:none;margin:0 0 1rem;padding:0}li{padding:1rem 0;border-top:1px solid var(--soft)}li strong{font-size:1.2rem}li p{color:var(--soft);white-space:pre-line}
+nav{display:flex;gap:.5rem;margin:.75rem 0 1.25rem}nav button{min-height:3rem;font-size:1rem;background:transparent;color:var(--ink);border:2px solid var(--soft)}nav button[aria-current]{background:var(--go);color:var(--goink);border-color:var(--go)}
+li img{display:block;width:100%;max-width:20rem;margin:.75rem auto;background:#fff;image-rendering:pixelated}
 .pair{display:flex;gap:.75rem;margin-top:.75rem}.pair button{min-height:3rem;font-size:1.05rem}.pair .no{background:transparent;color:var(--ink);border:2px solid var(--soft)}`;
 
 export const APP_JS = String.raw`(() => {
@@ -36,7 +39,8 @@ export const APP_JS = String.raw`(() => {
     not_your_unit: "เรื่องนี้ไม่ใช่ของหน่วยคุณ จึงกดรับทราบไม่ได้",
     login_again: "ต้องยืนยันกับ LINE อีกครั้ง",
     line_unavailable: "ติดต่อ LINE ไม่ได้ในตอนนี้ ลองใหม่อีกครั้ง",
-    not_approver: "LINE นี้ไม่มีสิทธิ์อนุมัติ ติดต่อ IT",
+    not_approver: "LINE นี้ไม่มีสิทธิ์จัดการคน ติดต่อ IT",
+    changed: "ข้อมูลคนนี้เปลี่ยนไปแล้ว จึงไม่ได้บันทึก โหลดรายชื่อใหม่ก่อน",
     bad_name: "ใส่ชื่อ 2 ถึง 60 ตัวอักษร และห้ามใส่เลขยาว",
     too_many_requests: "มีคำขอรออนุมัติเต็มแล้ว ติดต่อ IT",
     not_configured: "หน้านี้ยังตั้งค่าไม่ครบ แจ้ง IT",
@@ -44,7 +48,8 @@ export const APP_JS = String.raw`(() => {
   let token;
   let polls = 0;
 
-  function show({ title, meta = "", status = "", button = "", run = null, note = "", field = false, list = null }) {
+  function show({ title, meta = "", status = "", button = "", run = null, note = "", field = false, list = null, tab = "" }) {
+    $("tabs").hidden = !tab; $("tabs").replaceChildren(...(tab ? tabs(tab) : []));
     $("field").hidden = !field; $("list").hidden = !list; $("list").replaceChildren(...(list || []));
     $("title").textContent = title; $("meta").textContent = meta; $("status").textContent = status; $("note").textContent = note;
     $("go").hidden = !button; $("go").textContent = button; $("go").disabled = false; $("go").onclick = run;
@@ -108,26 +113,77 @@ export const APP_JS = String.raw`(() => {
   }
   async function enrollStatus() { $("go").disabled = true; try { drawEnroll(await call("/api/enroll/status")); } catch (e) { failed(e, enrollStatus); } }
 
-  function row(r) {
-    const li = document.createElement("li"), name = document.createElement("strong"), info = document.createElement("p"), pair = document.createElement("div");
-    name.textContent = r.name;
-    info.textContent = "ขอหน่วย: " + r.unit + (r.has.length ? "\nมีอยู่แล้ว: " + r.has.join(", ") : "") + "\nรหัส " + r.code + " · " + time(r.at);
+  function el(tag, text) { const e = document.createElement(tag); e.textContent = text; return e; }
+  function tabs(now) {
+    return [["คำขอ", requests], ["รายชื่อ", people], ["QR", codes]].map(([text, run]) => {
+      const b = el("button", text);
+      if (text === now) b.setAttribute("aria-current", "page");
+      b.onclick = () => { lock(); void run(); };
+      return b;
+    });
+  }
+  const lock = () => { for (const b of document.querySelectorAll("button")) b.disabled = true; };
+  function item(name, info, buttons) {
+    const li = el("li", ""), pair = el("div", "");
     pair.className = "pair";
-    for (const [text, ok] of [["อนุมัติ", true], ["ไม่อนุมัติ", false]]) {
-      const b = document.createElement("button");
-      b.textContent = text; b.className = ok ? "" : "no"; b.setAttribute("aria-label", text + " " + r.name);
-      b.onclick = () => { for (const x of $("list").querySelectorAll("button")) x.disabled = true; void requests("/api/decide", { id: r.id, ok }, (ok ? "อนุมัติ " : "ไม่อนุมัติ ") + r.name + " แล้ว"); };
+    for (const [text, look, run] of buttons) {
+      const b = el("button", text);
+      b.className = look; if (name) b.setAttribute("aria-label", text + " " + name);
+      b.onclick = () => { lock(); void run(); };
       pair.append(b);
     }
-    li.append(name, info, pair);
+    li.append(el("strong", name), el("p", info), ...(buttons.length ? [pair] : []));
     return li;
+  }
+  function row(r) {
+    const act = (text, ok) => [text, ok ? "" : "no", () => requests("/api/decide", { id: r.id, ok }, text + " " + r.name + " แล้ว")];
+    return item(r.name, "ขอหน่วย: " + r.unit + (r.has.length ? "\nมีอยู่แล้ว: " + r.has.join(", ") : "") + "\nรหัส " + r.code + " · " + time(r.at), [act("อนุมัติ", true), act("ไม่อนุมัติ", false)]);
   }
   async function requests(path = "/api/requests", extra, done = "") {
     try {
       const { requests: all } = await call(path, extra);
-      show({ title: "คำขอลงทะเบียน", meta: all.length ? "รออนุมัติ " + all.length + " คน" : "ไม่มีคำขอรออนุมัติ", list: all.map(row), button: "โหลดใหม่", run: () => requests(),
+      show({ tab: "คำขอ", title: "คำขอลงทะเบียน", meta: all.length ? "รออนุมัติ " + all.length + " คน" : "ไม่มีคำขอรออนุมัติ", list: all.map(row), button: "โหลดใหม่", run: () => requests(),
         status: (done ? done + "\n" : "") + (all.length ? "ถามรหัสจากเจ้าตัวให้ตรงกันก่อนอนุมัติ" : "") });
     } catch (e) { failed(e, () => requests()); }
+  }
+  const day = (ms) => new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short", year: "numeric" }).format(ms);
+  function person(p) {
+    const info = p.units.join(", ") + (p.approver ? "\nเป็นผู้อนุมัติ" : "") + "\nลงทะเบียน " + day(p.at) + (p.by ? " อนุมัติโดย " + p.by : "");
+    if (p.me) return item(p.name + " (คุณ)", info, []);
+    const sure = (title, status, button, path, extra, done) => async () =>
+      show({ title, meta: p.name + "\n" + p.units.join(", "), status, list: [item("", "", [[button, "", () => people(path, { id: p.id, ...extra }, done)], ["ไม่ทำ", "no", () => people()]])] });
+    return item(p.name, info, [
+      p.approver
+        ? ["ถอนผู้อนุมัติ", "no", sure("ถอนจากผู้อนุมัติ?", "จะเข้าหน้านี้ไม่ได้อีก แต่ยังกดรับทราบได้ตามเดิม", "ถอนผู้อนุมัติ", "/api/approver", { on: false }, "ถอน " + p.name + " จากผู้อนุมัติแล้ว")]
+        : ["ตั้งเป็นผู้อนุมัติ", "no", sure("ตั้งเป็นผู้อนุมัติ?", "จะอนุมัติคน ยกเลิกสิทธิ์คนอื่น และตั้งผู้อนุมัติเพิ่มได้เหมือนคุณ", "ตั้งเป็นผู้อนุมัติ", "/api/approver", { on: true }, "ตั้ง " + p.name + " เป็นผู้อนุมัติแล้ว\nส่งลิงก์หน้านี้ให้เจ้าตัวเก็บไว้")],
+      ["ยกเลิกสิทธิ์", "no", sure("ยกเลิกสิทธิ์?", "จะกดรับทราบไม่ได้ทันที ถ้าจะกลับมาใช้ต้องสแกน QR และรออนุมัติใหม่", "ยกเลิกสิทธิ์", "/api/revoke", {}, "ยกเลิกสิทธิ์ " + p.name + " แล้ว")],
+    ]);
+  }
+  async function people(path = "/api/people", extra, done = "") {
+    try {
+      const { people: all } = await call(path, extra);
+      show({ tab: "รายชื่อ", title: "คนที่กดรับทราบได้", meta: all.length + " คน", status: done, list: all.map(person), button: "โหลดใหม่", run: () => people() });
+    } catch (e) { failed(e, () => people()); }
+  }
+  async function codes(scope) {
+    const pick = [["IPD", "หอผู้ป่วยใน"], ["INFRA", "อุปกรณ์และระบบ"]];
+    const base = { tab: "QR", title: "QR ลงทะเบียน" };
+    if (!scope) return show({ ...base, status: "เลือกหน่วยที่จะทำ QR ใหม่ ใช้ได้ 30 วัน\nQR เดิมยังใช้ได้จนหมดอายุ", list: pick.map(([id, unit]) => item(unit, "", [["ทำ QR", "", () => codes(id)]])) });
+    try {
+      const q = await call("/api/qr", { scope });
+      const li = item(q.unit, "ใช้ได้ถึง " + day(q.exp), [["คัดลอกลิงก์", "", copy], ["เลือกหน่วยอื่น", "no", () => codes()]]);
+      const img = el("img", "");
+      img.src = q.image; img.alt = "QR ลงทะเบียน " + q.unit;
+      li.querySelector("p").after(img);
+      const draw = (status) => show({ ...base, status, list: [li] });
+      async function copy() {
+        let ok = true;
+        try { await navigator.clipboard.writeText(q.link); } catch { ok = false; }
+        for (const b of li.querySelectorAll("button")) b.disabled = false;
+        draw(ok ? "คัดลอกลิงก์แล้ว วางส่งให้คนในหน่วยได้เลย" : "คัดลอกไม่ได้บนเครื่องนี้ ให้สแกนจากจอหรือจับภาพหน้าจอแทน");
+      }
+      draw("ให้คนในหน่วยสแกนจากจอนี้ หรือจับภาพหน้าจอเก็บไว้");
+    } catch (e) { failed(e, () => codes(scope)); }
   }
   async function start() {
     if (!window.liff) return failed(new Error("line_unavailable"), () => location.reload());

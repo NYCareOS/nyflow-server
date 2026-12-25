@@ -18,7 +18,7 @@ let env, now, lineCalls, lineAnswer;
 
 function d1() {
   const db = new DatabaseSync(":memory:");
-  for (const f of ["0001_init", "0002_requests"]) db.exec(fs.readFileSync(new URL(`../migrations/${f}.sql`, import.meta.url), "utf8"));
+  for (const f of ["0001_init", "0002_requests", "0003_changed_by"]) db.exec(fs.readFileSync(new URL(`../migrations/${f}.sql`, import.meta.url), "utf8"));
   const stmt = (sql, args = []) => ({
     bind: (...a) => stmt(sql, a),
     first: async () => db.prepare(sql).get(...args) ?? null,
@@ -309,4 +309,47 @@ it("names are checked, waiting requests are capped, QR codes expire", async () =
   assert.equal((await ask(BOY, "บอย สมมติ")).state, "waiting", "old requests are cleared");
   assert.equal((await list()).requests.length, 1);
   assert.throws(() => enrollLink(ACK, "ER"), /หน่วย/);
+});
+
+const manage = (path, extra, sub = NAN) => api(path, desk(), sub, {}, extra);
+async function withBoy() {
+  const boss = await withApprover();
+  await ask(BOY, "บอย สมมติ");
+  await decide((await list()).requests[0].id, true);
+  const boy = (await manage("/api/people")).people.find((p) => !p.me);
+  return { boss, boy };
+}
+
+it("an approver sees people and can revoke one; that stops presses, also uncollected ones", async () => {
+  const { boss, boy } = await withBoy();
+  assert.deepEqual([boy.name, boy.units, boy.approver, boy.by], ["บอย สมมติ", ["หอผู้ป่วยใน"], false, "แนน สมมติ"]);
+  await api("/api/ack", button(), BOY);
+  assert.deepEqual((await manage("/api/revoke", { id: boy.id })).people.map((p) => p.id), [boss]);
+  assert.equal((await relayCall("GET", "/relay/acks")).acks.length, 0);
+  assert.equal((await api("/api/ack", button(), BOY)).error, "not_registered");
+  assert.equal((await manage("/api/revoke", { id: boy.id })).error, "changed", "already gone");
+  assert.equal(env.DB.raw.prepare("SELECT changed_by FROM people WHERE id = ?").get(boy.id).changed_by, boss);
+  assert.equal((await ask(BOY, "บอย สมมติ")).state, "waiting", "can come back only through approval");
+});
+
+it("approver rights can be given and taken, but never one's own, so one approver always remains", async () => {
+  const { boss, boy } = await withBoy();
+  for (const path of ["/api/people", "/api/revoke", "/api/approver", "/api/qr"]) assert.equal((await manage(path, { id: boss, on: true, scope: "IPD" }, BOY)).error, "not_approver");
+  assert.equal((await manage("/api/revoke", { id: boss })).error, "changed");
+  assert.equal((await manage("/api/approver", { id: boss, on: false })).error, "changed");
+  assert.equal((await manage("/api/approver", { id: boy.id, on: "yes" })).error, "bad_request");
+  await manage("/api/approver", { id: boy.id, on: true });
+  // ถอนกันเองพร้อมกัน สำเร็จได้คนเดียว
+  const both = await Promise.all([manage("/api/approver", { id: boy.id, on: false }), manage("/api/approver", { id: boss, on: false }, BOY)]);
+  assert.equal(both.filter((r) => r.status === 200).length, 1);
+  assert.equal((await relayCall("GET", "/relay/people")).people.filter((p) => p.approver).length, 1);
+});
+
+it("a QR made on the page signs people up like the relay's, for 30 days", async () => {
+  await withApprover();
+  const q = await manage("/api/qr", { scope: "IPD" });
+  assert.equal(q.link, enrollLink(ACK, "IPD", now));
+  assert.match(q.image, /^data:image\/gif;base64,/);
+  assert.equal((await api("/api/enroll", param(q.link, "enroll"), BOY, {}, { name: "บอย สมมติ" })).state, "waiting");
+  for (const scope of ["ER", "constructor", null]) assert.equal((await manage("/api/qr", { scope })).error, "bad_request");
 });

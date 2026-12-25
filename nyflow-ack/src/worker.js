@@ -1,10 +1,12 @@
 // หน้ารับทราบ NYFlow: คนกดปุ่มใน LINE แล้วยืนยันตัวที่นี่ เครื่องช่วยส่ง (nyflow-relay) เป็นฝ่ายมาดึงผล
 // หน้านี้ติดต่อเข้าโรงพยาบาลไม่ได้ ไม่มีข้อมูลผู้ป่วย ข้อความเดียวที่คนพิมพ์ได้คือชื่อตอนขอลงทะเบียน
+import qrcode from "qrcode-generator";
 import { PAGE, APP_JS, CSS } from "./page.js";
 
 const VERIFY_URL = "https://api.line.me/oauth2/v2.1/verify";
 const LINE_ISSUER = "https://access.line.me";
 const KEEP_MS = 30 * 86_400_000;
+const ENROLL_MS = 30 * 86_400_000; // เท่ากับ QR ที่ทำจากเครื่องช่วยส่ง
 const MAX_WAITING = 50;
 const CLOCK_SLACK_MS = 120_000; // นาฬิกาเครื่องช่วยส่งกับที่นี่ต่างกันได้เล็กน้อย
 const enc = new TextEncoder();
@@ -21,7 +23,7 @@ class Fail extends Error {
   }
 }
 
-const PUBLIC = new Set(["/api/event", "/api/ack", "/api/join", "/api/enroll", "/api/enroll/status", "/api/requests", "/api/decide"]);
+const PUBLIC = new Set(["/api/event", "/api/ack", "/api/join", "/api/enroll", "/api/enroll/status", "/api/requests", "/api/decide", "/api/people", "/api/revoke", "/api/approver", "/api/qr"]);
 
 const HEADERS = {
   "cache-control": "no-store",
@@ -36,7 +38,7 @@ const file = (body, type) =>
       ...HEADERS,
       "content-type": `${type}; charset=utf-8`,
       "content-security-policy":
-        "default-src 'none'; script-src 'self' https://static.line-scdn.net; style-src 'self'; connect-src 'self' https://*.line.me https://*.line-scdn.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "default-src 'none'; script-src 'self' https://static.line-scdn.net; style-src 'self'; img-src data:; connect-src 'self' https://*.line.me https://*.line-scdn.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     },
   });
 
@@ -65,6 +67,12 @@ async function openToken(secret, purpose, token, now) {
   const data = JSON.parse(new TextDecoder().decode(fromB64url(m[1])));
   if (!(data.exp > now)) throw new Fail(410, "link_expired");
   return data;
+}
+
+async function signToken(secret, purpose, data) {
+  const b64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const body = b64url(enc.encode(JSON.stringify(data)));
+  return `${body}.${b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret, "sign"), enc.encode(`${purpose}.${body}`))))}`;
 }
 
 async function isRelay(request, secret) {
@@ -178,6 +186,34 @@ async function waitingList(db) {
   return { requests: rows.results.map((r) => ({ id: r.id, name: r.name, unit: SCOPES[r.scope].unit, at: r.requested_at, code: codeOf(r.id), has: r.has ? unitsOf(r.has) : [] })) };
 }
 
+async function peopleList(db, me) {
+  const rows = await db
+    .prepare("SELECT p.id, p.name, p.scopes, p.approver, p.created_at, a.name AS approved_by FROM people p LEFT JOIN people a ON a.id = p.approved_by WHERE p.revoked_at IS NULL ORDER BY p.name, p.created_at")
+    .all();
+  return { people: rows.results.map((p) => ({ id: p.id, name: p.name, units: unitsOf(p.scopes), approver: p.approver === 1, at: p.created_at, by: p.approved_by, me: p.id === me.id })) };
+}
+
+/** แก้สิทธิ์ตัวเองไม่ได้ และต้องยังเป็นผู้อนุมัติอยู่ตอนบันทึก จึงเหลือผู้อนุมัติอย่างน้อยหนึ่งคนเสมอ แม้สองคนถอนกันเองพร้อมกัน */
+const BY_APPROVER = "id = ?1 AND id <> ?2 AND revoked_at IS NULL AND EXISTS (SELECT 1 FROM people me WHERE me.id = ?2 AND me.approver = 1 AND me.revoked_at IS NULL)";
+async function changePerson(db, me, path, body, now) {
+  if (typeof body.id !== "string" || (path === "/api/approver" && typeof body.on !== "boolean")) throw new Fail(400, "bad_request");
+  const stmt =
+    path === "/api/revoke"
+      ? db.prepare(`UPDATE people SET revoked_at = ?3, changed_by = ?2 WHERE ${BY_APPROVER}`).bind(body.id, me.id, now)
+      : db.prepare(`UPDATE people SET approver = ?3, changed_by = ?2 WHERE ${BY_APPROVER}`).bind(body.id, me.id, body.on ? 1 : 0);
+  if (!(await stmt.run()).meta.changes) throw new Fail(409, "changed");
+}
+
+async function unitQr(cfg, scope, now) {
+  if (typeof scope !== "string" || !Object.hasOwn(SCOPES, scope)) throw new Fail(400, "bad_request");
+  const exp = now + ENROLL_MS;
+  const link = `https://liff.line.me/${cfg.liffId}?enroll=${await signToken(cfg.secret, "enroll", { s: scope, exp })}`;
+  const qr = qrcode(0, "M");
+  qr.addData(link);
+  qr.make();
+  return { unit: SCOPES[scope].unit, exp, link, image: qr.createDataURL(8, 32) };
+}
+
 /** สถานะของเหตุการณ์สำหรับคนนี้ เห็นชื่อผู้กดเฉพาะคนที่มีสิทธิ์ในหน่วยเดียวกัน */
 async function eventView(db, event, person) {
   const scope = SCOPES[event.s];
@@ -232,12 +268,15 @@ async function publicApi(path, request, env, cfg, fetcher, now) {
     return json(path === "/api/enroll" ? await enroll(db, unit.s, subject, body.name, now) : await enrollView(db, unit.s, subject, await personOf(db, subject)));
   }
 
-  if (path === "/api/requests" || path === "/api/decide") {
+  if (["/api/requests", "/api/decide", "/api/people", "/api/revoke", "/api/approver", "/api/qr"].includes(path)) {
     await openToken(cfg.secret, "approve", body.token, now);
     const approver = await personOf(db, await whoIs(body.idToken, cfg.channelId, fetcher, now));
     if (!approver?.approver) throw new Fail(403, "not_approver"); // ลิงก์อย่างเดียวไม่ให้สิทธิ์
+    if (path === "/api/qr") return json(await unitQr(cfg, body.scope, now));
     if (path === "/api/decide") await decide(db, approver, body.id, body.ok, now);
-    return json(await waitingList(db));
+    if (path === "/api/decide" || path === "/api/requests") return json(await waitingList(db));
+    if (path !== "/api/people") await changePerson(db, approver, path, body, now);
+    return json(await peopleList(db, approver));
   }
 
   const event = await openToken(cfg.secret, "ack", body.token, now);
@@ -286,7 +325,7 @@ async function relayApi(path, request, env, now) {
     return json({ revoked: res.meta.changes });
   }
   if (path === "/relay/approver") {
-    const res = await db.prepare("UPDATE people SET approver = ? WHERE id = ? AND revoked_at IS NULL").bind(body.on === true ? 1 : 0, String(body.id || "")).run();
+    const res = await db.prepare("UPDATE people SET approver = ?, changed_by = NULL WHERE id = ? AND revoked_at IS NULL").bind(body.on === true ? 1 : 0, String(body.id || "")).run();
     return json({ changed: res.meta.changes });
   }
   throw new Fail(404, "not_found");
