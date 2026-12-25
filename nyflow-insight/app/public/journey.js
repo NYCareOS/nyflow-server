@@ -1,7 +1,9 @@
 (() => {
 const $ = i => document.getElementById(i);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const f = n => n === null || n === undefined ? "—" : n === -3 ? "0–4" : n === -2 ? "ซ่อน" : n < 0 ? "&lt;5" : n.toLocaleString("en-US");
 const mins = n => n === null || n === undefined ? "—" : `${f(n)} นาที`;
+const fewTag = st => st?.few && st?.n > 0 ? ` <span class="pill warn" title="กลุ่มตัวอย่างน้อยกว่า 10 ครั้ง ค่ากลางและ P80 แกว่งง่าย">ข้อมูลน้อย (n=${f(st.n)})</span>` : "";
 let rough = false; // ยอดของวันนี้ปัดทีละ 5 (จาก server หรือรายงานของวันที่ยังไม่จบ) เพราะเอาเลขหลายเวลามาลบกันแล้วย้อนหากลุ่ม 1-4 ครั้งได้
 const by5 = n => n > 0 ? Math.max(5, 5 * Math.round(n / 5)) : n;
 // "อย่างน้อย" ปัดลง "ไม่เกิน" ปัดขึ้น ข้อความจึงยังจริงเสมอ
@@ -22,27 +24,33 @@ const passBar = x => x?.pct == null ? `<span class="mut">${passTxt(x)}</span>` :
 
 // เวลารับยาจริงจากคนที่สแกนที่ห้องยา มีเฉพาะยอดทั้ง รพ. แยกจุดบริการไม่ได้
 // ผลสแกนของสัปดาห์อาจเก็บช้ากว่ายอดจาก HiWin (รอจับคู่ให้ครบ) ช่วงนั้นห้ามเอาของสัปดาห์ก่อนมาแสดงแทน
-const scanLate = () => !live && Boolean(SCAN?.receive) && SCAN.week?.from !== D?.week?.from;
-const recvOf = () => scanLate() ? null : SCAN?.receive?.[live ? "today" : "week"] || null;
+const activeScan = () => (scope === "custom" ? CUSTOM_SCAN : SCAN);
+const scanLate = () => scope === "week" && Boolean(SCAN?.receive) && SCAN.week?.from !== D?.week?.from;
+const recvOf = () => {
+  const s = activeScan();
+  if (scope === "custom") return s?.receive?.week || null;
+  return scanLate() ? null : s?.receive?.[scope === "today" ? "today" : "week"] || null;
+};
 // บอกสาเหตุให้ตรง: โหลดไม่ได้ / ตัวรับขัดข้อง / ยังไม่เปิด / ยังสแกนไม่พอ เป็นคนละเรื่องและแก้คนละคน
 function scanIssue() {
+  const s = activeScan();
   if (scanLost) return ["โหลดไม่ได้", "โหลดข้อมูลสแกนไม่ได้", "ระบบจะลองใหม่เองทุก 1 นาที ถ้าไม่หายให้แจ้ง IT"];
-  if (!SCAN) return ["รอสแกน", "กำลังรอข้อมูลสแกน", ""];
-  if (SCAN.state === "error") return ["ขัดข้อง", "ตัวรับสแกนไม่ทำงาน", "แจ้ง IT ให้ตรวจตัวรับสแกน"];
-  if (SCAN.state === "degraded") return ["ขัดข้อง", "จับคู่สแกนกับ HiWin ไม่ได้", "ระบบจะลองใหม่เอง ถ้าไม่หายให้แจ้ง IT"];
-  if (SCAN.state === "off" || !SCAN.rooms?.includes("pharmacy")) return ["รอสแกน", "ยังไม่ได้เปิดสแกนที่ห้องยา", ""];
+  if (!s) return ["รอสแกน", "กำลังรอข้อมูลสแกน", ""];
+  if (s.state === "error") return ["ขัดข้อง", "ตัวรับสแกนไม่ทำงาน", "แจ้ง IT ให้ตรวจตัวรับสแกน"];
+  if (s.state === "degraded") return ["ขัดข้อง", "จับคู่สแกนกับ HiWin ไม่ได้", "ระบบจะลองใหม่เอง ถ้าไม่หายให้แจ้ง IT"];
+  if (s.state === "off" || !s.rooms?.includes("pharmacy")) return ["รอสแกน", "ยังไม่ได้เปิดสแกนที่ห้องยา", ""];
   return null;
 }
-const scanBroken = () => scanLost || ["error", "degraded"].includes(SCAN?.state);
+const scanBroken = () => scanLost || ["error", "degraded"].includes(activeScan()?.state);
 const recvTxt = r => r ? passTxt(r) : scanIssue()?.[0] || "รอสแกน";
 const recvWhy = () => scanIssue()?.[1] || (scanLate() ? "ผลสแกนของสัปดาห์นี้ยังรอจับคู่ให้ครบ" : "") || "ยังไม่มีวันที่สแกนรับยาครบ 5 ครั้ง";
 const recvTime = r => [["ค่ากลาง", r.med], ["8 ใน 10 ไม่เกิน", r.p80]].filter(x => x[1] != null).map(([k, v]) => `${k} ${mins(v)}`).join(" · ");
 
 // รอที่ห้องยา: พิมพ์ใบยาถึงสแกนรับยา ค่ากลางของหลายวันเอามารวมกันไม่ได้ จึงบอกเป็นช่วงรายวัน
 function rxWait(J) {
-  const s = (SCAN?.days || []).filter(x => x.day >= J.from && x.day <= J.until).map(x => x.pharmacy).filter(x => x?.med != null);
+  const s = (activeScan()?.days || []).filter(x => x.day >= J.from && x.day <= J.until).map(x => x.pharmacy).filter(x => x?.med != null);
   if (!s.length) return { txt: scanIssue()?.[0] || "รอสแกน", sub: recvWhy(), med: null };
-  if (live) return { txt: mins(s[0].med), sub: `8 ใน 10 ไม่เกิน ${mins(s[0].p80)} · สแกน ${cnt(s[0].n)}`, med: s[0].med };
+  if (J.from === J.until) return { txt: mins(s[0].med), sub: `8 ใน 10 ไม่เกิน ${mins(s[0].p80)} · สแกน ${cnt(s[0].n)}`, med: s[0].med };
   const m = s.map(x => x.med), lo = Math.min(...m), hi = Math.max(...m);
   return { txt: lo === hi ? mins(lo) : `${f(lo)}–${mins(hi)}`, sub: `ค่ากลางรายวัน จาก ${s.length} วันที่สแกนพอ`, med: null };
 }
@@ -74,7 +82,7 @@ const STAMP_COLS = [["dr", "ตรงกับแพทย์"], ["nr", "ตร�
 /** ผลเช็กว่าเวลาตรวจเสร็จของ ER ตรงกับบันทึกของใคร ไม่มีผลให้บอกเหตุผล ไม่ปล่อยว่าง */
 function stampHTML(c, caps) {
   const cell = (n, all) => n === undefined ? "—" : `${cnt(n)}${n > 0 && all > 0 ? `<br><small class="mut">${p(n, all)}</small>` : ""}`;
-  const none = !caps.hasTimeCols ? "บัญชีฐานข้อมูลยังอ่านเวลาตรวจเสร็จไม่ได้ จึงยังเช็กไม่ได้" : live ? "ยังไม่มีผลเช็กของวันนี้" : "สัปดาห์นี้เผยแพร่ก่อนมีผลเช็ก จะเริ่มแสดงในสัปดาห์ถัดไป ระหว่างนี้ดูที่ \"วันนี้\" ได้";
+  const none = !caps.hasTimeCols ? "บัญชีฐานข้อมูลยังอ่านเวลาตรวจเสร็จไม่ได้ จึงยังเช็กไม่ได้" : scope === "today" ? "ยังไม่มีผลเช็กของวันนี้" : scope === "custom" ? "ยังไม่มีผลเช็กในช่วงที่เลือก" : "สัปดาห์นี้เผยแพร่ก่อนมีผลเช็ก จะเริ่มแสดงในสัปดาห์ถัดไป ระหว่างนี้ดูที่ \"วันนี้\" ได้";
   return `<div class="card">
         <div class="head"><h2>เวลา "ตรวจเสร็จ" ตรงกับบันทึกของใคร</h2><span class="pill plain">ผลเช็กข้อมูล</span></div>
         ${c.stamp && c.drRecord ? `${table(["เวลาตรวจเสร็จ", "มีบันทึกแพทย์", "ไม่มีบันทึกแพทย์"], [["<strong>ทั้งหมด</strong>", cnt(c.drRecord.yes), cnt(c.drRecord.no)], ...STAMP_COLS.map(([s, name]) => [name, ...["yes", "no"].map(g => cell(c.stamp[g][s], c.drRecord[g]))])])}
@@ -148,12 +156,12 @@ const noStat = n => n === 0 ? "—" : "ไม่ถึง 5";
 
 function fmtStat(st, n) {
   if (st?.med == null) return `<span class="mut">${noStat(n)}</span>`;
-  return `<strong>${mins(st.med)}</strong> <small>(${f(st.p25)}–${f(st.p75)}) · 8 ใน 10 ไม่เกิน ${f(st.p80)}</small>`;
+  return `<strong>${mins(st.med)}</strong> <small>(${f(st.p25)}–${f(st.p75)}) · 8 ใน 10 ไม่เกิน ${f(st.p80)}</small>${fewTag(st)}`;
 }
 
 function fmtCompact(st, n) {
   if (st?.med == null) return noStat(n);
-  return mins(st.med);
+  return st.few ? `${mins(st.med)}*` : mins(st.med);
 }
 
 function table(h, rows) {
@@ -184,29 +192,30 @@ const ICON = {
 const icons = keys => `<span class="ics" aria-hidden="true">${keys.map(k => `<svg viewBox="0 0 24 24">${ICON[k]}</svg>`).join("")}</span>`;
 
 // แยก "แต่ละช่วง" ออกจาก "นับรวมจากลงทะเบียน" ให้เห็นว่าเป็นเวลาคนละแบบ บวกกันไม่ได้
-function stepsHTML(c) {
+function stepsHTML(c, caps = null) {
   const o = c.overall, bn = c.bottlenecks || {}, recv = recvOf();
   const { stepHot, sumHot, labSlow, postLabSlow } = bnFlags(c), top = ranked(c) ? longestOf(c)?.[0] : null;
   const post = bn.postLabMed != null ? { med: bn.postLabMed, p80: bn.postLabP80 } : null;
   const only = id => c.routes?.find(r => r.id === id), postXr = only("xr_only")?.dxAtToDr;
   const er = c.erRetrospective, lab = c.lab.geFive, xr = c.xr.stats, fast = c.lab.zeroToFour;
   const max = axMax([o.regToHx, o.hxToDr, lab, xr, ...(er ? [] : [post, postXr]), o.regToDr, o.regToRx, recv]);
-  const mark = (name, hot, extra = "") => [top === name ? '<span class="pill navy">นานสุด</span>' : "", hot ? '<span class="pill bad">จุดติดตาม</span>' : "", extra].filter(Boolean).join(" ");
+  const mark = (name, hot, extra = "", st = null) => [top === name ? '<span class="pill navy">นานสุด</span>' : "", hot ? '<span class="pill bad">จุดติดตาม</span>' : "", fewTag(st).trim(), extra].filter(Boolean).join(" ");
   const row = (ic, name, st, opt, note, none = noStat(c.n)) => `<tr><th scope="row"><span class="step">${icons(ic)}<span>${name}</span></span></th><td>${st?.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(st, max, opt)}</td><td data-l="8 ใน 10 ไม่เกิน">${st?.p80 != null ? mins(st.p80) : "—"}</td><td class="l">${note}</td></tr>`;
   const cls = calm(c) ? "grey" : "";
   const S1 = "ลงทะเบียน → ซักประวัติ", S2 = "ซักประวัติ → แพทย์ตรวจเสร็จ";
+  const drSumLabel = caps && caps.hasTimeCols === false ? "ถึงบันทึกแรก (โหมดสิทธิ์พื้นฐาน)" : "ถึงแพทย์ตรวจเสร็จ";
   return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอรายช่วง ${c.label}"><table class="waits"><thead><tr><th scope="col">ช่วง</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col" class="l">หมายเหตุ</th></tr></thead>
     <tbody><tr class="grp"><th colspan="5" scope="rowgroup">รอแต่ละช่วง</th></tr>
-    ${row(["hx"], S1, o.regToHx, { line: false, cls }, mark(S1, false))}
-    ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot, "รวมเวลาที่แพทย์ตรวจ"))}
+    ${row(["hx"], S1, o.regToHx, { line: false, cls }, mark(S1, false, "", o.regToHx))}
+    ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot, "รวมเวลาที่แพทย์ตรวจ", o.hxToDr))}
     </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">เฉพาะคนส่งตรวจ <small>ซ้อนกับช่วงด้านบนได้ จึงไม่ควรเอามาบวกกัน</small></th></tr>
-    ${row(["lab"], "รับสิ่งส่งตรวจ → ผลแล็บออก", lab, { line: false, cls: cls || (labSlow ? "hot" : "") }, mark("", labSlow, fast?.pct ? `ไม่นับรายการที่ไม่ถึง 5 นาที (${passTxt(fast)})` : "นับเฉพาะ 5 นาทีขึ้นไป"), noStat(c.lab.total))}
-    ${er ? "" : row(["lab", "dr"], "ผลแล็บออก → แพทย์ตรวจเสร็จ", post, { line: false, cls: cls || (postLabSlow ? "hot" : "") }, mark("", postLabSlow, "คนสั่งแล็บอย่างเดียว"), noStat(only("lab_only")?.n))}
-    ${row(["xr"], "สั่งเอกซเรย์ → ถ่ายภาพ", xr, { line: false, cls }, "รวมรอคิวเอกซเรย์", noStat(c.xr.total))}
-    ${er ? "" : row(["xr", "dr"], "ถ่ายภาพ → แพทย์ตรวจเสร็จ", postXr, { line: false, cls }, "คนสั่งเอกซเรย์อย่างเดียว", noStat(only("xr_only")?.n))}
+    ${row(["lab"], "รับสิ่งส่งตรวจ → ผลแล็บออก", lab, { line: false, cls: cls || (labSlow ? "hot" : "") }, mark("", labSlow, fast?.pct ? `ไม่นับรายการที่ไม่ถึง 5 นาที (${passTxt(fast)})` : "นับเฉพาะ 5 นาทีขึ้นไป", lab), noStat(c.lab.total))}
+    ${er ? "" : row(["lab", "dr"], "ผลแล็บออก → แพทย์ตรวจเสร็จ", post, { line: false, cls: cls || (postLabSlow ? "hot" : "") }, mark("", postLabSlow, "คนสั่งแล็บอย่างเดียว", only("lab_only")?.dxAtToDr), noStat(only("lab_only")?.n))}
+    ${row(["xr"], "สั่งเอกซเรย์ → ถ่ายภาพ", xr, { line: false, cls }, mark("", false, "รวมรอคิวเอกซเรย์", xr), noStat(c.xr.total))}
+    ${er ? "" : row(["xr", "dr"], "ถ่ายภาพ → แพทย์ตรวจเสร็จ", postXr, { line: false, cls }, mark("", false, "คนสั่งเอกซเรย์อย่างเดียว", postXr), noStat(only("xr_only")?.n))}
     </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">นับรวมตั้งแต่ลงทะเบียน</th></tr>
-    ${row(["dr"], "ถึงแพทย์ตรวจเสร็จ", o.regToDr, { cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot))}
-    ${row(["rx"], "ถึงห้องยา", o.regToRx, { cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", noStat(c.flow.rxTotal))}
+    ${row(["dr"], drSumLabel, o.regToDr, { cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot, caps && caps.hasTimeCols === false ? "ใช้เวลาบันทึกแรกใน ovstdr แทนเวลาตรวจเสร็จ" : "", o.regToDr))}
+    ${row(["rx"], "ถึงห้องยา", o.regToRx, { cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, mark("", false, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", o.regToRx), noStat(c.flow.rxTotal))}
     ${c.part ? "" : row(["got"], "ถึงรับยาจริง", recv, {}, recv ? `ทั้ง รพ. จากสแกน ${cnt(recv.n)}` : `ทั้ง รพ. · ${recvWhy()}`, recv ? "ซ่อน" : recvTxt(null))}
     </tbody></table></div>${cls ? GREY_KEY : AX_KEY}`;
 }
@@ -407,7 +416,7 @@ function unitTable(J) {
   const list = J.clinics.filter(x => x.id !== "all"), max = axMax(list.map(c => c.overall.regToRx));
   return `<div class="scroll" tabindex="0" role="region" aria-label="เวลาถึงห้องยาแยกหน่วย"><table class="waits"><thead><tr><th scope="col">จุดบริการ</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col">ถึงห้องยาใน 120 นาที</th><th scope="col" class="l">ช่วงที่รอนานสุด</th></tr></thead><tbody>${list.map(c => {
     const st = c.overall.regToRx, top = longestOf(c), v = { "10100": "opd", c0100: "ncd", "20100": "er", z0200: "flow/z0200", other: "flow/other" }[c.id];
-    return `<tr><th scope="row">${v ? `<a href="#${v}">${c.label}</a>` : c.label}${c.erRetrospective ? ` ${ER_TAG}` : ""}<small>${cnt(c.n)}</small></th><td>${st.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${noStat(c.flow.rxTotal)}</span>`}</td><td class="axc">${axis(st, max, { cls: axCls(c) })}</td><td data-l="8 ใน 10 ไม่เกิน">${st.p80 != null ? mins(st.p80) : "—"}</td><td data-l="ถึงห้องยาใน 120 นาที">${c.erRetrospective ? '<span class="mut">ใช้เกณฑ์ ER</span>' : calm(c) ? passTxt(c.overall.rx120) : passBar(c.overall.rx120)}</td><td class="l" data-l="ช่วงที่รอนานสุด">${c.id === "z0200" ? '<span class="mut">ไม่จัดอันดับ เวลารวมการรักษา</span>' : c.id === "other" ? '<a href="#flow/other">ดูแยกคลินิก</a>' : top ? `${top[0]} <strong>${mins(top[1])}</strong>` : "—"}</td></tr>`;
+    return `<tr><th scope="row">${v ? `<a href="#${v}">${c.label}</a>` : c.label}${c.erRetrospective ? ` ${ER_TAG}` : ""}${J.full && c.few ? ' <span class="pill warn">ข้อมูลน้อย</span>' : ""}<small>${cnt(c.n)}</small></th><td>${st.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${noStat(c.flow.rxTotal)}</span>`}</td><td class="axc">${axis(st, max, { cls: axCls(c) })}</td><td data-l="8 ใน 10 ไม่เกิน">${st.p80 != null ? mins(st.p80) : "—"}</td><td data-l="ถึงห้องยาใน 120 นาที">${c.erRetrospective ? '<span class="mut">ใช้เกณฑ์ ER</span>' : calm(c) ? passTxt(c.overall.rx120) : passBar(c.overall.rx120)}</td><td class="l" data-l="ช่วงที่รอนานสุด">${c.id === "z0200" ? '<span class="mut">ไม่จัดอันดับ เวลารวมการรักษา</span>' : c.id === "other" ? '<a href="#flow/other">ดูแยกคลินิก</a>' : top ? `${top[0]} <strong>${mins(top[1])}</strong>` : "—"}</td></tr>`;
   }).join("")}</tbody></table></div>${AX_KEY}`;
 }
 
@@ -417,18 +426,21 @@ const NO_NAME = "รหัสหน่วยที่ NYFlow ยังไม่�
 
 const FEW = "น้อยกว่า 10 ครั้ง ยังไม่แสดงเวลา";
 
-function partsTable(c) {
+function partsTable(c, isFull = false) {
   const max = axMax(c.parts.map(x => x.regToRx)), t = st => st.med != null ? mins(st.med) : null;
   return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอแยกคลินิกในหน่วยอื่น"><table class="waits"><thead><tr><th scope="col">คลินิก</th><th scope="col">ถึงห้องยา</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">รอซักประวัติ</th><th scope="col">ซักประวัติถึงแพทย์ตรวจเสร็จ</th><th scope="col">ถึงห้องยาใน 120 นาที</th></tr></thead><tbody>${c.parts.map(x => {
-    const none = x.n === 0 || x.few ? "—" : "ไม่ถึง 5", cell = st => t(st) ?? `<span class="mut">${none}</span>`;
-    return `<tr><th scope="row"><a href="#flow/other/${x.id}">${x.label}</a><small>${cnt(x.n)}${x.few && x.n !== 0 ? ` · ${FEW}` : ""}</small></th><td>${t(x.regToRx) ? `<strong>${t(x.regToRx)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(x.regToRx, max, { cls: "grey" })}</td><td data-l="รอซักประวัติ">${cell(x.regToHx)}</td><td data-l="ซักประวัติถึงแพทย์ตรวจเสร็จ">${cell(x.hxToDr)}</td><td data-l="ถึงห้องยาใน 120 นาที">${passTxt(x.rx120)}</td></tr>`;
-  }).join("")}</tbody></table></div>${GREY_KEY}<p class="mut">เวลาเป็นค่ากลาง กดชื่อคลินิกเพื่อดูทุกช่วง · "หน่วยที่ยังไม่มีชื่อในระบบ" = ${NO_NAME}</p>`;
+    const hideFew = !isFull && x.few;
+    const none = x.n === 0 || hideFew ? "—" : "ไม่ถึง 5", cell = st => (!hideFew && t(st)) ? `${t(st)}${isFull && st.few ? " *" : ""}` : `<span class="mut">${none}</span>`;
+    const smallNote = x.few && x.n > 0 ? (isFull ? ' · <span class="pill warn">ข้อมูลน้อย</span>' : ` · ${FEW}`) : "";
+    return `<tr><th scope="row"><a href="#flow/other/${x.id}">${x.label}</a><small>${cnt(x.n)}${smallNote}</small></th><td>${!hideFew && t(x.regToRx) ? `<strong>${t(x.regToRx)}</strong>${isFull && x.regToRx.few ? " *" : ""}` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(hideFew ? null : x.regToRx, max, { cls: "grey" })}</td><td data-l="รอซักประวัติ">${cell(x.regToHx)}</td><td data-l="ซักประวัติถึงแพทย์ตรวจเสร็จ">${cell(x.hxToDr)}</td><td data-l="ถึงห้องยาใน 120 นาที">${passTxt(x.rx120)}</td></tr>`;
+  }).join("")}</tbody></table></div>${GREY_KEY}<p class="mut">${isFull ? "* ข้อมูลน้อยกว่า 10 ครั้ง ค่ากลางแกว่งง่าย · " : ""}เวลาเป็นค่ากลาง กดชื่อคลินิกเพื่อดูทุกช่วง · "หน่วยที่ยังไม่มีชื่อในระบบ" = ${NO_NAME}</p>`;
 }
 
-function partView(x) {
-  if (x.few) return `<div class="card"><h2>${x.label}</h2><p>${x.n === 0 ? "ยังไม่มีผู้รับบริการในช่วงนี้" : `รับบริการ ${cnt(x.n)} · ${FEW}`}</p><p class="mut">ค่ากลางจากไม่กี่ครั้งแกว่งมากและอาจชี้ถึงตัวบุคคล${live ? " ลองเลือกสัปดาห์ล่าสุดที่จบแล้ว" : ""}${x.id === "unnamed" ? ` · ${NO_NAME}` : ""}</p></div>`;
+function partView(x, isFull = false, caps = null) {
+  if (x.n === 0 || (!isFull && x.few)) return `<div class="card"><h2>${x.label}</h2><p>${x.n === 0 ? "ยังไม่มีผู้รับบริการในช่วงนี้" : `รับบริการ ${cnt(x.n)} · ${FEW}`}</p><p class="mut">ค่ากลางจากไม่กี่ครั้งแกว่งมากและอาจชี้ถึงตัวบุคคล${scope === "today" ? " ลองเลือกสัปดาห์ล่าสุดที่จบแล้วหรือรายเดือน" : ""}${x.id === "unnamed" ? ` · ${NO_NAME}` : ""}</p></div>`;
   const c = partShape(x.id, x.label, x), rx = x.regToRx, top = longestOf(c), none = noStat(c.flow.rxTotal);
-  return `<div class="kpis lead">
+  return `${x.few ? `<div class="msg warn"><strong>ข้อมูลน้อย (${cnt(x.n)}):</strong> จำนวนน้อยกว่า 10 ครั้ง ค่ากลางและ P80 อาจแกว่งมากจากเพียงไม่กี่ราย</div>` : ""}
+    <div class="kpis lead">
       <div class="kpi navy"><span>รับบริการ</span><b>${cnt(x.n)}</b><small>${x.label}</small></div>
       <div class="kpi"><span>ช่วงที่รอนานสุด</span><b>${top ? mins(top[1]) : none}</b><small>${top ? `${top[0]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
       <div class="kpi"><span>ลงทะเบียนถึงห้องยา</span><b>${rx.med != null ? mins(rx.med) : none}</b><small>${rx.p80 != null ? `8 ใน 10 ไม่เกิน ${mins(rx.p80)}` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
@@ -436,7 +448,7 @@ function partView(x) {
     </div>
     <div class="card">
       <div class="head"><h2>รอนานที่ช่วงไหน (${x.label})</h2><span class="pill plain">ยังไม่มีเกณฑ์ของหน่วยนี้</span></div>
-      ${stepsHTML(c)}
+      ${stepsHTML(c, caps)}
       <p class="mut">${x.id === "unnamed" ? `${NO_NAME} · ` : ""}หน่วยนี้ยังไม่มีเกณฑ์เวลา จึงไม่ให้สีหรือป้ายจุดติดตาม · ค่ากลางแต่ละแถวมาจากคนที่มีเวลาช่วงนั้น จึงบวกกันไม่ได้</p>
     </div>`;
 }
@@ -448,7 +460,7 @@ function tvBoard(J, span) {
   return `<div class="tvb">
     <div class="tv-top">
       <section class="tv-big ${passClsOf(recv)}"><h2>รับยาใน 120 นาที (ทั้ง รพ.)</h2><b class="${recv ? "" : "wait"}">${recvTxt(recv)}</b><p>เป้า ≥80% · ${recv ? `จากสแกน ${cnt(recv.n)}` : recvWhy()}</p></section>
-      <section class="tv-big"><h2>รอนานสุด${live ? "วันนี้" : "ในสัปดาห์"}</h2><b class="${w ? "" : "wait"}">${w ? mins(w[2]) : "รอข้อมูล"}</b><p>${w ? `<strong>${w[0]}</strong> ช่วง${w[1]}` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</p></section>
+      <section class="tv-big"><h2>รอนานสุด${scope === "today" ? "วันนี้" : scope === "week" ? "ในสัปดาห์" : "ช่วงที่เลือก"}</h2><b class="${w ? "" : "wait"}">${w ? mins(w[2]) : "รอข้อมูล"}</b><p>${w ? `<strong>${w[0]}</strong> ช่วง${w[1]}` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</p></section>
     </div>
     <section class="tv-units"><div class="tv-row tv-h"><span>ค่ากลางถึงห้องยา</span><span></span>${axHead(max)}<span>ใน 120 นาที</span></div>${list.map(c => {
       const st = c.overall.regToRx, s = c.overall.rx120;
@@ -499,7 +511,7 @@ function typeView(c, whole) {
     </div>`;
 }
 
-function unitView(c, span) {
+function unitView(c, span, caps = null) {
   if (c.split && visitType !== "all") return typeView(typeOf(c, visitType), c);
   const pass = c.overall.rx120, over = pass?.over, rx = c.overall.regToRx, top = longestOf(c);
   const b08 = c.bands.find(b => b.id === "before08");
@@ -515,7 +527,7 @@ function unitView(c, span) {
 
     <div class="card">
       <div class="head"><h2>รอนานที่ช่วงไหน (${c.label})</h2><span class="pill ${lowCov(c.overall.drCov) ? "bad" : "plain"}">มีเวลาแพทย์ตรวจเสร็จ ${passTxt(c.overall.drCov)}</span></div>
-      ${stepsHTML(c)}
+      ${stepsHTML(c, caps)}
       ${labNote(c)}
     </div>
 
@@ -549,7 +561,7 @@ function unitView(c, span) {
     </div>`;
 }
 
-let D = null, SCAN = null, live = true, view = "hosp", flowClinic = "10100", flowPart = "", flowMode = "stations", visitType = "all", offline = false, scanLost = false;
+let D = null, SCAN = null, D_PUB = null, SCAN_PUB = null, CUSTOM = null, CUSTOM_PUB = null, CUSTOM_SCAN = null, CUSTOM_SCAN_PUB = null, scope = "today", view = "hosp", flowClinic = "10100", flowPart = "", flowMode = "stations", visitType = "all", offline = false, scanLost = false, customReq = 0;
 
 function readHash() {
   const [h, clin, part] = (location.hash || "").replace(/^#/, "").split("/"); // เช่น #flow/other/40100
@@ -611,7 +623,7 @@ function unitChart(list) {
 
 /** หนึ่งแถวต่อหนึ่งตัวเลข ใช้ทำ CSV */
 function hospRows(J) {
-  const { VAL } = window.nyflowReport, out = [], recv = recvOf(), days = (SCAN?.days || []).filter(x => x.day >= J.from && x.day <= J.until);
+  const { VAL } = window.nyflowReport, out = [], recv = recvOf(), days = (activeScan()?.days || []).filter(x => x.day >= J.from && x.day <= J.until);
   const add = (unit, metric, val, of, def, warn = "", o = {}) => out.push({ from: J.from, until: J.until, unit, metric, val, of, def, warn, ...o });
   const D1 = DEFS[0][1], D2 = DEFS[1][1], D3 = DEFS[2][1], D4 = DEFS[3][1];
   for (const c of J.clinics) {
@@ -632,19 +644,36 @@ function hospRows(J) {
   return out;
 }
 
+function spanLabel(J) {
+  if (scope === "today") return `วันที่ ${dFull(J.from)}`;
+  if (scope === "week") return `สัปดาห์ที่จบแล้ว ${dFull(J.from)} ถึง ${dFull(J.until)}`;
+  if (CUSTOM?.period?.kind === "month") {
+    return `เดือน ${MO[dt(J.from).getUTCMonth()]} ${dt(J.from).getUTCFullYear() + 543} (${dFull(J.from)} ถึง ${dFull(J.until)}${CUSTOM.period.partial ? " · ยังไม่จบเดือน" : ""})`;
+  }
+  return `วันที่เลือก ${dFull(J.from)}`;
+}
+
 function hospReport() {
-  const today = live, was = rough, J = today ? D.today : D.week;
+  // การส่งออกใช้ชุดปกปิด (D_PUB / CUSTOM_PUB) เสมอ ห้ามนำเลขเต็มออกไปเป็นไฟล์ PDF/CSV/PNG
+  const isCustom = scope === "custom";
+  const src = isCustom ? (CUSTOM_PUB || CUSTOM) : (D_PUB || D);
+  const srcScan = isCustom ? (CUSTOM_SCAN_PUB || CUSTOM_SCAN) : (SCAN_PUB || SCAN);
+  const prevD = D, prevScan = SCAN, prevCS = CUSTOM_SCAN, was = rough;
+  const J = isCustom ? src.journey : scope === "today" ? src.today : src.week;
+  const partial = isCustom ? Boolean(src.period?.partial) : scope === "today";
   try {
-    rough = today; // รายงานของวันที่ยังไม่จบปัดเสมอ แม้หน้าจอตั้งเป็นยอดตรง เพราะไฟล์ถูกส่งต่อได้
+    D = src; SCAN = srcScan; CUSTOM_SCAN = srcScan;
+    rough = partial || J?.rounded === true; // รายงานของช่วงที่ยังไม่จบปัดเสมอ เพราะไฟล์ถูกส่งต่อได้
     const list = J.clinics.filter(c => c.id !== "all"), all = J.clinics.find(c => c.id === "all"), recv = recvOf(), rx = rxWait(J), worst = worstOf(J), { waits, quality } = buildRules(J);
     const kpi = (k, v, s) => `<div><dt>${k}</dt><dd>${v}</dd><small>${s}</small></div>`, chart = unitChart(list), item = r => `<li><strong>${r.title}</strong><br><small>${r.desc}</small></li>`;
+    const partialKind = isCustom && src.period?.kind === "month" ? "เดือน" : "วัน";
     return {
-      file: `NYFlow-ภาพรวมเวลารอ-${J.from}${today ? "-ยังไม่ครบวัน" : `_${J.until}`}`, title: "ภาพรวมเวลารอทั้ง รพ.", filter: "ทุกหน่วย ทุกประเภทการมา",
-      range: today ? `วันที่ ${dFull(J.from)}` : `${dFull(J.from)} ถึง ${dFull(J.until)}`, dataAt: today ? D.status.fetchedAt : D.weekAt, partial: today,
-      flags: today ? ["ข้อมูลยังไม่ครบวัน ตัวเลขจะเปลี่ยนอีก ห้ามใช้เทียบกับวันที่จบแล้ว"] : [],
+      file: `NYFlow-ภาพรวมเวลารอ-${J.from}${partial ? `-ยังไม่ครบ${partialKind}` : J.from === J.until ? "" : `_${J.until}`}`, title: "ภาพรวมเวลารอทั้ง รพ.", filter: "ทุกหน่วย ทุกประเภทการมา",
+      range: J.from === J.until ? `วันที่ ${dFull(J.from)}` : `${dFull(J.from)} ถึง ${dFull(J.until)}`, dataAt: isCustom ? (src.fetchedAt || src.status?.fetchedAt) : scope === "today" ? src.status.fetchedAt : src.weekAt, partial,
+      flags: partial ? [`ข้อมูลยังไม่ครบ${partialKind} ตัวเลขจะเปลี่ยนอีก ห้ามใช้เทียบกับ${partialKind}ที่จบแล้ว`] : [],
       body: `<dl class="rep-kpis">${kpi("รอนานสุด", worst ? mins(worst[2]) : "รอข้อมูล", worst ? `${worst[0]} ช่วง${worst[1]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง")}
           ${kpi("รับยาใน 120 นาที (ทั้ง รพ.)", recvTxt(recv), `เป้า ≥80% · ${recv ? [`สแกนรับยา ${cnt(recv.n)}`, recvTime(recv)].filter(Boolean).join("<br>") : recvWhy()}`)}
-          ${kpi("รอที่ห้องยา (พิมพ์ใบยา → รับยา)", rx.txt, rx.sub)}${kpi("รับบริการทั้งหมด", cnt(all.n), today ? "ปัดทีละ 5" : "ลงทะเบียนทุกหน่วย")}</dl>
+          ${kpi("รอที่ห้องยา (พิมพ์ใบยา → รับยา)", rx.txt, rx.sub)}${kpi("รับบริการทั้งหมด", cnt(all.n), rough ? "ปัดทีละ 5" : "ลงทะเบียนทุกหน่วย")}</dl>
         <section><h2>ลงทะเบียนถึงห้องยา แยกหน่วย</h2><div class="rep-chart">${chart}</div><p class="rep-key"><i class="m"></i>ค่ากลาง <i class="p"></i>8 ใน 10 ไม่เกิน <i class="t"></i>120 นาที · เทา = ไม่ตัดสินสี</p>
         <table><thead><tr><th>จุดบริการ</th><th>รับบริการ</th><th>ค่ากลาง</th><th>8 ใน 10 ไม่เกิน</th><th>ถึงห้องยาใน 120 นาที</th><th>ช่วงที่รอนานสุด (ค่ากลาง)</th></tr></thead><tbody>${list.map(c => {
           const st = c.overall.regToRx, top = longestOf(c);
@@ -652,41 +681,60 @@ function hospReport() {
         }).join("")}</tbody></table></section>
         <section><h2>จุดที่รอนาน</h2>${waits.length ? `<ul>${waits.map(item).join("")}</ul>` : "<p>ยังไม่พบจุดที่เกินเกณฑ์ชัดเจน หรือข้อมูลยังไม่ครบ 5 ครั้ง</p>"}<p><small>${LIMIT_TXT}</small></p></section>
         ${quality.length ? `<section><h2>คุณภาพข้อมูล</h2><ul>${quality.map(item).join("")}</ul></section>` : ""}`,
-      notes: today ? [...NOTES, "ยอดและเปอร์เซ็นต์ปัดทีละ 5 (\"ราว\") เพื่อกันการเอารายงานหลายเวลามาลบกันแล้วรู้จำนวนกลุ่มเล็ก ผลรวมจึงอาจไม่ตรงพอดี"] : NOTES, defs: today && J.rounded ? [...DEFS, DEF_FEW] : DEFS,
+      notes: rough ? [...NOTES, "ยอดและเปอร์เซ็นต์ปัดทีละ 5 (\"ราว\") เพื่อกันการเอารายงานหลายเวลามาลบกันแล้วรู้จำนวนกลุ่มเล็ก ผลรวมจึงอาจไม่ตรงพอดี"] : NOTES, defs: J.rounded ? [...DEFS, DEF_FEW] : DEFS,
       chart, chartTitle: "ลงทะเบียนถึงห้องยา แยกหน่วย", chartNotes: ["แท่งเข้ม = ค่ากลาง · แท่งอ่อน = 8 ใน 10 ไม่เกิน · เส้นประ = 120 นาที · เทา = ไม่ตัดสินสี", ...NOTES.slice(0, 2)],
-      rows: today ? [] : hospRows(J),
+      rows: partial ? [] : hospRows(J),
     };
-  } finally { rough = was; }
+  } finally { D = prevD; SCAN = prevScan; CUSTOM_SCAN = prevCS; rough = was; }
 }
 function reportBar() {
-  const R = window.nyflowReport, W = D?.week;
+  const R = window.nyflowReport;
   if (!R?.info) return "";
-  if (live) return R.bar(hospReport, ["pdf"], "วันนี้ยังไม่ครบวัน ออกได้เฉพาะ PDF และยอดปัดทีละ 5");
-  return W ? R.bar(hospReport, ["pdf", "csv", "png"], `ใช้สัปดาห์ที่จบแล้ว ${dFull(W.from)} ถึง ${dFull(W.until)}`) : "";
+  if (scope === "custom") {
+    if (!CUSTOM?.journey) return "";
+    if (CUSTOM?.full?.user && !CUSTOM_PUB) return '<p class="mut">โหมดเลขเต็ม: ปิดการส่งออกไว้ชั่วคราวจนกว่าจะโหลดชุดปกปิดได้</p>';
+    const fullNote = CUSTOM?.full?.user ? " · โหมดเลขเต็ม: ไฟล์ส่งออกยังเป็นแบบปกปิดเสมอ" : "";
+    const p0 = CUSTOM.period;
+    if (p0?.partial) return R.bar(hospReport, ["pdf"], `ช่วงนี้ยังไม่จบ ออกได้เฉพาะ PDF และยอดปัดทีละ 5${fullNote}`);
+    return R.bar(hospReport, ["pdf", "csv", "png"], `ใช้ช่วงที่เลือก ${dFull(p0.from)}${p0.from === p0.until ? "" : ` ถึง ${dFull(p0.until)}`}${fullNote}`);
+  }
+  const src = D_PUB || D, W = src?.week;
+  if (D?.full?.user && !D_PUB) return '<p class="mut">โหมดเลขเต็ม: ปิดการส่งออกไว้ชั่วคราวจนกว่าจะโหลดชุดปกปิดได้</p>';
+  const fullNote = D?.full?.user ? " · โหมดเลขเต็ม: ไฟล์ส่งออกยังเป็นแบบปกปิดเสมอ" : "";
+  if (scope === "today") return R.bar(hospReport, ["pdf"], `วันนี้ยังไม่ครบวัน ออกได้เฉพาะ PDF และยอดปัดทีละ 5${fullNote}`);
+  return W ? R.bar(hospReport, ["pdf", "csv", "png"], `ใช้สัปดาห์ที่จบแล้ว ${dFull(W.from)} ถึง ${dFull(W.until)}${fullNote}`) : "";
 }
 
 function draw() {
-  const J = live ? D?.today : D?.week;
+  const J = scope === "today" ? D?.today : scope === "week" ? D?.week : CUSTOM?.journey;
   const tv = document.body.classList.contains("tv");
-  rough = live && J?.rounded === true;
+  rough = J?.rounded === true;
   document.body.classList.toggle("tv-board", tv);
   syncNav(J);
-  if (tv) $("pageTitle").textContent = `เวลารอทั้ง รพ. · ${live ? "วันนี้" : "สัปดาห์ล่าสุดที่จบแล้ว"}`;
+  if (tv) $("pageTitle").textContent = `เวลารอทั้ง รพ. · ${scope === "today" ? "วันนี้" : scope === "week" ? "สัปดาห์ล่าสุดที่จบแล้ว" : "ช่วงที่เลือก"}`;
   document.body.classList.toggle("cmp", view === "cmp" && !tv); // หน้านี้เลือกช่วงเอง จึงซ่อนปุ่มวันนี้/สัปดาห์
   if (view === "cmp" && !tv) return window.nyflowCompare?.show($("view"));
   if (!J) {
-    $("view").innerHTML = '<div class="card"><h2>ยังไม่มีข้อมูลเส้นทางผู้ป่วย</h2><p class="mut">ระบบจะแสดงผลอัตโนมัติเมื่อดึงยอดรวมรอบถัดไปสำเร็จ (หรือลองสลับดูช่วงอื่น)</p></div>';
+    $("view").innerHTML = scope === "custom"
+      ? '<div class="card"><h2>เลือกวันที่หรือเดือนที่ต้องการดู</h2><p class="mut">เลือกวันที่หรือเดือนด้านบนแล้วกด «ดูข้อมูล» ระบบจะดึงข้อมูลจากฐานสำรองมาแสดง</p></div>'
+      : '<div class="card"><h2>ยังไม่มีข้อมูลเส้นทางผู้ป่วย</h2><p class="mut">ระบบจะแสดงผลอัตโนมัติเมื่อดึงยอดรวมรอบถัดไปสำเร็จ (หรือลองสลับดูช่วงอื่น)</p></div>';
     return;
   }
-  const span = live ? `วันที่ ${dFull(J.from)}` : `สัปดาห์ที่จบแล้ว ${dFull(J.from)} ถึง ${dFull(J.until)}`;
+  const span = spanLabel(J);
   const caps = J.capabilities || {};
   const all = J.clinics.find(x => x.id === "all") || J.clinics[0];
   const opd = J.clinics.find(x => x.id === "10100");
   const ncd = J.clinics.find(x => x.id === "c0100");
   const er = J.clinics.find(x => x.id === "20100");
 
+  const fullUser = scope === "custom" ? CUSTOM?.full?.user : D?.full?.user;
+  const isFull = J.full === true && Boolean(fullUser);
+  const fullBanner = isFull && !tv
+    ? `<div class="full-banner"><strong>โหมดเลขเต็ม (ผู้มีสิทธิ์: ${esc(fullUser)})</strong> · แสดงจำนวนจริงและเวลารอทุกกลุ่มโดยไม่ซ่อนกลุ่มเล็ก 1–4 · กลุ่มน้อยกว่า 10 รายติดป้าย «ข้อมูลน้อย» · ไฟล์รายงานที่ส่งออกยังเป็นแบบปกปิดเสมอ</div>`
+    : "";
+  const emptyBanner = J.empty === true && !tv ? '<div class="msg warn"><strong>ช่วงนี้ไม่มีรายการลงทะเบียน (0 ครั้ง)</strong></div>' : "";
   const capBanner = !caps.hasTimeCols
-    ? '<div class="msg warn"><strong>โหมดสิทธิ์พื้นฐาน (v1.1.0):</strong> บัญชีฐานข้อมูลยังไม่ได้เพิ่มสิทธิ์คอลัมน์ <code>ovst.nrxtime/drxtime</code>, <code>lbbk.senddate/sendtime/srvdate/srvtime/approvedate</code> และ <code>xryrqt.rqttime</code> จึงแสดงเส้นทางและเวลาจาก <code>ovstdr.srvdttm</code> ก่อน (เป็นเวลาที่แพทย์บันทึกครั้งแรก ไม่ใช่ตรวจเสร็จ) เมื่อ IT รันเพิ่มสิทธิ์ 3 บรรทัดระบบจะปลดล็อกครบอัตโนมัติ</div>'
+    ? '<div class="msg warn"><strong>โหมดสิทธิ์พื้นฐาน (v1.1.0):</strong> บัญชีฐานข้อมูลยังไม่ได้เพิ่มสิทธิ์คอลัมน์ <code>ovst.nrxtime/drxtime</code>, <code>lbbk.senddate/sendtime/srvdate/srvtime/approvedate</code> และ <code>xryrqt.rqttime</code> จึงแสดงเส้นทางและเวลาจาก <code>ovstdr.srvdttm</code> ก่อน (เป็นเวลาที่แพทย์บันทึกครั้งแรก ไม่ใช่ตรวจเสร็จ และช่วงหลังผลตรวจถึงแพทย์ของ ER จะยังไม่แสดง) เมื่อ IT รันเพิ่มสิทธิ์ 3 บรรทัดระบบจะปลดล็อกครบอัตโนมัติ</div>'
     : "";
 
   let html = "";
@@ -698,7 +746,7 @@ function draw() {
     html = `
       ${capBanner}${reportBar()}
       <div class="kpis lead">
-        <div class="kpi navy"><span>รอนานสุด${live ? "วันนี้" : "ในสัปดาห์"}</span><b>${worst ? mins(worst[2]) : "รอข้อมูล"}</b><small>${worst ? `<strong>${worst[0]}</strong> ช่วง${worst[1]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
+        <div class="kpi navy"><span>รอนานสุด${scope === "today" ? "วันนี้" : scope === "week" ? "ในสัปดาห์" : "ช่วงที่เลือก"}</span><b>${worst ? mins(worst[2]) : "รอข้อมูล"}</b><small>${worst ? `<strong>${worst[0]}</strong> ช่วง${worst[1]} (ค่ากลาง)` : "ยังมีเวลาไม่ถึง 5 ครั้ง"}</small></div>
         <div class="kpi ${passClsOf(recv)}"><span>รับยาใน 120 นาที (ทั้ง รพ.)</span><b>${recvTxt(recv)}</b><small>เป้า ≥80% · ${recv ? `สแกนรับยา ${cnt(recv.n)}${recvTime(recv) ? `<br>${recvTime(recv)}` : ""}` : recvWhy()}</small></div>
         <div class="kpi"><span>รอที่ห้องยา (พิมพ์ใบยา → รับยา)</span><b>${rx.txt}</b><small>${rx.sub}</small></div>
         <div class="kpi"><span>รับบริการทั้งหมด</span><b>${cnt(all.n)}</b><small>${span}</small></div>
@@ -719,22 +767,22 @@ function draw() {
         <div class="rules">${quality.map(ruleHTML).join("")}</div>
       </div>` : ""}`;
   } else if (view === "opd" && opd) {
-    html = capBanner + unitView(opd, span);
+    html = capBanner + unitView(opd, span, caps);
   } else if (view === "ncd" && ncd) {
-    html = capBanner + unitView(ncd, span);
+    html = capBanner + unitView(ncd, span, caps);
   } else if (view === "er" && er) {
     const out = er.flow.outcomes || {};
     html = `
       ${ER_NOTE}
       <div class="kpis">
-        <div class="kpi teal"><span>รับบริการ ER (${live ? "วันนี้" : "ทั้งสัปดาห์"})</span><b>${cnt(er.n)}</b><small>${span}</small></div>
+        <div class="kpi teal"><span>รับบริการ ER (${scope === "today" ? "วันนี้" : scope === "week" ? "ทั้งสัปดาห์" : "ช่วงที่เลือก"})</span><b>${cnt(er.n)}</b><small>${span}</small></div>
         <div class="kpi"><span>กลับบ้าน (ovstost=1)</span><b>${cnt(out.home ?? 0)}</b><small>${p(out.home ?? 0, er.n)}</small></div>
         <div class="kpi"><span>นอน รพ. (ovstost=4)</span><b>${cnt(out.admit ?? 0)}</b><small>${p(out.admit ?? 0, er.n)}</small></div>
         <div class="kpi"><span>ส่งต่อ (ovstost=3)</span><b>${cnt(out.refer ?? 0)}</b><small>${p(out.refer ?? 0, er.n)}</small></div>
       </div>
       <div class="card">
         <div class="head"><h2>เวลาใน ER จาก HiWin</h2>${ER_TAG}</div>
-        ${stepsHTML(er)}
+        ${stepsHTML(er, caps)}
         ${drRecordHTML(er)}
       </div>
       ${stampHTML(er, caps)}
@@ -762,7 +810,7 @@ function draw() {
     html = `
       ${capBanner}
       <div class="card">
-        <div class="head"><h2>รอที่ห้องยา${live ? "วันนี้" : " สัปดาห์ล่าสุดที่จบแล้ว"}</h2><a href="/details">ดูสแกนย้อนหลัง</a></div>
+        <div class="head"><h2>รอที่ห้องยา${scope === "today" ? "วันนี้" : scope === "week" ? " สัปดาห์ล่าสุดที่จบแล้ว" : " ช่วงที่เลือก"}</h2><a href="/details">ดูสแกนย้อนหลัง</a></div>
         <div class="kpis pair">
           <div class="kpi"><span>พิมพ์ใบยา → รับยา</span><b>${rx.txt}</b><small>${rx.sub}</small></div>
           <div class="kpi ${passClsOf(recv)}"><span>ลงทะเบียนถึงรับยาใน 120 นาที</span><b>${recvTxt(recv)}</b><small>เป้า ≥80% · ${recv ? `สแกนรับยา ${cnt(recv.n)}` : recvWhy()}</small></div>
@@ -803,21 +851,38 @@ function draw() {
         </div>`}
       </div>
       ${fc.parts ? partSeg(fc) : ""}
-      ${part ? partView(part) : `
+      ${part ? partView(part, isFull, caps) : `
       ${fc.erRetrospective ? ER_NOTE : ""}
-      ${fc.parts ? `<div class="card"><div class="head"><h2>${fc.label} แยกคลินิก</h2><span class="mut">ยังไม่รวมรอรับยา</span></div>${partsTable(fc)}</div>` : ""}
+      ${fc.parts ? `<div class="card"><div class="head"><h2>${fc.label} แยกคลินิก</h2><span class="mut">ยังไม่รวมรอรับยา</span></div>${partsTable(fc, isFull)}</div>` : ""}
       <div class="card">
         <div class="head"><h2>${flowMode === "stations" ? `ผังจุดบริการ รพ. (${fc.label})` : `เส้นทางผู้ป่วย 4 แบบ (${fc.label})`}</h2><span class="pill">${flowMode === "stations" ? quiet ? "ไม่ตัดสินสีสำหรับหน่วยนี้" : "ลูกศรแดง = จุดติดตาม" : "นับตามขั้นที่มีบันทึกจริง"}</span></div>
         ${flowMode === "stations" ? `${drawStations(fc)}${quiet ? (fc.erRetrospective ? "" : `<p class="mut">${why}</p>`) : `<p class="mut">${LIMIT_TXT}</p>`}` : drawSankey(fc)}
       </div>
       <div class="card">
-        <div class="head"><h2>รายชั่วโมงที่มาลงทะเบียน ${hh(h0)}–${hh(h1)} น. (${fc.label})</h2><small class="mut">${fc.bottlenecks?.peakHour != null ? `มามากสุด ${hh(fc.bottlenecks.peakHour)} น. (${cnt(fc.bottlenecks.peakN)})` : ""}</small></div>
-        <p class="mut">เวลาในช่อง = ค่ากลางถึงห้องยา ยังไม่รวมรอรับยา${quiet ? ` · ${why}` : " · เขียว &lt;75 · เหลือง 75–120 · แดง &gt;120 นาที"}</p>
+        <div class="head"><h2>รายชั่วโมงที่มาลงทะเบียน ${hh(h0)}–${hh(h1)} น. (${fc.label})</h2><small class="mut">${fc.bottlenecks?.peakHour != null ? `มามากสุด ${hh(fc.bottlenecks.peakHour)} น. (${cnt(fc.bottlenecks.peakN)})${fc.bottlenecks.peakFew ? ' <span class="pill warn">ข้อมูลน้อย (&lt;5)</span>' : ""}` : ""}</small></div>
+        <p class="mut">เวลาในช่อง = ค่ากลางถึงห้องยา ยังไม่รวมรอรับยา${isFull ? " · * = ข้อมูลน้อยกว่า 10 ครั้ง" : ""}${quiet ? ` · ${why}` : " · เขียว &lt;75 · เหลือง 75–120 · แดง &gt;120 นาที"}</p>
         <div class="hm-grid">
           ${hours.map(x => `<div class="hm-cell ${heatLevel(quiet ? null : x.regToRx.med)}"><div>${hh(x.h)} น.</div><b>${cnt(x.n)}</b><small>${fmtCompact(x.regToRx, x.n)}</small></div>`).join("")}
         </div>
       </div>`}`;
   } else if (view === "audit") {
+    const qFmt = q => q ? `${f(q.ok)} / ${f(q.missing)} / ${f(q.negative)} / ${f(q.overMax)}` : "—";
+    const qualityCard = isFull ? `<div class="card">
+        <div class="head"><h2>แยกสาเหตุที่ไม่มีเวลาตรวจ (โหมดเลขเต็ม)</h2><span class="pill plain">ครบ / ไม่บันทึก / ติดลบ / เกิน 8 ชม.</span></div>
+        ${table(
+          ["กลุ่มคลินิก", "ซักประวัติ", "แพทย์ตรวจเสร็จ", "ถึงห้องยา (ที่มีใบยา)", "แล็บ", "เอกซเรย์", "เอกซเรย์ไม่ถึง 5 นาที"],
+          J.clinics.filter(x => x.id !== "all").map(x => [
+            unitName(x),
+            qFmt(x.quality?.regToHx),
+            qFmt(x.quality?.regToDr),
+            qFmt(x.quality?.regToRx),
+            qFmt(x.quality?.lab),
+            qFmt(x.quality?.xr),
+            x.xr?.zeroToFour ? passTxt(x.xr.zeroToFour) : "—",
+          ])
+        )}
+        <p class="mut">ตัวเลขในแต่ละช่องเรียงตามลำดับ: มีเวลาปกติ / ไม่ได้บันทึกเวลา / เวลาติดลบ (ผิดลำดับ) / เกิน 8 ชั่วโมง · เอกซเรย์อิงวันลงทะเบียนเนื่องจากตารางไม่มีสิทธิ์อ่านวันที่</p>
+      </div>` : "";
     html = `
       ${capBanner}
       <div class="card">
@@ -835,15 +900,16 @@ function draw() {
           ])
         )}
       </div>
+      ${qualityCard}
       <div class="card">
         <div class="head"><h2>สถานะสิทธิ์ฐานข้อมูลและหลักความเป็นส่วนตัว</h2><span class="pill ${caps.hasTimeCols ? "good" : "warn"}">${caps.hasTimeCols ? "สิทธิ์ครบเต็มรูปแบบ" : "โหมดสิทธิ์พื้นฐาน v1.1.0"}</span></div>
         <p class="mut">• คอลัมน์เวลาซักประวัติ/แพทย์ตรวจเสร็จ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 3 บรรทัด"}</strong><br>
         • วันที่/เวลาห้องแล็บ (<code>lbbk</code>) และคำขอเอกซเรย์ (<code>xryrqt.rqttime</code>): <strong>${caps.hasLabDates && caps.hasXrReq ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์"}</strong><br>
-        • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ซ่อนกลุ่มเล็ก &lt;5 และซ่อนหรือปัดยอดอื่น ("ซ่อน", "ราว") ที่ใช้ลบย้อนหากลุ่มเล็กได้ · ใช้เฉพาะค่ากลาง · P25–P75 · P80</p>
+        • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ${isFull ? "กำลังแสดงโหมดเลขเต็มรายบุคคล (บันทึกประวัติการเข้าดู) · จอรวมและไฟล์ส่งออกยังซ่อนกลุ่ม &lt;5 ตามกติกาเดิม" : 'ซ่อนกลุ่มเล็ก &lt;5 และซ่อนหรือปัดยอดอื่น ("ซ่อน", "ราว") ที่ใช้ลบย้อนหากลุ่มเล็กได้ · ช่องเวลาที่เป็น "—" หรือ "ไม่ถึง 5" อาจหมายถึงไม่มีข้อมูลหรือซ่อนกลุ่มเล็ก'} · ใช้เฉพาะค่ากลาง · P25–P75 · P80</p>
       </div>`;
   }
 
-  $("view").innerHTML = (rough && !tv ? '<p class="mut">ยอดวันนี้ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>' : "") + html;
+  $("view").innerHTML = fullBanner + emptyBanner + (rough && !tv ? '<p class="mut">ยอดวันนี้ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>' : "") + html;
 
   // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่ปุ่มเดิม และจำหน่วยไว้ในที่อยู่หน้าเว็บ เปิดใหม่จึงได้หน่วยเดิม
   const pick = (seg, attr, set) => $(seg)?.querySelectorAll(`button[data-${attr}]`).forEach(btn => {
@@ -877,16 +943,41 @@ function banner() {
 }
 
 async function load() {
+  const full = window.nyflowFull;
+  const wantFull = Boolean(full?.isActive());
   try {
-    const [jRes, dRes] = await Promise.all([
-      fetch("/api/journey", { cache: "no-store" }),
-      fetch("/api/data", { cache: "no-store" }).catch(() => null),
+    let jUrl = wantFull ? "/api/full/journey" : "/api/journey";
+    let dUrl = wantFull ? "/api/full/data" : "/api/data";
+    let [jRes, dRes] = await Promise.all([
+      fetch(jUrl, { cache: "no-store" }),
+      fetch(dUrl, { cache: "no-store" }).catch(() => null),
     ]);
+    if (jRes.status === 401 && wantFull) {
+      full?.expire();
+      jUrl = "/api/journey"; dUrl = "/api/data";
+      [jRes, dRes] = await Promise.all([
+        fetch(jUrl, { cache: "no-store" }),
+        fetch(dUrl, { cache: "no-store" }).catch(() => null),
+      ]);
+    }
     if (!jRes.ok) throw new Error(jRes.status);
     D = await jRes.json();
+    if (D.full) full?.syncSession(D.full); else full?.syncAvailable(D.fullAvailable);
     if (window.nyflowReport) window.nyflowReport.info = D.report;
     // โหลดสแกนไม่ได้ต้องไม่ใช้เลขเก่าต่อ และต้องไม่บอกว่ายังไม่ได้เปิดสแกน
     SCAN = dRes?.ok ? (await dRes.json().catch(() => null))?.scan || null : null;
+    if (D.full) {
+      // โหลดชุดปกปิดไว้สำหรับส่งออกรายงานเท่านั้น เพื่อไม่ให้เลขเต็มหลุดไปใน PDF/CSV/PNG
+      const [pj, pd] = await Promise.all([
+        fetch("/api/journey", { cache: "no-store" }).catch(() => null),
+        fetch("/api/data", { cache: "no-store" }).catch(() => null),
+      ]);
+      D_PUB = pj?.ok ? await pj.json().catch(() => null) : null;
+      SCAN_PUB = pd?.ok ? (await pd.json().catch(() => null))?.scan || null : null;
+    } else {
+      D_PUB = D;
+      SCAN_PUB = SCAN;
+    }
     scanLost = !SCAN;
     offline = false;
   } catch {
@@ -914,22 +1005,81 @@ window.addEventListener("hashchange", () => {
   draw();
 });
 
-$("tToday").addEventListener("click", () => {
-  live = true;
-  $("tToday").setAttribute("aria-pressed", "true");
-  $("tWeek").setAttribute("aria-pressed", "false");
-  draw();
-});
-$("tWeek").addEventListener("click", () => {
-  live = false;
-  $("tToday").setAttribute("aria-pressed", "false");
-  $("tWeek").setAttribute("aria-pressed", "true");
-  draw();
-});
+async function loadCustom(query) {
+  const q = query || window.nyflowPeriod?.query();
+  if (!q) return;
+  const reqId = ++customReq;
+  const full = window.nyflowFull;
+  const wantFull = Boolean(full?.isActive());
+  window.nyflowPeriod?.setBusy(true, "กำลังดึงข้อมูล...");
+  try {
+    let jUrl = wantFull ? `/api/full/period/journey?${q}` : `/api/period/journey?${q}`;
+    let dUrl = wantFull ? `/api/full/period/data?${q}` : `/api/period/data?${q}`;
+    let [jRes, dRes] = await Promise.all([
+      fetch(jUrl, { cache: "no-store" }),
+      fetch(dUrl, { cache: "no-store" }).catch(() => null),
+    ]);
+    if (jRes.status === 401 && wantFull) {
+      full?.expire();
+      jUrl = `/api/period/journey?${q}`; dUrl = `/api/period/data?${q}`;
+      [jRes, dRes] = await Promise.all([
+        fetch(jUrl, { cache: "no-store" }),
+        fetch(dUrl, { cache: "no-store" }).catch(() => null),
+      ]);
+    }
+    const body = await jRes.json().catch(() => ({}));
+    if (reqId !== customReq) return;
+    if (!jRes.ok) {
+      window.nyflowPeriod?.setBusy(false, body.error || "ดึงข้อมูลช่วงที่เลือกไม่ได้", true);
+      return;
+    }
+    CUSTOM = body;
+    if (body.full) full?.syncSession(body.full); else full?.syncAvailable(body.fullAvailable);
+    if (window.nyflowReport && body.report) window.nyflowReport.info = body.report;
+    CUSTOM_SCAN = dRes?.ok ? (await dRes.json().catch(() => null))?.scan || null : null;
+    if (body.full) {
+      const [pj, pd] = await Promise.all([
+        fetch(`/api/period/journey?${q}`, { cache: "no-store" }).catch(() => null),
+        fetch(`/api/period/data?${q}`, { cache: "no-store" }).catch(() => null),
+      ]);
+      if (reqId !== customReq) return;
+      CUSTOM_PUB = pj?.ok ? await pj.json().catch(() => null) : null;
+      CUSTOM_SCAN_PUB = pd?.ok ? (await pd.json().catch(() => null))?.scan || null : null;
+    } else {
+      CUSTOM_PUB = CUSTOM;
+      CUSTOM_SCAN_PUB = CUSTOM_SCAN;
+    }
+    window.nyflowPeriod?.setBusy(false, body.fetchedAt ? `ดึงเมื่อ ${body.fetchedAt.slice(11)} น.` : "");
+    if (scope === "custom") { banner(); draw(); }
+  } catch {
+    if (reqId === customReq) window.nyflowPeriod?.setBusy(false, "ติดต่อเซิร์ฟเวอร์ไม่ได้ ลองใหม่อีกครั้ง", true);
+  }
+}
+
+function setScope(next) {
+  scope = next;
+  $("tToday")?.setAttribute("aria-pressed", String(next === "today"));
+  $("tWeek")?.setAttribute("aria-pressed", String(next === "week"));
+  $("tCustom")?.setAttribute("aria-pressed", String(next === "custom"));
+  if (next === "custom") {
+    window.nyflowPeriod?.show();
+    if (!CUSTOM) loadCustom();
+    else draw();
+  } else {
+    window.nyflowPeriod?.hide();
+    draw();
+  }
+}
+
+$("tToday").addEventListener("click", () => setScope("today"));
+$("tWeek").addEventListener("click", () => setScope("week"));
+$("tCustom")?.addEventListener("click", () => setScope("custom"));
+window.nyflowPeriod?.onSubmit(q => { if (scope !== "custom") setScope("custom"); loadCustom(q); });
 
 $("tvBtn")?.addEventListener("click", draw); // shell.js สลับ class ก่อนแล้ว
 
 view = readHash();
-load();
+window.nyflowFull?.onChange(() => { if (scope === "custom") loadCustom(); load(); });
+Promise.resolve(window.nyflowFull?.ready).finally(() => load());
 setInterval(load, 60000);
 })();

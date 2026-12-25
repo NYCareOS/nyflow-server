@@ -72,6 +72,10 @@ services:
       ER_SCANNER_KEY: ${ER_SCANNER_KEY:-}
       SCAN_ADMINS: ${SCAN_ADMINS:-}
       SCAN_VIEWERS: ${SCAN_VIEWERS:-}
+      # โหมดดูเลขเต็มบน Dashboard (เว้นว่าง = ปิดเป็นค่าเริ่มต้น)
+      FULL_COUNT_ALLOW_VIEW_USER: ${FULL_COUNT_ALLOW_VIEW_USER:-}
+      FULL_COUNT_USERS: ${FULL_COUNT_USERS:-}
+      FULL_COUNT_TTL_MINUTES: ${FULL_COUNT_TTL_MINUTES:-15}
       # อ่านจำนวน "ส่งมาจาก" ของ ER จาก Link ภายในเครื่องนี้
       INTERNAL_ORIGIN_KEY: ${INTERNAL_ORIGIN_KEY:-}
   link-db:

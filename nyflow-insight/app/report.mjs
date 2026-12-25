@@ -51,7 +51,7 @@ export const addDays = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 864
 
 /** q(sql, params) ต้องโยน error ที่ fatal=true เมื่อการเชื่อมต่อหลุด ส่วนอื่นถือว่าขาดเฉพาะข้อนั้น
  *  before: รายงานของช่วงที่จบก่อน from พอดี ซึ่งแสดงอยู่อีกแท็บ (ผู้ป่วยในสิ้นช่วงนั้น = ต้นช่วงนี้ คนดูจึงรู้แล้ว) */
-export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null) {
+export async function buildReportWithFull(q, from, to, wards, onSkip = () => {}, before = null) {
   const r = {}, missing = [];
   for (const [k, sql] of Object.entries(SQL)) {
     try {
@@ -66,10 +66,13 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}, before 
   const blank = () => ({ n: 0, day: days.map(() => 0), hr: Array(24).fill(0) });
   const g = { all: blank(), other: blank() };
   ORDER.forEach(c => (g[c] = blank()));
+  let outOfRange = 0;
   for (const x of r.visits) {
-    const n = Number(x.n);
-    for (const k of ["all", ORDER.includes(x.c) ? x.c : "other"]) { g[k].n += n; g[k].day[days.indexOf(x.d)] += n; g[k].hr[x.h] += n; }
+    const n = Number(x.n), di = days.indexOf(x.d), hi = Number(x.h);
+    if (di < 0 || !Number.isInteger(hi) || hi < 0 || hi > 23) { outOfRange += n; continue; }
+    for (const k of ["all", ORDER.includes(x.c) ? x.c : "other"]) { g[k].n += n; g[k].day[di] += n; g[k].hr[hi] += n; }
   }
+  if (outOfRange > 0) onSkip("day_range", { code: "OUT_OF_RANGE" });
   const raw = { all: g.all.n, opd: g["10100"].n, er: g["20100"].n };
   const clin = [["all", "ทุกหน่วย"], ...ORDER.map(c => [c, CLINICS[c]]), ["other", "หน่วยอื่นรวมกัน"]]
     .map(([id, label]) => ({ id, label, n: g[id].n, day: g[id].day, hr: g[id].hr }));
@@ -95,7 +98,7 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}, before 
   }
   const one = k => r[k] && { v: Number(r[k][0].v), r: Number(r[k][0].r), t: Number(r[k][0].t ?? 0) };
   // ยอดต้องกระทบกัน ถ้าไม่ตรงหน้าเว็บจะเตือน
-  const checks = [out && sum(Object.values(out).flat()) === raw.all, appt && sum(appt.map(x => x[1])) === raw.all, er && sum(er.flatMap(x => x.slice(1))) === raw.er];
+  const checks = [outOfRange === 0, out && sum(Object.values(out).flat()) === raw.all, appt && sum(appt.map(x => x[1])) === raw.all, er && sum(er.flatMap(x => x.slice(1))) === raw.er];
   // จากตรงนี้ไปส่งออกเฉพาะเลขที่ซ่อนกลุ่มเล็กแล้ว: กลุ่ม 1-4 ทุกช่องต้องมีจำนวนอื่นที่เป็นไปได้โดยทุกเลขที่แสดงยังเหมือนเดิม
   // put: ช่องที่แสดง เลข pri น้อยยอมซ่อนก่อน, S.cell ที่ไม่มี pri: ไม่แสดง แต่คำนวณได้จากช่องอื่นจึงต้องปกป้องด้วย
   const S = new Suppressor(), wait = r.wait && bands(r.wait, 5), put = (k, v, pri = 0) => S.cell(k, v, { pri });
@@ -115,10 +118,11 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}, before 
     row(S.cell("out.OTHER.n", sum(out.OTHER)), "out.OTHER", out.OTHER, 1);
     line("out.OTHER.n", ...ids.filter(i => i !== "10100" && i !== "20100").map(i => `${i}.n`));
   }
+  const erIn15 = er && sum(er.map(x => x[1] + x[2]));
   if (er) {
     er.forEach(([, ...a], i) => row(put(`er.${i}.n`, sum(a), 2), `er.${i}`, a, 1));
-    const band = (...b) => er.flatMap((_, i) => b.map(j => `er.${i}.${j}`)), in15 = sum(er.map(x => x[1] + x[2]));
-    line("20100.n", ...er.map((_, i) => `er.${i}.n`)); row("20100.n", "er15", [in15, raw.er - in15], 2);
+    const band = (...b) => er.flatMap((_, i) => b.map(j => `er.${i}.${j}`));
+    line("20100.n", ...er.map((_, i) => `er.${i}.n`)); row("20100.n", "er15", [erIn15, raw.er - erIn15], 2);
     line("er15.0", ...band(0, 1)); line("er15.1", ...band(2, 3));
   }
   if (appt) {
@@ -127,7 +131,13 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}, before 
     line("appt.n", ...appt.map((_, i) => `appt.${i}.0`));
   }
   // บางส่วนของยอด: ส่วนที่เหลือก็เป็นกลุ่มที่ลบหาได้ (free = แค่กันไม่ให้ส่วนย่อยเกินยอด)
-  const within = (total, part, free) => { const n = S.cells.get(total).v - S.cells.get(part).v; if (n >= 0) line(total, part, S.cell(`${total}-${part}`, n, { free })); };
+  let withinMismatch = false;
+  const within = (total, part, free) => {
+    const n = S.cells.get(total).v - S.cells.get(part).v;
+    if (n >= 0) line(total, part, S.cell(`${total}-${part}`, n, { free }));
+    else { withinMismatch = true; onSkip("within_overflow", { code: "PART_GT_TOTAL" }); }
+  };
+  let beds = [];
   if (ward) {
     // ยอดต้นช่วง + รับใหม่ = ยอดปลายช่วง + จำหน่าย
     const old = before?.ward && before.until === addDays(from, -1) ? before.ward : null;
@@ -137,26 +147,32 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}, before 
       bed(`${k}.n`, n, 2); bed(`${k}.a`, a); bed(`${k}.d`, d); seen(`${k}.s`, ward.start[i], old?.rows.find(w => w[0] === ward.rows[i][0])?.[1]); seen(`${k}.t`, n + d);
       line(`${k}.t`, `${k}.s`, `${k}.a`); line(`${k}.t`, `${k}.n`, `${k}.d`);
     });
-    const beds = ward.rows.flatMap((w, i) => w[2] ? [i] : []);
+    beds = ward.rows.flatMap((w, i) => w[2] ? [i] : []);
     line(bed("w.used", sum(beds.map(i => ward.rows[i][1])), 3), ...beds.map(i => `w.${i}.n`));
     if (old) line(seen("w.usedStart", sum(beds.map(i => ward.start[i])), old.used), ...beds.map(i => `w.${i}.s`));
     bed("w.none", ward.none, 1); bed("w.noneOld", ward.noneOld); bed("w.other", ward.other); within("w.none", "w.noneOld");
   }
+  const sharedRaw = {};
   for (const k of ["lab", "xr", "img", "rx", "cash", "dent"]) {
     const x = one(k);
+    sharedRaw[k] = x;
     if (!x) continue;
     put(`${k}.v`, x.v, 3); put(`${k}.r`, x.r, 3); put(`${k}.t`, x.t, 1);
     within("all.n", `${k}.v`, true);
     if (k === "dent") line("40100.n", "dent.v"); else within(`${k}.r`, `${k}.v`, true);
     if (k !== "xr") within(`${k}.${k === "rx" || k === "dent" ? "v" : "r"}`, `${k}.t`); // rx, dent นับความคืบหน้าเป็นครั้งที่มา ที่เหลือนับเป็นรายการ
   }
+  if (withinMismatch) checks.push(false);
+  const balanced = checks.includes(false) ? false : checks.some(x => x !== true) ? null : true; // null = มีข้อที่ตรวจไม่ได้ ห้ามถือว่าตรง
+  const empty = raw.all === 0;
   await S.secure();
   const safe = k => S.out(k), get = (k, n) => Array.from({ length: n }, (_, i) => safe(`${k}.${i}`));
   const shared = k => r[k] && { v: safe(`${k}.v`), r: safe(`${k}.r`), t: safe(`${k}.t`) };
-  return {
+  const until = addDays(to, -1);
+  const masked = {
     total: { wait: wait && safe("wait.n"), appt: appt && safe("appt.n") },
     er15: er && get("er15", 2),
-    from, until: addDays(to, -1), days, wait: wait && get("wait", 5),
+    from, until, days, wait: wait && get("wait", 5),
     clin: clin.map(c => ({ id: c.id, label: c.label, n: safe(`${c.id}.n`), day: get(`${c.id}.day`, days.length), hr: get(`${c.id}.hr`, 24) })),
     out: out && Object.fromEntries(Object.keys(out).map(k => [k, get(`out.${k}`, 5)])),
     er: er && er.map(([k], i) => [k, safe(`er.${i}.n`), ...get(`er.${i}`, 4)]),
@@ -164,8 +180,26 @@ export async function buildReport(q, from, to, wards, onSkip = () => {}, before 
     lab: shared("lab"), xr: shared("xr"), img: shared("img"), rx: shared("rx"), cash: shared("cash"), dent: shared("dent"),
     ward: ward && { used: safe("w.used"), none: safe("w.none"), noneOld: safe("w.noneOld"), other: safe("w.other"),
       rows: ward.rows.map(([label, , beds], i) => [label, safe(`w.${i}.n`), beds, safe(`w.${i}.a`), safe(`w.${i}.d`)]) },
-    missing, balanced: checks.includes(false) ? false : checks.some(x => x !== true) ? null : true, // null = มีข้อที่ตรวจไม่ได้ ห้ามถือว่าตรง
+    missing, balanced, empty,
   };
+  const full = {
+    total: { wait: wait && sum(wait), appt: appt && sum(appt.map(x => x[0])) },
+    er15: er && [erIn15, Math.max(0, raw.er - erIn15)],
+    from, until, days, wait: wait && [...wait],
+    clin: clin.map(c => ({ id: c.id, label: c.label, n: c.n, day: [...c.day], hr: [...c.hr] })),
+    out: out && Object.fromEntries(Object.keys(out).map(k => [k, [...out[k]]])),
+    er: er && er.map(([k, ...a]) => [k, sum(a), ...a]),
+    appt: appt && appt.map(([a, n], i) => [g.all.day[i], a, Math.max(0, n - a)]),
+    lab: sharedRaw.lab, xr: sharedRaw.xr, img: sharedRaw.img, rx: sharedRaw.rx, cash: sharedRaw.cash, dent: sharedRaw.dent,
+    ward: ward && { used: sum(beds.map(i => ward.rows[i][1])), none: ward.none, noneOld: ward.noneOld, other: ward.other,
+      rows: ward.rows.map(([label, n, cap, a, d]) => [label, n, cap, a, d]) },
+    missing: [...missing], balanced, empty, full: true, rounded: false, dayRounded: false,
+  };
+  return { masked, full };
+}
+
+export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null) {
+  return (await buildReportWithFull(q, from, to, wards, onSkip, before)).masked;
 }
 
 /** ด่านสุดท้ายก่อนเก็บหรือส่งออก: ยอมเฉพาะจำนวนเต็มขนาดเล็ก วันเวลา และคำที่ระบบกำหนดเองเท่านั้น */

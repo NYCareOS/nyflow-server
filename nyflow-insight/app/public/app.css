@@ -648,3 +648,31 @@ body.cmp :is(.tb-group, .tb-pill.target) { display: none; } /* หน้าน�
   #report .rep-claim { font-weight: 700; color: var(--amber); }
   #report .rep-notes { display: grid; grid-template-columns: 1fr 1fr; gap: 0 22px; font-size: 9pt; }
 }
+
+/* โหมดเลขเต็มสำหรับผู้มีสิทธิ์รายบุคคล */
+.full-slot { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.full-btn { border-color: var(--brand); color: var(--brand); font-weight: 600; }
+.full-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: var(--amber-soft); border: 1px solid var(--amber-line); color: var(--amber); font-size: 13px; }
+.full-pill small { font-weight: 500; opacity: .88; }
+.full-out { border-color: var(--amber-line); color: var(--amber); }
+.full-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: var(--amber-soft); border: 1px solid var(--amber-line); color: var(--amber); font-size: 14px; }
+.full-banner strong { color: var(--navy); }
+.full-modal { position: fixed; inset: 0; z-index: 60; background: rgba(16, 46, 66, 0.55); display: grid; place-items: center; padding: 16px; }
+.full-dialog { width: min(440px, 100%); background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 18px 44px rgba(16, 46, 66, 0.25); display: grid; gap: 12px; }
+.full-dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.full-dlg-head h2 { margin: 0; font-size: 18px; color: var(--navy); }
+.full-x { border: 0; background: none; font-size: 18px; cursor: pointer; color: var(--mut); min-width: 36px; min-height: 36px; border-radius: 8px; }
+.full-dialog form { display: grid; gap: 12px; }
+.full-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+body.tv .full-slot, body.tv .full-banner, body.tv .period-bar, body.cmp .period-bar { display: none; }
+@media print { .full-slot, .full-banner, .full-modal, .period-bar { display: none !important; } }
+
+/* แถบเลือกวันที่ / เดือน */
+.period-bar { margin: 0 0 12px; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.period-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.p-month-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.p-month-wrap[hidden], .p-fld[hidden] { display: none; }
+.p-fld { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.p-fld input, .p-fld select { font: inherit; font-weight: 500; padding: 5px 9px; min-height: 36px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+.p-status { font-size: 13px; }
+.p-status.p-err { color: var(--red); font-weight: 600; }
