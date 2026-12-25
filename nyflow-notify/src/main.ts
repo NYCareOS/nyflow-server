@@ -5,6 +5,7 @@ import { SimulatedProviderAdapter, type ProviderAdapter } from "./outboxWorker.j
 import { SandboxWebhookAdapter, relayHeartbeatUrl } from "./sandboxAdapter.js";
 import { NyflowServerCollector } from "./collectors.js";
 import { NotifyScheduler } from "./scheduler.js";
+import { LineAckSync } from "./lineAcks.js";
 import { NotifyApiService } from "./api.js";
 import { createNotifyHttpServer, createTokenResolver, type TokenActorEntry } from "./httpServer.js";
 import type { AlertRule, NotificationRoute, NotifyLogger } from "./types.js";
@@ -188,11 +189,13 @@ async function bootstrap(): Promise<void> {
 
   const sandboxUrl = process.env.SANDBOX_WEBHOOK_URL;
   const adapterMode: "mock" | "sandbox" = sandboxUrl ? "sandbox" : "mock";
+  const lineAck = process.env.NOTIFY_LINE_ACK === "true";
   const adapter: ProviderAdapter = sandboxUrl
     ? new SandboxWebhookAdapter({
         store,
         endpointUrl: sandboxUrl,
         bearerToken: process.env.SANDBOX_WEBHOOK_TOKEN,
+        lineAck,
         allowLocalHttp: process.env.SANDBOX_ALLOW_LOCAL_HTTP === "true",
         allowLanHttp: process.env.SANDBOX_ALLOW_LAN_HTTP === "true",
       })
@@ -231,6 +234,9 @@ async function bootstrap(): Promise<void> {
   });
 
   const api = new NotifyApiService(store, adapter);
+  const acksUrl = lineAck ? relayHeartbeatUrl(sandboxUrl, relayAllow, "/acks") : null;
+  const lineAcks = acksUrl && relayToken ? new LineAckSync({ api, store, url: acksUrl, token: relayToken, logger }) : null;
+  if (lineAck && !lineAcks) logger.warn("line_acks", { state: "no_relay" });
   const dashboardStripKey = process.env.INTERNAL_ALERTS_KEY;
   // An accidentally duplicated service key must never grant the dashboard console privileges.
   const resolveActor = createTokenResolver(parseTokensFromEnv().filter((e) => e.token !== dashboardStripKey));
@@ -246,6 +252,7 @@ async function bootstrap(): Promise<void> {
   server.listen(port, host, () => {
     logger.info("nyflow_notify_started", { host, port, adapterMode });
     scheduler.start();
+    lineAcks?.start();
   });
 
   let shuttingDown = false;
@@ -253,9 +260,10 @@ async function bootstrap(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     scheduler.stop();
+    lineAcks?.stop();
     server.close();
     // Docker kills the container after 10 s; anything still unsaved then shows as "unknown" next start.
-    await Promise.race([scheduler.drain(), new Promise((resolve) => setTimeout(resolve, 9_000))]);
+    await Promise.race([Promise.all([scheduler.drain(), lineAcks?.drain()]), new Promise((resolve) => setTimeout(resolve, 9_000))]);
     if (pool) await pool.end();
     process.exit(0);
   };

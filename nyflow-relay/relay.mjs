@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "0.3.1";
+export const VERSION = "0.4.0";
 const DEFAULT_MOPH_URL = "https://morpromt2f.moph.go.th/api/notify/send";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_CHARS = 1900;
@@ -187,6 +187,7 @@ export function readConfig(env = process.env) {
     // เฝ้า Notify: เงียบเกินกี่นาทีจึงแจ้งกลุ่มไหน ไม่ตั้งค่า = ไม่เฝ้า
     watchRef,
     watchSilentMs: watchMin * 60_000,
+    ack: readAck(env, allowLocalMoph),
     env,
   };
 }
@@ -196,6 +197,65 @@ function keysFor(config, ref) {
   const clientKey = config.env[`MOPH_CLIENT_KEY_${suffix}`];
   const secretKey = config.env[`MOPH_SECRET_KEY_${suffix}`];
   return clientKey && secretKey ? { clientKey, secretKey } : null;
+}
+
+const ACK_SCOPES = ["IPD", "INFRA"];
+const ACK_EVENTS = new Set(["OPENED", "REMINDER", "ESCALATED"]);
+const ACK_LINK_MS = 24 * 3_600_000;
+const INVITE_MS = 7 * 86_400_000;
+
+/** ปุ่มรับทราบใน LINE: ต้องตั้งครบทั้งสามค่า ไม่ตั้งเลย = ไม่มีปุ่ม */
+function readAck(env, allowLocal) {
+  const [url, liffId, secret] = ["ACK_URL", "ACK_LIFF_ID", "ACK_SECRET"].map((k) => (env[k] || "").trim());
+  if (!url && !liffId && !secret) return null;
+  if (!URL.canParse(url) || !/^\d+-[A-Za-z0-9_-]+$/.test(liffId) || secret.length < 32) throw new Error("ACK_URL, ACK_LIFF_ID และ ACK_SECRET (ยาวอย่างน้อย 32 ตัว) ต้องตั้งให้ครบ");
+  const u = new URL(url);
+  if (u.protocol !== "https:" && !(allowLocal && u.protocol === "http:" && isLocalHost(u.hostname))) throw new Error("ACK_URL ต้องเป็น https");
+  return { origin: u.origin, liffId, secret };
+}
+
+function signedToken(secret, purpose, data) {
+  const body = Buffer.from(JSON.stringify(data)).toString("base64url");
+  return `${body}.${crypto.createHmac("sha256", secret).update(`${purpose}.${body}`).digest("base64url")}`;
+}
+const liffLink = (ack, name, token) => `https://liff.line.me/${ack.liffId}?${name}=${token}`;
+
+/** ลิงก์ลงทะเบียนใช้ได้คนเดียว ครั้งเดียว ภายใน 7 วัน ชื่อและหน่วยเซ็นกำกับไว้ แก้เองไม่ได้ */
+export function inviteLink(ack, name, scopes, now = Date.now()) {
+  const n = String(name || "").trim();
+  if (!n || n.length > 60 || /[<>\n]|\d{5}/.test(n)) throw new Error("ชื่อต้องยาว 1-60 ตัว และไม่มีเลขยาว");
+  const s = [...new Set(scopes)];
+  if (!s.length || s.some((x) => !ACK_SCOPES.includes(x))) throw new Error(`หน่วยต้องเป็น ${ACK_SCOPES.join(" หรือ ")}`);
+  return liffLink(ack, "join", signedToken(ack.secret, "invite", { id: crypto.randomUUID(), n, s: s.join(","), exp: now + INVITE_MS }));
+}
+
+/** การ์ด LINE ที่มีปุ่มรับทราบ หรือ null เมื่อเรื่องนี้ไม่ต้องมีคนรับทราบ */
+export function ackCard(ack, body, text, now = Date.now()) {
+  if (!ack || !ACK_SCOPES.includes(body.ack_scope) || !ACK_EVENTS.has(body.event_type) || !/^[0-9a-f-]{36}$/i.test(body.incident_id || "")) return null;
+  const uri = liffLink(ack, "t", signedToken(ack.secret, "ack", { i: body.incident_id, s: body.ack_scope, iat: now, exp: now + ACK_LINK_MS }));
+  return {
+    type: "flex",
+    altText: text.slice(0, 400),
+    contents: {
+      type: "bubble",
+      body: { type: "box", layout: "vertical", contents: [{ type: "text", text, wrap: true }] },
+      footer: { type: "box", layout: "vertical", contents: [{ type: "button", style: "primary", action: { type: "uri", label: "รับทราบ", uri } }] },
+    },
+  };
+}
+
+/** เครื่องนี้เป็นฝ่ายออกไปหาหน้ารับทราบเสมอ หน้านั้นติดต่อเข้ามาไม่ได้ */
+export async function callAckSite(config, method, pathname, body, fetchImpl = globalThis.fetch) {
+  const { origin, secret } = config.ack;
+  const res = await fetchImpl(`${origin}${pathname}`, {
+    method,
+    redirect: "manual",
+    headers: { authorization: `Bearer ${crypto.createHmac("sha256", secret).update("nyflow-ack.relay").digest("hex")}`, "content-type": "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(config.mophTimeoutMs),
+  });
+  if (!res.ok) throw Object.assign(new Error("ack_site_refused"), { detail: `ack_site_${res.status}` });
+  return res.json();
 }
 
 export function configuredRefs(config) {
@@ -421,6 +481,7 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
   };
   let windowStart = Date.now();
   let windowCount = 0;
+  let ackProblem = ""; // Notify ถามทุก 10 วินาที จึงบันทึกเฉพาะเมื่อปัญหาเปลี่ยน
 
   const server = http.createServer(async (req, res) => {
     const ip = clientIp(req);
@@ -433,10 +494,11 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
         mode: config.dryRun ? "dry_run" : "live",
         moph_host: new URL(config.mophUrl).host,
         routes_with_keys: configuredRefs(config),
+        ack_button: Boolean(config.ack),
       });
     }
-    if (url.pathname !== "/send" && url.pathname !== "/heartbeat") return reply(res, 404, { error: "not_found" });
-    if (req.method !== "POST") return reply(res, 405, { error: "method_not_allowed" });
+    if (!["/send", "/heartbeat", "/acks", "/acks/done"].includes(url.pathname)) return reply(res, 404, { error: "not_found" });
+    if (req.method !== (url.pathname === "/acks" ? "GET" : "POST")) return reply(res, 405, { error: "method_not_allowed" });
     if (config.allowFrom.length && !config.allowFrom.includes(ip)) {
       log("blocked_source", { ip });
       return reply(res, 403, { error: "source_not_allowed" });
@@ -449,6 +511,20 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
     if (url.pathname === "/heartbeat") {
       watch.beat();
       return reply(res, 200, { ok: true, watching: Boolean(config.watchRef), dry_run: config.dryRun });
+    }
+
+    if (url.pathname.startsWith("/acks")) {
+      if (!config.ack) return reply(res, 200, { enabled: false, acks: [] });
+      try {
+        if (req.method === "GET") return reply(res, 200, { enabled: true, acks: (await callAckSite(config, "GET", "/relay/acks", null, fetchImpl)).acks });
+        await callAckSite(config, "POST", "/relay/done", JSON.parse(await readBody(req)), fetchImpl);
+        return reply(res, 200, { ok: true });
+      } catch (err) {
+        const detail = err?.detail || "ack_site_unreachable";
+        if (detail !== ackProblem) log("ack_site_problem", { detail });
+        ackProblem = detail;
+        return reply(res, 502, { error: detail });
+      }
     }
 
     const now = Date.now();
@@ -479,9 +555,9 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
       log("blocked_privacy", { ...meta, pattern: hit });
       return reply(res, 422, { error: `forbidden_pattern:${hit}` });
     }
-    const card = body.flex !== undefined ? body.flex : null;
-    if (card !== null) {
-      const flexCheck = validateFlexCard(card);
+    const incomingFlex = body.flex !== undefined ? body.flex : null;
+    if (incomingFlex !== null) {
+      const flexCheck = validateFlexCard(incomingFlex);
       if (!flexCheck.ok) {
         log(flexCheck.error.startsWith("forbidden_pattern:") ? "blocked_privacy" : "bad_flex_card", { ...meta, error: flexCheck.error });
         return reply(res, 422, { error: flexCheck.error });
@@ -519,10 +595,11 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
       log("state_save_failed", meta);
       return reply(res, 503, { error: "relay_state_unavailable" }); // จำไม่ได้ว่าส่ง = ไม่ส่ง
     }
+    const card = ackCard(config.ack, body, text) || incomingFlex;
     let result = await sendToMoph(config, keys, card || text, fetchImpl);
     if (card && result.kind === "rejected") {
       log("card_refused", { ...meta, detail: result.detail });
-      result = await sendToMoph(config, keys, text, fetchImpl);
+      result = await sendToMoph(config, keys, text, fetchImpl); // ปุ่มมีปัญหา แต่คำเตือนต้องไปถึง
     }
     if (result.kind === "ok") {
       const id = `relay-${crypto.randomUUID()}`;
@@ -564,6 +641,21 @@ if (isMain) {
   } catch (err) {
     console.error(`ตั้งค่าไม่ครบ: ${err.message}`);
     process.exit(1);
+  }
+  const [command, ...args] = process.argv.slice(2);
+  if (command) {
+    // คำสั่งของ IT: invite "ชื่อ" IPD|INFRA, people, revoke <รหัส>
+    try {
+      if (!config.ack) throw new Error("ยังไม่ได้ตั้งค่า ACK_URL, ACK_LIFF_ID และ ACK_SECRET");
+      if (command === "invite") console.log(`ส่งลิงก์นี้ให้เจ้าตัวทางแชทส่วนตัวเท่านั้น ใช้ได้ครั้งเดียวใน 7 วัน\n${inviteLink(config.ack, args[0], args.slice(1))}`);
+      else if (command === "people") for (const p of (await callAckSite(config, "GET", "/relay/people")).people) console.log(`${p.id}  ${p.scopes}  ${p.name}`);
+      else if (command === "revoke") console.log((await callAckSite(config, "POST", "/relay/revoke", { id: args[0] })).revoked ? "ยกเลิกสิทธิ์แล้ว" : "ไม่พบรหัสนี้");
+      else throw new Error('คำสั่งที่ใช้ได้: invite "ชื่อ" IPD | people | revoke <รหัส>');
+      process.exit(0);
+    } catch (err) {
+      console.error(err.detail || err.message);
+      process.exit(1);
+    }
   }
   let relay;
   try {

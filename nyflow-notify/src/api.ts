@@ -92,7 +92,7 @@ export class NotifyApiService {
   async listIncidents(
     actor: Actor,
     filter?: IncidentFilter,
-  ): Promise<ApiResponse<readonly AlertIncident[]>> {
+  ): Promise<ApiResponse<readonly (AlertIncident & { readonly acknowledged_by: string | null })[]>> {
     const auth = authorize(actor, "incidents:read");
     if (!auth.allowed) return { status: 403, error: auth.reason };
 
@@ -112,7 +112,12 @@ export class NotifyApiService {
       }
       return true;
     });
-    return { status: 200, data: filtered.map(publicIncident) };
+    const acked = filtered.filter((i) => i.acknowledged_at).map((i) => i.id);
+    const first = new Map<string, string>();
+    for (const a of await this.store.listAcknowledgements(acked)) {
+      if (!first.has(a.incident_id)) first.set(a.incident_id, a.actor_id);
+    }
+    return { status: 200, data: filtered.map((i) => ({ ...publicIncident(i), acknowledged_by: first.get(i.id) ?? null })) };
   }
 
   async getAlertStrip(

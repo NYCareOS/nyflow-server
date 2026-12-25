@@ -1,0 +1,226 @@
+// หน้ารับทราบ NYFlow: คนกดปุ่มใน LINE แล้วยืนยันตัวที่นี่ เครื่องช่วยส่ง (nyflow-relay) เป็นฝ่ายมาดึงผล
+// หน้านี้ติดต่อเข้าโรงพยาบาลไม่ได้ ไม่มีข้อมูลผู้ป่วย และไม่รับข้อความที่คนพิมพ์
+import { PAGE, APP_JS, CSS } from "./page.js";
+
+const VERIFY_URL = "https://api.line.me/oauth2/v2.1/verify";
+const LINE_ISSUER = "https://access.line.me";
+const KEEP_MS = 30 * 86_400_000;
+const CLOCK_SLACK_MS = 120_000; // นาฬิกาเครื่องช่วยส่งกับที่นี่ต่างกันได้เล็กน้อย
+const enc = new TextEncoder();
+
+export const SCOPES = {
+  IPD: { unit: "หอผู้ป่วยใน", title: "เตียงใกล้เต็ม" },
+  INFRA: { unit: "อุปกรณ์และระบบ", title: "อุปกรณ์หรือแหล่งข้อมูลขัดข้อง" },
+};
+
+class Fail extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+  }
+}
+
+const HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+};
+const json = (body, status = 200) => Response.json(body, { status, headers: HEADERS });
+const file = (body, type) =>
+  new Response(body, {
+    headers: {
+      ...HEADERS,
+      "content-type": `${type}; charset=utf-8`,
+      "content-security-policy":
+        "default-src 'none'; script-src 'self' https://static.line-scdn.net; style-src 'self'; connect-src 'self' https://*.line.me https://*.line-scdn.net; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    },
+  });
+
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const sha256 = async (text) => hex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+const hmacKey = (secret, use) => crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [use]);
+function fromB64url(s) {
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+function settings(env) {
+  const liffId = String(env.LIFF_ID || "").trim();
+  const channelId = String(env.LINE_LOGIN_CHANNEL_ID || "").trim();
+  const secret = String(env.ACK_SECRET || "");
+  if (!/^\d+-[A-Za-z0-9_-]+$/.test(liffId) || !/^\d+$/.test(channelId) || secret.length < 32) throw new Fail(503, "not_configured");
+  return { liffId, channelId, secret };
+}
+
+/** ลิงก์ที่เครื่องช่วยส่งเซ็นไว้ ตรวจก่อนทุกอย่าง คนนอกจึงใช้หน้านี้ยิงไป LINE หรือฐานข้อมูลไม่ได้ */
+async function openToken(secret, purpose, token, now) {
+  const m = /^([A-Za-z0-9_-]{1,900})\.([A-Za-z0-9_-]{43})$/.exec(typeof token === "string" ? token : "");
+  if (!m) throw new Fail(400, "bad_link");
+  const good = await crypto.subtle.verify("HMAC", await hmacKey(secret, "verify"), fromB64url(m[2]), enc.encode(`${purpose}.${m[1]}`));
+  if (!good) throw new Fail(400, "bad_link");
+  const data = JSON.parse(new TextDecoder().decode(fromB64url(m[1])));
+  if (!(data.exp > now)) throw new Fail(410, "link_expired");
+  return data;
+}
+
+async function isRelay(request, secret) {
+  const sig = /^Bearer ([0-9a-f]{64})$/.exec(request.headers.get("authorization") || "")?.[1];
+  if (!sig) return false;
+  const raw = Uint8Array.from(sig.match(/../g), (h) => parseInt(h, 16));
+  return crypto.subtle.verify("HMAC", await hmacKey(secret, "verify"), raw, enc.encode("nyflow-ack.relay"));
+}
+
+async function whoIs(idToken, channelId, fetcher, now) {
+  if (typeof idToken !== "string" || idToken.length > 6000 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(idToken)) throw new Fail(401, "login_again");
+  let res;
+  let claims;
+  try {
+    res = await fetcher(VERIFY_URL, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+      body: new URLSearchParams({ id_token: idToken, client_id: channelId }),
+    });
+    claims = await res.json();
+  } catch {
+    throw new Fail(503, "line_unavailable");
+  }
+  if (res.status === 400 || res.status === 401) throw new Fail(401, "login_again");
+  if (!res.ok) throw new Fail(503, "line_unavailable");
+  if (claims?.iss !== LINE_ISSUER || claims.aud !== channelId || !/^U[0-9a-f]{32}$/.test(claims.sub) || !(claims.exp * 1000 > now)) throw new Fail(401, "login_again");
+  return sha256(`${channelId}:${claims.sub}`);
+}
+
+async function readJson(request) {
+  const text = await request.text();
+  if (text.length > 65_536) throw new Fail(413, "too_large");
+  try {
+    const body = JSON.parse(text);
+    if (body && typeof body === "object" && !Array.isArray(body)) return body;
+  } catch {
+    // ตอบแบบเดียวกันด้านล่าง
+  }
+  throw new Fail(400, "bad_request");
+}
+
+const personOf = (db, subject) => db.prepare("SELECT id, name, scopes FROM people WHERE subject_hash = ? AND revoked_at IS NULL").bind(subject).first();
+
+/** สถานะของเหตุการณ์สำหรับคนนี้ เห็นชื่อผู้กดเฉพาะคนที่มีสิทธิ์ในหน่วยเดียวกัน */
+async function eventView(db, event, person) {
+  const scope = SCOPES[event.s];
+  const allowed = Boolean(person && person.scopes.split(",").includes(event.s));
+  const view = { title: scope.title, unit: scope.unit, sent_at: event.iat, registered: Boolean(person), allowed };
+  if (!person) return view;
+  view.me = person.name;
+  if (!allowed) return view;
+  const rows = (
+    await db
+      .prepare("SELECT a.person_id, a.pressed_at, a.result, p.name FROM acks a JOIN people p ON p.id = a.person_id WHERE a.incident_id = ? ORDER BY a.pressed_at")
+      .bind(event.i)
+      .all()
+  ).results;
+  // การกดนับเฉพาะข้อความที่ส่งก่อนกด ข้อความเตือนรอบใหม่กดได้อีก
+  const mine = rows.find((r) => r.person_id === person.id && r.pressed_at + CLOCK_SLACK_MS >= event.iat);
+  const first = rows.find((r) => r.result === "ok");
+  if (mine) view.mine = { at: mine.pressed_at, result: mine.result };
+  if (first) view.first = { name: first.name, at: first.pressed_at };
+  return view;
+}
+
+async function publicApi(path, request, env, cfg, fetcher, now) {
+  const origin = request.headers.get("origin");
+  if (origin && origin !== new URL(request.url).origin) throw new Fail(403, "forbidden");
+  const body = await readJson(request);
+  const db = env.DB;
+
+  if (path === "/api/join") {
+    const invite = await openToken(cfg.secret, "invite", body.token, now);
+    const subject = await whoIs(body.idToken, cfg.channelId, fetcher, now);
+    const used = await db.prepare("SELECT subject_hash, revoked_at FROM people WHERE id = ?").bind(invite.id).first();
+    if (used && (used.subject_hash !== subject || used.revoked_at)) throw new Fail(409, "invite_used");
+    if (!used) {
+      try {
+        // คำเชิญใหม่แทนอันเดิมของคนเดียวกัน เช่น ย้ายหน่วย
+        await db.batch([
+          db.prepare("UPDATE people SET revoked_at = ? WHERE subject_hash = ? AND revoked_at IS NULL").bind(now, subject),
+          db.prepare("INSERT INTO people (id, subject_hash, name, scopes, created_at) VALUES (?, ?, ?, ?, ?)").bind(invite.id, subject, invite.n, invite.s, now),
+        ]);
+      } catch {
+        throw new Fail(409, "invite_used"); // สองคนเปิดคำเชิญเดียวกันพร้อมกัน
+      }
+    }
+    return json({ name: invite.n, units: invite.s.split(",").map((s) => SCOPES[s].unit) });
+  }
+
+  const event = await openToken(cfg.secret, "ack", body.token, now);
+  const person = await personOf(db, await whoIs(body.idToken, cfg.channelId, fetcher, now));
+  if (path === "/api/ack") {
+    if (!person) throw new Fail(403, "not_registered");
+    if (!person.scopes.split(",").includes(event.s)) throw new Fail(403, "not_your_unit");
+    await db
+      .prepare(
+        `INSERT INTO acks (incident_id, person_id, scope, pressed_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (incident_id, person_id) DO UPDATE SET pressed_at = ?4, result = 'waiting', done_at = NULL
+         WHERE acks.pressed_at + ${CLOCK_SLACK_MS} < ?5`,
+      )
+      .bind(event.i, person.id, event.s, now, event.iat)
+      .run();
+  }
+  return json(await eventView(db, event, person));
+}
+
+async function relayApi(path, request, env, now) {
+  const db = env.DB;
+  if (path === "/relay/acks" && request.method === "GET") {
+    const rows = await db
+      .prepare(
+        "SELECT a.incident_id, a.person_id, a.scope, a.pressed_at, p.name FROM acks a JOIN people p ON p.id = a.person_id WHERE a.result = 'waiting' AND p.revoked_at IS NULL ORDER BY a.pressed_at LIMIT 50",
+      )
+      .all();
+    return json({ acks: rows.results });
+  }
+  if (path === "/relay/people" && request.method === "GET") {
+    return json({ people: (await db.prepare("SELECT id, name, scopes, created_at FROM people WHERE revoked_at IS NULL ORDER BY created_at").all()).results });
+  }
+  if (request.method !== "POST") throw new Fail(405, "method_not_allowed");
+  const body = await readJson(request);
+  if (path === "/relay/done") {
+    const rows = Array.isArray(body.results) ? body.results.slice(0, 50) : [];
+    if (!rows.every((r) => typeof r?.incident_id === "string" && typeof r.person_id === "string" && Number.isSafeInteger(r.pressed_at) && ["ok", "closed", "refused"].includes(r.result))) throw new Fail(400, "bad_request");
+    await db.batch([
+      ...rows.map((r) => db.prepare("UPDATE acks SET result = ?, done_at = ? WHERE incident_id = ? AND person_id = ? AND pressed_at = ? AND result = 'waiting'").bind(r.result, now, r.incident_id, r.person_id, r.pressed_at)),
+      db.prepare("DELETE FROM acks WHERE pressed_at < ?").bind(now - KEEP_MS),
+    ]);
+    return json({ ok: true });
+  }
+  if (path === "/relay/revoke") {
+    const res = await db.prepare("UPDATE people SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").bind(now, String(body.id || "")).run();
+    return json({ revoked: res.meta.changes });
+  }
+  throw new Fail(404, "not_found");
+}
+
+export async function handle(request, env, { fetcher = fetch, now = Date.now() } = {}) {
+  try {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET") {
+      if (path === "/") return file(PAGE, "text/html");
+      if (path === "/app.js") return file(APP_JS, "text/javascript");
+      if (path === "/app.css") return file(CSS, "text/css");
+      if (path === "/config") return json({ liffId: settings(env).liffId });
+    }
+    if (path.startsWith("/relay/")) {
+      if (!(await isRelay(request, settings(env).secret))) throw new Fail(401, "unauthorized");
+      return await relayApi(path, request, env, now);
+    }
+    if (request.method === "POST" && ["/api/event", "/api/ack", "/api/join"].includes(path)) return await publicApi(path, request, env, settings(env), fetcher, now);
+    throw new Fail(404, "not_found");
+  } catch (err) {
+    if (err instanceof Fail) return json({ error: err.message }, err.status);
+    console.error("ack_internal_error", err instanceof Error ? err.name : "Error"); // ไม่บันทึกเนื้อหา
+    return json({ error: "internal_error" }, 500);
+  }
+}
+
+export default { fetch: (request, env) => handle(request, env) };

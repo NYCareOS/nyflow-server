@@ -1,0 +1,222 @@
+// ใช้ข้อมูลสมมติ LINE ปลอม และ MOPH ปลอม ไม่มีอะไรออกนอกเครื่อง
+import { it, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { handle } from "../src/worker.js";
+import { ackCard, callAckSite, createRelay, inviteLink, readConfig } from "../../nyflow-relay/relay.mjs";
+
+const ORIGIN = "https://ack.example.test";
+const ACK = { origin: ORIGIN, liffId: "1234567890-AbCdEfGh", secret: "test-secret-0123456789-0123456789-abc" };
+const T0 = Date.parse("2027-01-05T03:00:00Z");
+const MIN = 60_000;
+const INCIDENT = "11111111-1111-4111-8111-111111111111";
+const NAN = `U${"a".repeat(32)}`;
+const BOY = `U${"b".repeat(32)}`;
+let env, now, lineCalls, lineAnswer;
+
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  db.exec(fs.readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"));
+  const stmt = (sql, args = []) => ({
+    bind: (...a) => stmt(sql, a),
+    first: async () => db.prepare(sql).get(...args) ?? null,
+    all: async () => ({ results: db.prepare(sql).all(...args) }),
+    run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...args).changes) } }),
+  });
+  return {
+    raw: db,
+    prepare: (sql) => stmt(sql),
+    batch: async (list) => {
+      db.exec("BEGIN");
+      try {
+        for (const s of list) await s.run();
+        db.exec("COMMIT");
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+}
+
+const idToken = (sub) => `h.${Buffer.from(sub).toString("base64url")}.s`;
+const fakeLine = async (url, init) => {
+  lineCalls++;
+  assert.equal(url, "https://api.line.me/oauth2/v2.1/verify");
+  if (lineAnswer) return lineAnswer;
+  return Response.json({ iss: "https://access.line.me", aud: init.body.get("client_id"), sub: Buffer.from(init.body.get("id_token").split(".")[1], "base64url").toString(), exp: now / 1000 + 600 });
+};
+const site = (url, init) => handle(new Request(url, init), env, { fetcher: fakeLine, now });
+async function api(path, token, sub, headers = {}) {
+  const res = await site(`${ORIGIN}${path}`, { method: "POST", headers, body: JSON.stringify({ token, idToken: idToken(sub) }) });
+  return { status: res.status, ...(await res.json()) };
+}
+const param = (link, name) => new URL(link).searchParams.get(name);
+const invite = (name, ...scopes) => param(inviteLink(ACK, name, scopes, now), "join");
+const button = (over = {}) => {
+  const card = ackCard(ACK, { incident_id: INCIDENT, event_type: "OPENED", ack_scope: "IPD", ...over }, "เตียงใกล้เต็ม", now);
+  return card && param(card.contents.footer.contents[0].action.uri, "t");
+};
+const relayCall = (method, path, body, ack = ACK) => callAckSite({ ack, mophTimeoutMs: 1000 }, method, path, body, site);
+
+beforeEach(() => {
+  env = { DB: d1(), LIFF_ID: ACK.liffId, LINE_LOGIN_CHANNEL_ID: "1234567890", ACK_SECRET: ACK.secret };
+  now = T0;
+  lineCalls = 0;
+  lineAnswer = null;
+});
+
+it("press, collect, confirm", async () => {
+  assert.equal((await api("/api/join", invite("แนน สมมติ", "IPD"), NAN)).name, "แนน สมมติ");
+  const t = button();
+  now += MIN;
+  assert.equal((await api("/api/event", t, NAN)).mine, undefined, "opening the page is not a press");
+  assert.equal((await api("/api/ack", t, NAN)).mine.result, "waiting");
+  const { acks } = await relayCall("GET", "/relay/acks");
+  assert.deepEqual(acks.map((a) => [a.incident_id, a.scope, a.name, a.pressed_at]), [[INCIDENT, "IPD", "แนน สมมติ", now]]);
+  await relayCall("POST", "/relay/done", { results: [{ incident_id: INCIDENT, person_id: acks[0].person_id, pressed_at: acks[0].pressed_at, result: "ok" }] });
+  assert.equal((await relayCall("GET", "/relay/acks")).acks.length, 0);
+  assert.equal((await api("/api/event", t, NAN)).mine.result, "ok");
+});
+
+it("a second press on the same message changes nothing; a later reminder can be pressed again", async () => {
+  await api("/api/join", invite("แนน สมมติ", "IPD"), NAN);
+  const t = button();
+  await api("/api/ack", t, NAN);
+  now += 5 * MIN;
+  await api("/api/ack", t, NAN);
+  assert.equal((await relayCall("GET", "/relay/acks")).acks[0].pressed_at, T0);
+  now += 15 * MIN;
+  const reminder = button({ event_type: "REMINDER" });
+  assert.equal((await api("/api/event", reminder, NAN)).mine, undefined);
+  assert.equal((await api("/api/ack", reminder, NAN)).mine.at, now);
+  // คำตอบของการกดครั้งเก่าต้องไม่ปิดการกดครั้งใหม่
+  const { acks } = await relayCall("GET", "/relay/acks");
+  await relayCall("POST", "/relay/done", { results: [{ incident_id: INCIDENT, person_id: acks[0].person_id, pressed_at: T0, result: "ok" }] });
+  assert.equal((await relayCall("GET", "/relay/acks")).acks.length, 1);
+});
+
+it("only registered people of the right unit can press, and others do not see who did", async () => {
+  await api("/api/join", invite("แนน สมมติ", "IPD"), NAN);
+  await api("/api/join", invite("บอย สมมติ", "INFRA"), BOY);
+  const t = button();
+  await api("/api/ack", t, NAN);
+  assert.equal((await api("/api/ack", t, BOY)).error, "not_your_unit");
+  const view = await api("/api/event", t, BOY);
+  assert.equal(view.allowed, false);
+  assert.equal(view.first, undefined);
+  assert.equal((await api("/api/ack", t, `U${"c".repeat(32)}`)).error, "not_registered");
+  assert.equal((await relayCall("GET", "/relay/acks")).acks.length, 1);
+});
+
+it("an invitation works for one LINE account, once, for seven days; a new one replaces the old", async () => {
+  const first = invite("แนน สมมติ", "IPD");
+  await api("/api/join", first, NAN);
+  assert.equal((await api("/api/join", first, NAN)).status, 200, "same person tapping twice");
+  assert.equal((await api("/api/join", first, BOY)).error, "invite_used");
+  await api("/api/join", invite("แนน สมมติ", "INFRA"), NAN);
+  const { people } = await relayCall("GET", "/relay/people");
+  assert.deepEqual(people.map((p) => p.scopes), ["INFRA"]);
+  assert.equal((await api("/api/join", first, NAN)).error, "invite_used", "an old invitation cannot bring the old unit back");
+  assert.equal((await relayCall("POST", "/relay/revoke", { id: people[0].id })).revoked, 1);
+  assert.equal((await api("/api/ack", button({ ack_scope: "INFRA" }), NAN)).error, "not_registered");
+  const late = invite("บอย สมมติ", "IPD");
+  now += 8 * 86_400_000;
+  assert.equal((await api("/api/join", late, BOY)).error, "link_expired");
+});
+
+it("forged, swapped or expired links stop before LINE and the database", async () => {
+  const t = button();
+  const [body, sig] = t.split(".");
+  const other = Buffer.from(JSON.stringify({ i: INCIDENT, s: "INFRA", iat: now, exp: now + MIN })).toString("base64url");
+  for (const bad of [`${other}.${sig}`, `${body}.${"A".repeat(43)}`, invite("แนน สมมติ", "IPD"), "x", null]) assert.equal((await api("/api/ack", bad, NAN)).error, "bad_link");
+  assert.equal((await api("/api/join", t, NAN)).error, "bad_link");
+  now += 25 * 60 * MIN;
+  assert.equal((await api("/api/ack", t, NAN)).error, "link_expired");
+  assert.equal(lineCalls, 0);
+});
+
+it("trusts only LINE's own answer, for our channel, not yet expired", async () => {
+  const t = button();
+  const good = { iss: "https://access.line.me", aud: "1234567890", sub: NAN, exp: now / 1000 + 60 };
+  for (const wrong of [{ aud: "999" }, { iss: "https://evil.test" }, { exp: now / 1000 - 1 }, { sub: "x" }]) {
+    lineAnswer = Response.json({ ...good, ...wrong });
+    assert.equal((await api("/api/ack", t, NAN)).error, "login_again");
+  }
+  lineAnswer = Response.json({ error: "invalid_request" }, { status: 400 });
+  assert.equal((await api("/api/ack", t, NAN)).error, "login_again");
+  lineAnswer = new Response("down", { status: 500 });
+  assert.equal((await api("/api/ack", t, NAN)).error, "line_unavailable");
+  assert.equal((await api("/api/ack", t, NAN, { origin: "https://evil.test" })).error, "forbidden");
+});
+
+it("the collecting side needs the relay's key, and no key or LINE id is stored", async () => {
+  await assert.rejects(relayCall("GET", "/relay/acks", null, { ...ACK, secret: "another-secret-0123456789-0123456789" }), { detail: "ack_site_401" });
+  assert.equal((await site(`${ORIGIN}/relay/people`)).status, 401);
+  await api("/api/join", invite("แนน สมมติ", "IPD"), NAN);
+  const dump = JSON.stringify(env.DB.raw.prepare("SELECT * FROM people").all());
+  assert.ok(!dump.includes(NAN) && !dump.includes(ACK.secret));
+  assert.equal((await site(`${ORIGIN}/`)).headers.get("x-frame-options"), "DENY");
+  env.ACK_SECRET = "";
+  assert.equal((await site(`${ORIGIN}/config`)).status, 503);
+});
+
+it("the button is only for open alarms of the two agreed units", () => {
+  assert.ok(button());
+  assert.ok(button({ event_type: "REMINDER", ack_scope: "INFRA" }));
+  for (const over of [{ event_type: "RECOVERY" }, { event_type: "MANUAL_RESOLVED" }, { ack_scope: "OPD" }, { ack_scope: undefined }, { incident_id: "test" }]) assert.equal(button(over), null);
+  assert.throws(() => inviteLink(ACK, "แนน", ["ER"]), /หน่วย/);
+  assert.throws(() => inviteLink(ACK, "HN 1234567", ["IPD"]), /ชื่อ/);
+});
+
+it("relay sends the card, falls back to plain text when MOPH refuses it, and hands over presses", async () => {
+  const sent = [];
+  let refuseCard = false;
+  const fetchImpl = async (url, init) => {
+    if (String(url).startsWith(ORIGIN)) return site(url, init);
+    const m = JSON.parse(init.body).messages[0];
+    sent.push(m.type);
+    return Response.json({ status: refuseCard && m.type === "flex" ? 400 : 200, message: "x" });
+  };
+  const token = "relay-token-0123456789abcdef";
+  const base = { RELAY_TOKEN: token, RELAY_DRY_RUN: "false", MOPH_CLIENT_KEY_SANDBOX_T: "fake-c", MOPH_SECRET_KEY_SANDBOX_T: "fake-s" };
+  assert.throws(() => readConfig({ ...base, ACK_URL: ORIGIN }), /ACK_/);
+  assert.throws(() => readConfig({ ...base, ACK_URL: "http://ack.example.test", ACK_LIFF_ID: ACK.liffId, ACK_SECRET: ACK.secret }), /https/);
+  const open = async (extra) => {
+    const s = createRelay(readConfig({ ...base, ...extra }), { fetchImpl });
+    await new Promise((r) => s.listen(0, "127.0.0.1", r));
+    const call = async (path, body) => {
+      const res = await fetch(`http://127.0.0.1:${s.address().port}${path}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${token}` }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, ...(await res.json()) };
+    };
+    return { call, close: () => (s.closeAllConnections(), s.close()) };
+  };
+  const msg = () => ({ idempotency_key: crypto.randomUUID(), destination_ref: "sandbox:t", severity: "WARNING", text: "เตียงใกล้เต็ม", incident_id: INCIDENT, event_type: "OPENED", ack_scope: "IPD" });
+  const plain = await open({});
+  const withButton = await open({ ACK_URL: ORIGIN, ACK_LIFF_ID: ACK.liffId, ACK_SECRET: ACK.secret });
+  try {
+    await plain.call("/send", msg());
+    assert.deepEqual(sent.splice(0), ["text"]);
+    assert.equal((await plain.call("/acks")).enabled, false);
+    await withButton.call("/send", msg());
+    assert.deepEqual(sent.splice(0), ["flex"]);
+    refuseCard = true;
+    assert.equal((await withButton.call("/send", msg())).status, 200);
+    assert.deepEqual(sent.splice(0), ["flex", "text"]);
+    await api("/api/join", invite("แนน สมมติ", "IPD"), NAN);
+    await api("/api/ack", button(), NAN);
+    const got = await withButton.call("/acks");
+    assert.equal(got.acks.length, 1);
+    const { incident_id, person_id, pressed_at } = got.acks[0];
+    assert.equal((await withButton.call("/acks/done", { results: [{ incident_id, person_id, pressed_at, result: "closed" }] })).status, 200);
+    assert.equal((await withButton.call("/acks")).acks.length, 0);
+    env.ACK_SECRET = "";
+    assert.equal((await withButton.call("/acks")).status, 502, "a broken page must be visible");
+    assert.equal((await withButton.call("/send", msg())).status, 200, "and must not stop alarms");
+  } finally {
+    plain.close();
+    withButton.close();
+  }
+});
