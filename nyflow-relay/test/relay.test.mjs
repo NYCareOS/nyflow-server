@@ -4,7 +4,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRelay, readConfig, refToEnvSuffix, findForbiddenPattern } from "../relay.mjs";
+import { createRelay, readConfig, refToEnvSuffix, findForbiddenPattern, validateFlexCard, watchSilentCard } from "../relay.mjs";
 
 const TOKEN = "test-token-0123456789abcdef";
 
@@ -172,6 +172,62 @@ describe("relay", () => {
     assert.equal((await post(livePort, k)).status, 200, "a retry after 5xx can still send");
   });
 
+  it("reads the result MOPH really sends in the body, not only the manual's message_code", async () => {
+    const cases = [
+      [{ status: 200, message: "OK" }, 200],
+      [{ status: "200" }, 200],
+      [{ status: 401, message: "Unauthorized" }, 422], // คำตอบจริงเมื่อรหัสผิด HTTP เป็น 200
+      [{ message_code: 200, status: 401 }, 422],
+      [{ message_code: 401, status: 200 }, 422],
+      [{ status: 429 }, 429],
+      [{ status: 503 }, 502],
+      [{ status: 500 }, 409],
+      [{ status: "success" }, 409],
+      [{ message_code: 200, status: "error" }, 409],
+      [{ message: "OK" }, 409],
+      [["x"], 409],
+    ];
+    let body;
+    const server = createRelay(
+      readConfig({
+        RELAY_TOKEN: TOKEN,
+        RELAY_DRY_RUN: "false",
+        MOPH_CLIENT_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-client",
+        MOPH_SECRET_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-secret",
+        RELAY_STATE_FILE: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "relay-")), "state.json"),
+      }),
+      { fetchImpl: async () => new Response(JSON.stringify(body), { status: 200 }) },
+    );
+    const port = await listen(server);
+    const lines = [];
+    const original = process.stdout.write;
+    process.stdout.write = function (chunk, ...rest) {
+      if (String(chunk).startsWith('{"ts"')) return lines.push(String(chunk)) > 0;
+      return original.call(this, chunk, ...rest);
+    };
+    try {
+      for (const [answer, want] of cases) {
+        body = answer;
+        assert.equal((await post(port, msg())).status, want, JSON.stringify(answer));
+      }
+      // รหัสผิดคือยังไม่ได้ส่ง แก้รหัสแล้วส่งข้อความเดิมได้
+      const m = msg();
+      body = { status: 401, message: "Unauthorized" };
+      assert.equal((await post(port, m)).status, 422);
+      body = { status: 200 };
+      assert.equal((await post(port, m)).status, 200);
+      // log บอกชื่อช่องที่ไม่รู้จัก แต่ไม่มีค่า รหัส หรือข้อความ
+      body = { result: "private-value", "fake-secret": 1 };
+      assert.equal((await post(port, msg())).status, 409);
+    } finally {
+      process.stdout.write = original;
+      server.close();
+    }
+    const logged = lines.join("\n");
+    assert.match(logged, /result,\?/);
+    assert.doesNotMatch(logged, /private-value|fake-client|fake-secret|ห้องยามีผู้รอ/);
+  });
+
   it("does not resend after a MOPH timeout", async () => {
     moph.state.delayMs = 600;
     const m = msg();
@@ -212,6 +268,86 @@ describe("relay", () => {
   it("rejects long text and bad refs", async () => {
     assert.equal((await post(livePort, msg({ text: "ก".repeat(2000) }))).status, 422);
     assert.equal((await post(livePort, msg({ destination_ref: "../etc" }))).status, 422);
+  });
+
+  it("validates and sends structured Flex cards, falls back to plain text on MOPH reject, and blocks PHI in Flex", async () => {
+    const sampleFlex = {
+      type: "flex",
+      altText: "◆ เตียงใกล้เต็ม · หอผู้ป่วยใน (IPD) · ว่างราว 10 / 90 เตียง",
+      contents: {
+        type: "bubble",
+        header: {
+          type: "box",
+          layout: "vertical",
+          backgroundColor: "#FEF3C7",
+          contents: [{ type: "text", text: "◆ เฝ้าระวัง · เตียงใกล้เต็ม", color: "#78350F", size: "sm", weight: "bold", wrap: true }],
+        },
+        body: {
+          type: "box",
+          layout: "vertical",
+          spacing: "sm",
+          contents: [{ type: "text", text: "ว่างราว 10 / 90 เตียง", size: "lg", weight: "bold", color: "#0F172A", wrap: true }],
+        },
+      },
+    };
+    moph.state.status = 200;
+    moph.state.body = { message_code: 200 };
+    const rOk = await post(livePort, msg({ flex: sampleFlex }));
+    assert.equal(rOk.status, 200);
+    assert.equal(moph.state.calls.at(-1).body.messages[0].type, "flex");
+
+    // MOPH rejects Flex card -> automatic fallback to plain text
+    const beforeCalls = moph.state.calls.length;
+    const origBody = moph.state.body;
+    const mFallback = msg({ flex: sampleFlex });
+    // Use isolated relay with custom fetchImpl to reject flex then accept text
+    const typesSent = [];
+    const fallbackRelay = createRelay(
+      readConfig({
+        RELAY_TOKEN: TOKEN,
+        RELAY_DRY_RUN: "false",
+        RELAY_ALLOW_LOCAL_MOPH: "true",
+        MOPH_NOTIFY_URL: `http://127.0.0.1:${mophPort}/api/notify/send`,
+        MOPH_CLIENT_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-client",
+        MOPH_SECRET_KEY_SANDBOX_HOSPITAL_BRIEF: "fake-secret",
+      }),
+      {
+        fetchImpl: async (_u, init) => {
+          const sentMsg = JSON.parse(init.body).messages[0];
+          typesSent.push(sentMsg.type);
+          return Response.json({ message_code: sentMsg.type === "flex" ? 400 : 200 });
+        },
+      },
+    );
+    const fbPort = await listen(fallbackRelay);
+    try {
+      const rFb = await post(fbPort, mFallback);
+      assert.equal(rFb.status, 200);
+      assert.deepEqual(typesSent, ["flex", "text"]);
+    } finally {
+      fallbackRelay.close();
+      moph.state.body = origBody;
+    }
+    assert.equal(moph.state.calls.length, beforeCalls);
+
+    // PHI inside Flex card is blocked before MOPH
+    const phiFlex = {
+      ...sampleFlex,
+      contents: {
+        ...sampleFlex.contents,
+        body: { type: "box", layout: "vertical", contents: [{ type: "text", text: "HN 0012345 รอนาน", wrap: true }] },
+      },
+    };
+    const rPhi = await post(livePort, msg({ flex: phiFlex }));
+    assert.equal(rPhi.status, 422);
+    assert.match(rPhi.json.error, /forbidden_pattern:HN/);
+
+    // Unknown Flex node type is rejected
+    const badFlex = { ...sampleFlex, contents: { type: "bubble", body: { type: "box", layout: "vertical", contents: [{ type: "image", url: "https://x" }] } } };
+    const rBad = await post(livePort, msg({ flex: badFlex }));
+    assert.equal(rBad.status, 422);
+    assert.equal(rBad.json.error, "bad_flex_card");
+    assert.equal(validateFlexCard(watchSilentCard("11:00")).ok, true);
   });
 });
 
@@ -285,11 +421,21 @@ describe("watching Notify", () => {
   });
   const T0 = Date.parse("2026-12-21T03:00:00Z"); // 10:00
   async function start(e, t, moph = async () => new Response(JSON.stringify({ message_code: 200 }))) {
+    const msgs = [];
     const texts = [];
-    const server = createRelay(readConfig(e), { now: () => t.now, fetchImpl: async (u, i) => { const r = await moph(); texts.push(JSON.parse(i.body).messages[0].text); return r; } });
+    const server = createRelay(readConfig(e), {
+      now: () => t.now,
+      fetchImpl: async (u, i) => {
+        const m = JSON.parse(i.body).messages[0];
+        const r = await moph(m);
+        msgs.push(m);
+        texts.push(m.type === "flex" ? m.altText : m.text);
+        return r;
+      },
+    });
     const port = await listen(server);
     const beat = (token = TOKEN) => fetch(`http://127.0.0.1:${port}/heartbeat`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
-    return { server, texts, beat, tick: (min) => { t.now = T0 + min * 60_000; return server.watchTick(); } };
+    return { server, msgs, texts, beat, tick: (min) => { t.now = T0 + min * 60_000; return server.watchTick(); } };
   }
 
   it("refuses settings that would only look like watching", () => {
@@ -309,10 +455,24 @@ describe("watching Notify", () => {
     assert.equal(r.texts.length, 0);
     await r.tick(71); await r.tick(90);
     assert.equal(r.texts.length, 1);
+    assert.equal(r.msgs[0].type, "flex", "silent watchdog sends structured P2 Flex card");
     assert.match(r.texts[0], /หยุดทำงาน[\s\S]*ตั้งแต่ 11:00 น\./);
+    assert.doesNotMatch(JSON.stringify(r.msgs[0]), /ทำต่อ:/);
     await r.beat(); await r.tick(91); await r.tick(92);
     assert.equal(r.texts.length, 2);
+    assert.equal(r.msgs[1].type, "text", "recovery watchdog sends plain text only");
     assert.match(r.texts[1], /กลับมาส่งสัญญาณแล้ว/);
+    r.server.close();
+  });
+
+  it("falls back to plain text if MOPH rejects the watchdog Flex card", async () => {
+    const t = { now: T0 };
+    const r = await start(env(), t, async (m) => Response.json({ message_code: m.type === "flex" ? 400 : 200 }));
+    await r.beat();
+    await r.tick(11);
+    assert.deepEqual(r.msgs.map((m) => m.type), ["flex", "text"]);
+    assert.match(r.msgs[1].text, /ไม่มีสัญญาณจาก Notify ตั้งแต่ 10:00 น\./);
+    assert.doesNotMatch(r.msgs[1].text, /ทำต่อ:/);
     r.server.close();
   });
 

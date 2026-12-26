@@ -78,14 +78,16 @@ const insightFetch = async (url: string, init?: RequestInit) => {
 };
 
 // ---------- MOPH ปลอม: จดทุกข้อความที่ถึงมือผู้รับจริง ----------
-const line: { at: string; to: string; text: string }[] = [];
+const line: { at: string; to: string; text: string; raw?: string }[] = [];
 const WHO: Record<string, string> = { "fake-HOSPITAL": "BRIEF", "fake-IPD": "IPD", "fake-IT": "IT" };
 const moph = http.createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (c) => chunks.push(c)).on("end", () => {
-    const text = JSON.parse(Buffer.concat(chunks).toString()).messages[0].text;
+    const raw = Buffer.concat(chunks).toString();
+    const msg = JSON.parse(raw).messages[0];
+    const text = msg.type === "flex" ? msg.altText : msg.text;
     const lost = on("moph_slow_lost");
-    if (!lost) line.push({ at: clockText(), to: WHO[String(req.headers["client-key"])] ?? "?", text });
+    if (!lost) line.push({ at: clockText(), to: WHO[String(req.headers["client-key"])] ?? "?", text, raw });
     if (lost || on("moph_slow_received")) { setTimeout(() => res.destroy(), 400); return; }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ message_code: 200 }));
@@ -181,13 +183,13 @@ for (const o of outbox.filter((x) => ["ACCEPTED_BY_PROVIDER", "UNKNOWN"].include
 }
 const replayed = line.length - before;
 if (cfg.exactBeds) {
-  if (outbox.some((o) => textLeaks(o.payload.text)) || line.some((m) => textLeaks(m.text))) leaks.add("ข้อความมีเลขตรง");
+  if (outbox.some((o) => textLeaks(JSON.stringify(o.payload))) || line.some((m) => textLeaks(m.raw ?? m.text))) leaks.add("ข้อความมีเลขตรง");
   if (logs.some((l) => /occupancy|"used"|"value"/.test(l))) leaks.add("log มีเลขเตียง");
   errors.push(...[...leaks].map((l) => `เลขตรงหลุด: ${l}`));
 }
 const incidents = await q("SELECT * FROM notify.alert_incidents ORDER BY created_at");
-fs.writeFileSync(cfg.out, JSON.stringify({ day: dayId, line: line.slice(0, before), replayed, errors,
-  outbox: outbox.map((o) => ({ key: o.idempotency_key, state: o.state, attempts: o.attempts, text: o.payload.text, dry_run: o.payload.dry_run, to: { "sandbox:hospital-brief": "BRIEF", "sandbox:ipd-ops": "IPD", "sandbox:it-ops": "IT" }[o.destination_ref as string], type: o.event_type, rule: o.rule_id, at: clockText(o.event_at.getTime()) })),
+fs.writeFileSync(cfg.out, JSON.stringify({ day: dayId, line: line.slice(0, before).map(({ at, to, text }) => ({ at, to, text })), replayed, errors,
+  outbox: outbox.map((o) => ({ key: o.idempotency_key, state: o.state, attempts: o.attempts, text: o.payload.flex ? o.payload.flex.altText : o.payload.text, dry_run: o.payload.dry_run, to: { "sandbox:hospital-brief": "BRIEF", "sandbox:ipd-ops": "IPD", "sandbox:it-ops": "IT" }[o.destination_ref as string], type: o.event_type, rule: o.rule_id, at: clockText(o.event_at.getTime()) })),
   incidents: incidents.map((i) => ({ rule: i.rule_id, state: i.state, reason: i.resolution_reason, opened: i.opened_at && clockText(i.opened_at.getTime()), resolved: i.resolved_at && clockText(i.resolved_at.getTime()), trial: i.trial ?? false })) }, null, 1));
 internal.closeAllConnections(); internal.close(); await relayDown(); moph.closeAllConnections(); moph.close(); await pool.end();
 fs.rmSync(tmp, { recursive: true, force: true });

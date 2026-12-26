@@ -12,10 +12,13 @@ import {
   createNotifyHttpServer,
   createTokenResolver,
   mapNyflowServerToSnapshots,
+  renderAlertFlex,
   renderAlertMessage,
   renderCustomTemplate,
   renderDailyBrief,
+  renderDailyBriefFlex,
   scopeLabelThai,
+  validateOutboundPayload,
   type AlertRule,
   type NotificationRoute,
 } from "../src/index.js";
@@ -57,26 +60,60 @@ function seedRoute(overrides: Partial<NotificationRoute> = {}): NotificationRout
   };
 }
 
-describe("Phase 2 — Thai Templates & Allowlist", () => {
-  it("renders Daily Brief in Asia/Bangkok Buddhist date and never fakes 0 for missing/masked counts", () => {
-    const text = renderDailyBrief({
+describe("Phase 2 — Thai Templates, P2 Flex Cards & Allowlist", () => {
+  it("renders Daily Brief in Asia/Bangkok Buddhist date, omits LAN URL, and never fakes 0 for missing/masked counts", () => {
+    const input = {
       generatedAtIso: "2026-12-21T01:00:00Z", // 08:00 Asia/Bangkok
       opdCumulative: 128,
       erCumulative: -1, // small-cell suppressed
       occupiedBeds: 82,
       openBeds: 90,
       fetchedAtLabel: "2026-12-21 07:59",
-      qualityStatus: "PARTIAL",
+      qualityStatus: "PARTIAL" as const,
       missingParts: ["lab"],
       dashboardUrl: "https://nyflow.local",
-    });
+    };
+    const text = renderDailyBrief(input);
 
-    assert.match(text, /\[NYFlow Insight \| DAILY BRIEF\]/);
-    assert.match(text, /21\/12\/2569 08:00/);
-    assert.match(text, /OPD สะสม: 128 ราย/);
-    assert.match(text, /ER สะสม: < 5 \(ซ่อนตามนโยบาย\)/);
+    assert.match(text, /^◷ ข้อมูลบางส่วน · สรุปเช้า รพ\.น้ำยืน 08:00 น\./);
     assert.match(text, /เตียง: ว่าง 8 จาก 90 เตียง \(ใช้ 82\)/);
-    assert.match(text, /ส่วนข้อมูลที่ขาด: lab/);
+    assert.match(text, /OPD สะสม: 128 ราย · ER สะสม: < 5 ราย \(ซ่อนตามนโยบาย\)/);
+    assert.match(text, /ขาดข้อมูล: lab/);
+    assert.match(text, /ข้อมูลเวลา 07:59 น\./);
+    assert.doesNotMatch(text, /nyflow\.local|ทำต่อ:/);
+
+    const flex = renderDailyBriefFlex(input);
+    assert.equal(flex.type, "flex");
+    assert.ok(flex.altText.length <= 400);
+    assert.equal(flex.contents.header?.backgroundColor, "#E2E8F0");
+    assert.match(flex.altText, /ข้อมูลบางส่วน.*รพ\.น้ำยืน/);
+  });
+
+  it("warns BEFORE numbers when Daily Brief is STALE and uses Buddhist Era dates only", () => {
+    const input = {
+      generatedAtIso: "2026-12-26T01:30:00Z", // 08:30 Bangkok
+      opdCumulative: 35,
+      erCumulative: -3,
+      occupiedBeds: 75,
+      rounded: true,
+      openBeds: 90,
+      fetchedAtLabel: "2026-12-25 23:15",
+      qualityStatus: "STALE" as const,
+      missingParts: [],
+      dashboardUrl: "http://nyflow.local/",
+    };
+    const text = renderDailyBrief(input);
+    const warnIdx = text.indexOf("ข้อมูลเก่า");
+    const numIdx = text.indexOf("เตียง:");
+    assert.ok(warnIdx >= 0 && warnIdx < numIdx, "stale warning appears before numbers");
+    assert.match(text, /25\/12\/2569 23:15 น\./);
+    assert.doesNotMatch(text, /2026-12-25|nyflow\.local|ทำต่อ:/);
+
+    const flex = renderDailyBriefFlex(input);
+    assert.match(flex.altText, /^◷ ข้อมูลเก่า · สรุปเช้า รพ\.น้ำยืน/);
+    const bodyTexts = flex.contents.body.contents.filter((c) => c.type === "text");
+    assert.match(bodyTexts[0]!.text, /คำเตือน: ข้อมูลล่าช้า/);
+    assert.equal(bodyTexts[0]!.color, "#991B1B");
   });
 
   it("says the counts are approximate when Insight rounds today's counts", () => {
@@ -84,7 +121,7 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
       generatedAtIso: "2026-12-21T01:00:00Z", opdCumulative: 130, erCumulative: -1, occupiedBeds: 80, openBeds: 90, rounded: true,
       fetchedAtLabel: "2026-12-21 07:59", qualityStatus: "VALID", missingParts: [],
     });
-    assert.match(text, /OPD สะสม: ราว 130 ราย \| ER สะสม: < 5/);
+    assert.match(text, /OPD สะสม: ราว 130 ราย · ER สะสม: < 5/);
     assert.match(text, /เตียง: ว่างราว 10 จาก 90 เตียง \(ใช้ราว 80\)/);
     const few = renderDailyBrief({
       generatedAtIso: "2026-12-21T01:00:00Z", opdCumulative: 130, erCumulative: -3, occupiedBeds: 80, openBeds: 90, rounded: true,
@@ -93,7 +130,7 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
     assert.match(few, /ER สะสม: 0-4 ราย/);
   });
 
-  it("enforces template variable allowlist and blocks PHI in rendered text", () => {
+  it("enforces template variable allowlist and blocks PHI in rendered text and Flex cards", () => {
     const blockedVar = renderCustomTemplate({
       body: "Unit {{unit}} has {{secret_col}}",
       allowedVariables: ["unit"],
@@ -115,13 +152,31 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
     });
     assert.equal(ok.ok, true);
     if (ok.ok) assert.equal(ok.text, "[NYFlow] OPD รอตรวจ 45 ราย");
+
+    const flexWithPhi = validateOutboundPayload({
+      text: "◆ เตียงใกล้เต็ม",
+      flex: {
+        type: "flex",
+        altText: "◆ เตียงใกล้เต็ม",
+        contents: {
+          type: "bubble",
+          body: { type: "box", layout: "vertical", contents: [{ type: "text", text: "ผู้ป่วย HN 0012345" }] },
+        },
+      },
+      module: "INSIGHT",
+      severity: "WARNING",
+      incident_id: "inc-phi",
+      event_type: "OPENED",
+      dry_run: true,
+    });
+    assert.equal(flexWithPhi.ok, false);
   });
 
-  it("renders RECOVERY message with start/end time and incident id", () => {
-    const text = renderAlertMessage({
+  it("renders RECOVERY as compact plain text only (no Flex card) with start/end time and short ref", () => {
+    const args = {
       rule: seedRule(),
-      incidentId: "inc-abc-123",
-      eventType: "RECOVERY",
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "RECOVERY" as const,
       openedAtIso: "2026-12-21T02:00:00Z",
       snapshot: {
         metric_key: "bed_occupancy_pct",
@@ -134,20 +189,109 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
         sample_size: undefined,
         unit: "%",
         source: "nyflow-insight",
-        quality_status: "VALID",
+        quality_status: "VALID" as const,
         quality_reasons: [],
         coverage: 1,
         definition_version: "v1",
       },
-    });
-    assert.match(text, /\[NYFlow Insight \| RECOVERY\]/);
-    assert.match(text, /หอผู้ป่วยใน \(IPD\)/);
-    assert.match(text, /09:00/);
-    assert.match(text, /09:20/);
-    assert.match(text, /Incident: inc-abc-123/);
+    };
+    const text = renderAlertMessage(args);
+    assert.match(text, /^✓ ปกติแล้ว · หอผู้ป่วยใน \(IPD\) · เตียงกลับสู่เกณฑ์ปกติ/);
+    assert.match(text, /เริ่ม 09:00 น\. · ปิด 09:20 น\. · #00000101/);
+    assert.doesNotMatch(text, /00000000-0000-4000-8000-000000000101|ทำต่อ:|nyflow\.local/);
+    assert.equal(renderAlertFlex(args), null, "RECOVERY uses plain text only");
   });
 
-  it("uses unified Thai unit labels across alert messages", () => {
+  it("clarifies rounding paradox without leaking exact count, and distinguishes REMINDER time vs worse", () => {
+    const snapParadox = {
+      metric_key: "bed_occupancy_pct",
+      scope: "IPD",
+      window_start: "2026-12-26T02:05:00Z",
+      window_end: "2026-12-26T02:10:00Z",
+      observed_at: "2026-12-26T02:10:00Z",
+      value: 90.0,
+      display_value: 88.9,
+      denominator: 90,
+      sample_size: undefined,
+      unit: "%",
+      source: "nyflow-insight",
+      quality_status: "VALID" as const,
+      quality_reasons: [],
+      coverage: 1,
+      definition_version: "v1",
+      approx: true,
+    };
+    const openText = renderAlertMessage({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "OPENED",
+      snapshot: snapParadox,
+    });
+    assert.match(openText, /ข้อมูลจริงถึงเกณฑ์ >= 90% · แสดงเลขปัด/);
+    assert.doesNotMatch(openText, /81|88\.9|ทำต่อ:/);
+
+    const openFlex = renderAlertFlex({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "OPENED",
+      snapshot: snapParadox,
+    });
+    assert.equal(openFlex?.contents.header?.backgroundColor, "#FEF3C7");
+
+    const remTime = renderAlertFlex({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "REMINDER",
+      reminderReason: "time",
+      snapshot: snapParadox,
+    });
+    assert.equal(remTime?.contents.header?.backgroundColor, "#FEF3C7");
+    assert.match(remTime?.altText ?? "", /^◆ เตือนซ้ำ · หอผู้ป่วยใน \(IPD\).*\(09:10 น\.\)$/);
+
+    const remWorseUnackText = renderAlertMessage({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "REMINDER",
+      reminderReason: "worse",
+      acknowledged: false,
+      snapshot: { ...snapParadox, value: 96.7, display_value: 94.4 },
+    });
+    const remWorseUnackFlex = renderAlertFlex({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "REMINDER",
+      reminderReason: "worse",
+      acknowledged: false,
+      snapshot: { ...snapParadox, value: 96.7, display_value: 94.4 },
+    });
+    assert.match(remWorseUnackText, /^▲ แย่ลงอีก · หอผู้ป่วยใน \(IPD\)/);
+    assert.match(remWorseUnackText, /ยังไม่มีผู้รับทราบ/);
+    assert.doesNotMatch(remWorseUnackText, /รับทราบแล้ว/);
+    assert.match(remWorseUnackFlex?.altText ?? "", /^▲ แย่ลงอีก · หอผู้ป่วยใน \(IPD\).*\(09:10 น\.\)$/);
+
+    const remWorseText = renderAlertMessage({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "REMINDER",
+      reminderReason: "worse",
+      acknowledged: true,
+      snapshot: { ...snapParadox, value: 96.7, display_value: 94.4 },
+    });
+    const remWorseFlex = renderAlertFlex({
+      rule: seedRule(),
+      incidentId: "00000000-0000-4000-8000-000000000101",
+      eventType: "REMINDER",
+      reminderReason: "worse",
+      acknowledged: true,
+      snapshot: { ...snapParadox, value: 96.7, display_value: 94.4 },
+    });
+    assert.match(remWorseText, /^▲ แย่ลงอีก · หอผู้ป่วยใน \(IPD\)/);
+    assert.match(remWorseText, /แจ้งเพิ่มแม้รับทราบแล้ว/);
+    assert.equal(remWorseFlex?.contents.header?.backgroundColor, "#991B1B");
+    assert.match(remWorseFlex?.altText ?? "", /^▲ แย่ลงอีก · หอผู้ป่วยใน \(IPD\).*แจ้งเพิ่มแม้รับทราบแล้ว \(09:10 น\.\)$/);
+  });
+
+  it("uses unified Thai unit labels and Thai wording across MON-001, JRN-001, and JRN-002", () => {
     assert.equal(scopeLabelThai("IPD"), "หอผู้ป่วยใน (IPD)");
     assert.equal(scopeLabelThai("ER"), "ห้องฉุกเฉิน (ER)");
     assert.equal(scopeLabelThai("OPD"), "ผู้ป่วยนอก (OPD)");
@@ -155,8 +299,8 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
     assert.equal(scopeLabelThai("HOSPITAL"), "ทั้ง รพ.");
 
     const infraMsg = renderAlertMessage({
-      rule: seedRule({ id: "MON-001", module: "MONITOR", name: "ข้อมูล HiWin ไม่อัปเดต", scope: "INFRA", severity: "CRITICAL" }),
-      incidentId: "inc-infra-1",
+      rule: seedRule({ id: "MON-001", module: "MONITOR", name: "Device Offline 90s", scope: "INFRA", threshold: 90, severity: "WARNING" }),
+      incidentId: "00000000-0000-4000-8000-000000000202",
       eventType: "OPENED",
       snapshot: {
         metric_key: "device_heartbeat_age_sec",
@@ -164,7 +308,7 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
         window_start: "2026-12-21T02:15:00Z",
         window_end: "2026-12-21T02:20:00Z",
         observed_at: "2026-12-21T02:20:00Z",
-        value: 640,
+        value: 180,
         denominator: undefined,
         sample_size: undefined,
         unit: "sec",
@@ -175,8 +319,57 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
         definition_version: "v1",
       },
     });
-    assert.match(infraMsg, /ข้อมูล HiWin ไม่อัปเดต · ระบบ IT/);
-    assert.doesNotMatch(infraMsg, /\(INFRA\)/);
+    assert.match(infraMsg, /^◆ ข้อมูล HiWin ล่าช้า · ระบบ IT/);
+    assert.match(infraMsg, /ล่าช้า 3 นาที \(เกณฑ์ >= 1 นาที 30 วินาที\)/);
+    assert.doesNotMatch(infraMsg, /\(INFRA\)|sec|Device Offline/);
+
+    const opdMsg = renderAlertMessage({
+      rule: seedRule({ id: "JRN-001", module: "JOURNEY", name: "OPD Waiting Count > 40", scope: "OPD", comparator: "GT", threshold: 40, severity: "WARNING" }),
+      incidentId: "00000000-0000-4000-8000-000000000303",
+      eventType: "OPENED",
+      snapshot: {
+        metric_key: "opd_waiting_count",
+        scope: "OPD",
+        window_start: "2026-12-21T02:15:00Z",
+        window_end: "2026-12-21T02:20:00Z",
+        observed_at: "2026-12-21T02:20:00Z",
+        value: 48,
+        denominator: undefined,
+        sample_size: undefined,
+        unit: "ราย",
+        source: "nyflow-journey",
+        quality_status: "VALID",
+        quality_reasons: [],
+        coverage: 1,
+        definition_version: "v1",
+      },
+    });
+    assert.match(opdMsg, /^◆ คิวรอตรวจหนาแน่น · ผู้ป่วยนอก \(OPD\)/);
+    assert.doesNotMatch(opdMsg, /OPD Waiting Count/);
+
+    const erFlex = renderAlertFlex({
+      rule: seedRule({ id: "JRN-002", module: "JOURNEY", name: "ER Overdue by ESI >= 1", scope: "ER", threshold: 1, persistence_sec: 0, severity: "CRITICAL" }),
+      incidentId: "00000000-0000-4000-8000-000000000404",
+      eventType: "OPENED",
+      snapshot: {
+        metric_key: "er_overdue_count",
+        scope: "ER",
+        window_start: "2026-12-21T02:15:00Z",
+        window_end: "2026-12-21T02:20:00Z",
+        observed_at: "2026-12-21T02:20:00Z",
+        value: 2,
+        denominator: undefined,
+        sample_size: undefined,
+        unit: "ราย",
+        source: "nyflow-journey",
+        quality_status: "VALID",
+        quality_reasons: [],
+        coverage: 1,
+        definition_version: "v1",
+      },
+    });
+    assert.equal(erFlex?.contents.header?.backgroundColor, "#991B1B");
+    assert.match(erFlex?.altText ?? "", /^▲ วิกฤต · ห้องฉุกเฉิน \(ER\) · ผู้ป่วยรอนานเกิน ESI/);
   });
 });
 

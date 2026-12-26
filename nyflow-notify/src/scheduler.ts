@@ -7,7 +7,7 @@ import type { NotifyStore } from "./store.js";
 import { DEFAULT_POLICY, type NotifyPolicy } from "./policy.js";
 import { publicSnapshot } from "./bedText.js";
 import type { BedNumbers, CollectedInsightBundle } from "./collectors.js";
-import { getBangkokDateKey, getBangkokHourMinute, renderDailyBrief } from "./templates.js";
+import { getBangkokDateKey, getBangkokHourMinute, renderDailyBrief, renderDailyBriefFlex } from "./templates.js";
 
 export interface CollectorSource {
   collect(nowIso: string): Promise<CollectedInsightBundle>;
@@ -192,11 +192,13 @@ export class NotifyScheduler {
     if (late < 0 || late >= this.policy.briefUntilMin) return;
     const fresh = bundle.dailyBrief.qualityStatus === "VALID" || bundle.dailyBrief.qualityStatus === "PARTIAL";
     if (!fresh && late < this.policy.briefWaitMin) return;
+    const flex = this.policy.textStyle === "current" ? renderDailyBriefFlex(bundle.dailyBrief) : undefined;
     const res = await emitScheduledReport({
       store: this.opts.store,
       ruleId: "INS-001",
       localPeriodKey: getBangkokDateKey(nowIso),
       text: renderDailyBrief(bundle.dailyBrief, this.policy.textStyle),
+      ...(flex ? { flex } : {}),
       nowIso,
     });
     if (res.reason === "no_route" || res.reason?.startsWith("privacy_blocked")) {

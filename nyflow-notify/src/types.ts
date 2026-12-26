@@ -212,8 +212,67 @@ export interface SendingControl {
   readonly changed_at: string | null;
 }
 
+export type ReminderReason = "time" | "worse";
+
+export interface LineFlexText {
+  readonly type: "text";
+  readonly text: string;
+  readonly color?: string | undefined;
+  readonly size?: "xxs" | "xs" | "sm" | "md" | "lg" | "xl" | undefined;
+  readonly weight?: "regular" | "bold" | undefined;
+  readonly wrap?: boolean | undefined;
+  readonly align?: "start" | "end" | "center" | undefined;
+  readonly flex?: number | undefined;
+  readonly margin?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
+}
+
+export interface LineFlexSeparator {
+  readonly type: "separator";
+  readonly margin?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
+  readonly color?: string | undefined;
+}
+
+export interface LineFlexButton {
+  readonly type: "button";
+  readonly style: "primary" | "secondary" | "link";
+  readonly color?: string | undefined;
+  readonly height?: "sm" | "md" | undefined;
+  readonly action: {
+    readonly type: "uri";
+    readonly label: string;
+    readonly uri: string;
+  };
+}
+
+export type LineFlexComponent = LineFlexText | LineFlexSeparator | LineFlexButton | LineFlexBox;
+
+export interface LineFlexBox {
+  readonly type: "box";
+  readonly layout: "vertical" | "horizontal";
+  readonly backgroundColor?: string | undefined;
+  readonly spacing?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
+  readonly margin?: "none" | "xs" | "sm" | "md" | "lg" | undefined;
+  readonly paddingAll?: string | undefined;
+  readonly contents: readonly LineFlexComponent[];
+}
+
+export interface LineFlexBubble {
+  readonly type: "bubble";
+  readonly header?: LineFlexBox | undefined;
+  readonly body: LineFlexBox;
+  readonly footer?: LineFlexBox | undefined;
+}
+
+export interface LineFlexMessage {
+  readonly type: "flex";
+  readonly altText: string;
+  readonly contents: LineFlexBubble;
+}
+
 export interface OutboundPayload {
   readonly text: string;
+  /** Structured LINE Flex card for open alerts and Daily Brief; omitted for RECOVERY. */
+  readonly flex?: LineFlexMessage | undefined;
   readonly module: NotifyModule;
   readonly severity: Severity;
   readonly incident_id: string;

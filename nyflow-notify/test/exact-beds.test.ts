@@ -108,14 +108,20 @@ describe("exact beds decide, rounded beds are shown", () => {
     assert.equal((await store.listIncidents()).length, 0, "71 of 80 is below 90%");
     await run(16, 30, 72); // shown as 70 of 80
     assert.equal((await store.listIncidents())[0]!.state, "OPEN");
+    assert.match(sent[0]!, /ข้อมูลจริงถึงเกณฑ์ >= 90% · แสดงเลขปัด/);
     await run(31, 32, 78);
     assert.equal(sent.length, 2, "opened, then worse at once");
+    assert.match(sent[1]!, /^▲ แย่ลงอีก · หอผู้ป่วยใน \(IPD\)/);
     await run(33, 50, 61);
     assert.equal((await store.listIncidents())[0]!.state, "RESOLVED");
     assert.equal((await store.listIncidents())[0]!.last_notified_value ?? null, null, "the exact value is forgotten when the alarm ends");
+    const outboxRows = await store.listOutbox();
+    assert.equal(outboxRows.map((o) => Boolean(o.payload.flex)).join(","), "true,true,false", "OPENED and worse REMINDER have Flex; RECOVERY is plain text only");
+    assert.equal(outboxRows[0]!.payload.flex?.contents.header?.backgroundColor, "#FEF3C7");
+    assert.equal(outboxRows[1]!.payload.flex?.contents.header?.backgroundColor, "#991B1B");
     for (const text of sent) for (const m of text.matchAll(/(?:ใช้ราว|ว่างราว) (\d+)/g)) assert.equal(Number(m[1]) % 5, 0, text);
     // 71, 72, 78 and 61 of 80 as percentages
-    const all = JSON.stringify([seen, logs, sent, await store.listOutbox()]);
+    const all = JSON.stringify([seen, logs, sent, outboxRows]);
     for (const exact of ["88.75", "88.8", "97.5", "76.25", "76.3", "display_value"]) assert.ok(!all.includes(exact), exact);
     assert.ok(!/"value":90[,}]/.test(all));
     assert.equal(sched.getHealth().bedNumbers, "exact_internal");
