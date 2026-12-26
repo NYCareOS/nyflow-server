@@ -38,6 +38,7 @@ const FLEX_BOX_KEYS = new Set(["type", "layout", "backgroundColor", "spacing", "
 const FLEX_TEXT_KEYS = new Set(["type", "text", "color", "size", "weight", "wrap", "align", "flex", "margin"]);
 const FLEX_SEP_KEYS = new Set(["type", "margin", "color"]);
 const FLEX_BTN_KEYS = new Set(["type", "style", "color", "height", "action"]);
+const ACK_BUTTON_COLOR = "#047857";
 
 /** ตรวจโครงสร้างการ์ด LINE Flex เฉพาะชุดฟิลด์ที่ MOPH รองรับ และกันข้อมูลผู้ป่วยชั้นที่สอง */
 export function validateFlexCard(card) {
@@ -252,13 +253,24 @@ export function ackCard(ack, body, text, now = Date.now()) {
     exp: now + ACK_LINK_MS,
   };
   const uri = liffLink(ack, "t", signedToken(ack.secret, "ack", tokenData));
+  const footer = {
+    type: "box",
+    layout: "vertical",
+    contents: [{ type: "button", style: "primary", color: ACK_BUTTON_COLOR, height: "sm", action: { type: "uri", label: "รับทราบ", uri } }],
+  };
+  if (body.flex && validateFlexCard(body.flex).ok) {
+    return {
+      ...body.flex,
+      contents: { ...body.flex.contents, footer },
+    };
+  }
   return {
     type: "flex",
     altText: text.slice(0, 400),
     contents: {
       type: "bubble",
       body: { type: "box", layout: "vertical", contents: [{ type: "text", text, wrap: true }] },
-      footer: { type: "box", layout: "vertical", contents: [{ type: "button", style: "primary", action: { type: "uri", label: "รับทราบ", uri } }] },
+      footer,
     },
   };
 }

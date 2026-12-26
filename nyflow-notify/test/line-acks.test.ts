@@ -71,13 +71,22 @@ it("a press time outside the incident is replaced by the time it was received", 
   assert.equal((await store.getIncidentById(uuid(1)))?.acknowledged_at, NOW);
 });
 
-it("asks for the button only when switched on and the incident is open", async (t) => {
+it("keeps the Flex card and requests the button only for an open incident with LINE acknowledgment on", async (t) => {
   const { store, relay, base } = await setup(t);
   await store.upsertIncident(incident(1));
+  await store.upsertIncident(incident(2, { state: "RESOLVED", resolved_at: NOW }));
   await store.saveRoute({ id: "r", channel_id: "c", unit: "IPD", severity_filter: ["WARNING"], destination_ref: "sandbox:t", approved_by: null, sandbox: true, enabled: true });
-  for (const lineAck of [false, true]) {
+  const flex = {
+    type: "flex", altText: "เตียงใกล้เต็ม",
+    contents: { type: "bubble", body: { type: "box", layout: "vertical", contents: [{ type: "text", text: "หอผู้ป่วยใน (IPD)" }] } },
+  } as const;
+  for (const [lineAck, id] of [[false, 1], [true, 1], [true, 2]] as const) {
     const adapter = new SandboxWebhookAdapter({ store, endpointUrl: `${base}/send`, bearerToken: "t", allowLocalHttp: true, lineAck });
-    await adapter.send({ routeId: "r", idempotencyKey: "k", payload: { text: "x", module: "INSIGHT", severity: "WARNING", incident_id: uuid(1), event_type: "OPENED", dry_run: false } });
+    await adapter.send({
+      routeId: "r", idempotencyKey: `k-${lineAck}-${id}`,
+      payload: { text: flex.altText, flex, module: "INSIGHT", severity: "WARNING", incident_id: uuid(id), event_type: "OPENED", dry_run: false },
+    });
   }
-  assert.deepEqual(relay.sent.map((s) => s.ack_scope), [undefined, "IPD"]);
+  assert.deepEqual(relay.sent.map((s) => s.ack_scope), [undefined, "IPD", undefined]);
+  for (const sent of relay.sent) assert.deepEqual(sent.flex, flex);
 });

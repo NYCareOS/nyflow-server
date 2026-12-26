@@ -365,3 +365,39 @@ it("carries alert severity into the ack page view and stays compatible with olde
   const legacyView = await api("/api/event", button({ severity: undefined }), NAN);
   assert.equal(legacyView.severity, undefined);
 });
+
+it("uses WCAG AA #047857 ack button and preserves structured P2 Flex card header and body", () => {
+  const plainCard = ackCard(ACK, { incident_id: INCIDENT, event_type: "OPENED", ack_scope: "IPD", severity: "WARNING" }, "◆ เตียงใกล้เต็ม", now);
+  assert.equal(plainCard.contents.footer.contents[0].color, "#047857");
+  assert.equal(plainCard.contents.footer.contents[0].height, "sm");
+
+  const p2Flex = {
+    type: "flex",
+    altText: "▲ แย่ลงอีก · หอผู้ป่วยใน (IPD) · ว่างราว 5 / 90 เตียง",
+    contents: {
+      type: "bubble",
+      header: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#991B1B",
+        contents: [
+          { type: "text", text: "▲ แย่ลงอีก · เตียงหนาแน่นขึ้นอีก", color: "#FFFFFF", size: "sm", weight: "bold", wrap: true },
+          { type: "text", text: "หอผู้ป่วยใน (IPD) · #11111111", color: "#FEE2E2", size: "xs", wrap: true },
+        ],
+      },
+      body: {
+        type: "box",
+        layout: "vertical",
+        spacing: "sm",
+        contents: [{ type: "text", text: "ว่างราว 5 / 90 เตียง", size: "lg", weight: "bold", color: "#991B1B", wrap: true }],
+      },
+    },
+  };
+  const merged = ackCard(ACK, { incident_id: INCIDENT, event_type: "REMINDER", ack_scope: "IPD", severity: "WARNING", flex: p2Flex }, "fallback text", now);
+  assert.equal(merged.altText, p2Flex.altText);
+  assert.equal(merged.contents.header.backgroundColor, "#991B1B");
+  assert.equal(merged.contents.body.contents[0].text, "ว่างราว 5 / 90 เตียง");
+  assert.equal(merged.contents.footer.contents[0].color, "#047857");
+  assert.equal(merged.contents.footer.contents[0].action.label, "รับทราบ");
+  assert.equal(p2Flex.contents.footer, undefined, "does not mutate input flex");
+});
