@@ -5,15 +5,19 @@
   const REFRESH_MS = 30000;
   const ACTIVE_STATES = new Set(["OPEN", "ACKNOWLEDGED", "RECOVERY_PENDING"]);
   const IT_TABS = ["overview", "incidents", "rules", "routes", "deliveries", "health"];
+  const SEV_RANK = { CRITICAL: 0, WARNING: 1, WATCH: 2, INFO: 3 };
+  const UNIT_ORDER = ["IPD", "ER", "OPD", "INFRA", "HOSPITAL"];
 
   let token = sessionStorage.getItem(TOKEN_KEY) || "";
   let stripHandle = null;
   let refreshTimer = null;
+  let selectedUnit = "ALL";
+  const expandedAckIds = new Set();
   let state = { incidents: [], rules: [], routes: [], outbox: [], health: null, sending: { paused: false } };
 
   const $ = (id) => document.getElementById(id);
 
-  // ---------- Thai labels ----------
+  // ---------- Unified Thai labels (aligned across LINE, Alert Strip, Console & LIFF) ----------
   const LABELS = {
     state: {
       NORMAL: "ปกติ",
@@ -24,7 +28,13 @@
       RESOLVED: "ปิดแล้ว",
     },
     severity: { INFO: "ข้อมูล", WATCH: "เฝ้าดู", WARNING: "เฝ้าระวัง", CRITICAL: "วิกฤต" },
-    scope: { INFRA: "ระบบ IT", HOSPITAL: "ทั้งโรงพยาบาล", OPD: "OPD", ER: "ER", IPD: "IPD" },
+    scope: {
+      IPD: "หอผู้ป่วยใน (IPD)",
+      ER: "ห้องฉุกเฉิน (ER)",
+      OPD: "ผู้ป่วยนอก (OPD)",
+      INFRA: "ระบบ IT",
+      HOSPITAL: "ทั้ง รพ.",
+    },
     module: { INSIGHT: "ภาพรวม รพ.", JOURNEY: "เส้นทางผู้ป่วย", MONITOR: "เฝ้าระบบ" },
     comparator: { GT: ">", GTE: "≥", LT: "<", LTE: "≤", EQ: "=" },
     outbox: {
@@ -46,7 +56,7 @@
     },
     deliveryProblem: {
       no_route: "ไม่มีปลายทางส่ง",
-      privacy_blocked: "ไม่ได้ส่ง: ข้อความมีข้อมูลต้องห้าม",
+      privacy_blocked: "ส่ง LINE ไม่ได้: ตรวจพบข้อมูลต้องห้าม",
     },
     unit: { sec: "วินาที", min: "นาที", count: "ราย", "%": "%" },
   };
@@ -70,6 +80,14 @@
     invalid_ack_payload: "ข้อมูลรับทราบไม่ครบ",
     network: "ติดต่อ NYFlow Notify ไม่ได้ ตรวจเครือข่ายหรือแจ้ง IT",
   };
+  /** "LINE:<id>:<name>" from LINE button; shared admin token has no named person. */
+  function ackedBy(inc) {
+    const id = inc.acknowledged_by;
+    if (!id) return "";
+    if (id === "notify-admin") return "ผู้ดูแลระบบ (รหัสรวม)";
+    const line = /^LINE:[0-9a-f-]{36}:(.+)$/.exec(id);
+    return line ? line[1] + " (LINE)" : id;
+  }
   function errorText(err) {
     const code = (err && err.message) || "";
     if (ERROR_TEXT[code]) return ERROR_TEXT[code];
@@ -104,10 +122,10 @@
     if (!iso) return "";
     const mins = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
     if (mins < 1) return "เมื่อสักครู่";
-    if (mins < 60) return mins + " นาทีที่แล้ว";
+    if (mins < 60) return "ค้าง " + mins + " นาที";
     const h = Math.floor(mins / 60);
-    if (h < 24) return h + " ชม. " + (mins % 60) + " นาทีที่แล้ว";
-    return Math.floor(h / 24) + " วันที่แล้ว";
+    if (h < 24) return "ค้าง " + h + " ชม. " + (mins % 60) + " นาที";
+    return "ค้าง " + Math.floor(h / 24) + " วัน";
   }
 
   // ---------- DOM helpers ----------
@@ -123,20 +141,49 @@
     return node;
   }
   const clearEl = (node) => { while (node.firstChild) node.removeChild(node.firstChild); };
-  const td = (content) => el("td", null, [typeof content === "string" ? content : content]);
-  const badge = (text, cls) => el("span", { cls: "badge " + cls, text });
+  const td = (content, dataLabel, cls) => {
+    const attrs = dataLabel ? { "data-label": dataLabel } : undefined;
+    return el("td", { cls, attrs }, [content]);
+  };
+  const pill = (text, cls) => el("span", { cls: "pill " + cls, text });
 
+  function unitPill(scope) {
+    return pill(label("scope", scope), "pill-unit");
+  }
   function severityBadge(sev) {
-    const cls = sev === "CRITICAL" ? "badge-crit" : sev === "WARNING" ? "badge-warn" : "badge-info";
-    return badge(label("severity", sev), cls);
+    if (sev === "CRITICAL") return pill("▲ " + label("severity", sev), "pill-crit");
+    if (sev === "WARNING") return pill("◆ " + label("severity", sev), "pill-warn");
+    return pill("● " + label("severity", sev), "pill-ack");
   }
   function stateBadge(s) {
-    const cls = s === "OPEN" ? "badge-warn" : s === "RESOLVED" ? "badge-neutral" : "badge-info";
-    return badge(label("state", s), cls);
+    if (s === "OPEN") return pill("● " + label("state", s), "pill-open");
+    if (s === "ACKNOWLEDGED") return pill("✓ " + label("state", s), "pill-ack");
+    if (s === "RECOVERY_PENDING") return pill("↻ " + label("state", s), "pill-rec");
+    if (s === "RESOLVED") return pill("○ " + label("state", s), "pill-neutral");
+    return pill(label("state", s), "pill-neutral");
+  }
+  function staleBadge(inc) {
+    return inc.data_stale ? pill("◷ ข้อมูลล่าช้า", "pill-stale") : null;
+  }
+  function problemBadge(inc) {
+    return inc.delivery_problem ? pill("✕ " + label("deliveryProblem", inc.delivery_problem), "pill-prob") : null;
   }
 
-  function problemBadge(inc) {
-    return inc.delivery_problem ? badge(label("deliveryProblem", inc.delivery_problem), "badge-crit") : null;
+  function sevRank(sev) {
+    return Object.prototype.hasOwnProperty.call(SEV_RANK, sev) ? SEV_RANK[sev] : 9;
+  }
+  function sortBySeverityThenAge(list) {
+    return list.slice().sort((a, b) => {
+      const sDiff = sevRank(a.severity) - sevRank(b.severity);
+      if (sDiff !== 0) return sDiff;
+      const ta = a.opened_at ? Date.parse(a.opened_at) : 0;
+      const tb = b.opened_at ? Date.parse(b.opened_at) : 0;
+      return ta - tb;
+    });
+  }
+
+  function isItView() {
+    return /^#\/it(?:\/|$)/.test(location.hash);
   }
 
   function showBanner(msg) {
@@ -169,11 +216,7 @@
     return data;
   }
 
-  // ---------- confirm dialog (replaces window.prompt) ----------
-  /**
-   * opts: { title, context: [[label, value]], warning, noteLabel, noteRequired, confirmLabel, danger }
-   * resolves to { note } on confirm, or null on cancel.
-   */
+  // ---------- confirm dialog ----------
   function askAction(opts) {
     const dlg = $("actionDialog");
     const note = $("dialogNote");
@@ -248,7 +291,9 @@
     if (!snap) return null;
     if (snap.value === null || snap.value === undefined) return "ไม่มีข้อมูล";
     if (rule.metric_key === "device_heartbeat_age_sec" && snap.value >= 999) return "ติดต่อเครื่องไม่ได้";
-    if (rule.metric_key === "bed_occupancy_pct" && snap.denominator) return bedsLeftText(Math.round((snap.value * snap.denominator) / 100), snap.denominator, snap.approx === true);
+    if (rule.metric_key === "bed_occupancy_pct" && snap.denominator) {
+      return bedsLeftText(Math.round((snap.value * snap.denominator) / 100), snap.denominator, snap.approx === true);
+    }
     return snap.value + " " + label("unit", snap.unit);
   }
   function thresholdText(rule) {
@@ -260,6 +305,120 @@
   }
   function ruleTitle(rule, fallbackId) {
     return rule ? rule.name : fallbackId;
+  }
+
+  // ---------- global ribbons, header badge & IT control bar ----------
+  function renderModeIndicators() {
+    const h = state.health;
+    const s = state.sending || { paused: false };
+    const paused = Boolean(s.paused || (h && h.sending_paused));
+    const mock = !h || (h.adapter_mode || "mock") === "mock";
+    const pendingCount = state.outbox.filter((o) => o.state === "PENDING" || o.state === "RETRY_WAIT").length;
+    const heldCount = pendingCount || (h && h.outbox_held) || 0;
+    const itMode = isItView();
+
+    const hasLiveRule = state.rules.some((r) => r.enabled && !r.dry_run);
+    const rulesLoaded = token && state.rules.length > 0;
+
+    // Header badge: reflects actual delivery posture (offline -> paused -> mock -> trial-only -> live)
+    const headerBadge = $("adapterBadge");
+    if (!h) {
+      headerBadge.textContent = "✕ ออฟไลน์";
+      headerBadge.className = "pill pill-crit";
+    } else if (paused) {
+      headerBadge.textContent = "⏸ หยุดส่งทั้งหมดอยู่";
+      headerBadge.className = "pill pill-paused";
+    } else if (mock) {
+      headerBadge.textContent = "◇ ตัวส่ง: จำลอง (ไม่ส่ง LINE)";
+      headerBadge.className = "pill pill-trial";
+    } else if (rulesLoaded && !hasLiveRule) {
+      headerBadge.textContent = "◇ โหมดทดลอง (ไม่ส่ง LINE)";
+      headerBadge.className = "pill pill-trial";
+    } else if (rulesLoaded) {
+      headerBadge.textContent = "● กำลังส่งจริง";
+      headerBadge.className = "pill pill-live";
+    } else {
+      headerBadge.textContent = "● ตัวส่ง: " + String(h.adapter_mode).toUpperCase();
+      headerBadge.className = "pill pill-live";
+    }
+
+    // Global Paused Ribbon (visible on BOTH Unit & IT views; single resume button on IT view only)
+    const pausedRibbon = $("pausedRibbon");
+    pausedRibbon.classList.toggle("hidden", !paused);
+    if (paused) {
+      const bits = ["⏸ หยุดส่งข้อความเข้า LINE ทั้งหมดอยู่"];
+      if (heldCount > 0) bits.push("พักค้าง " + heldCount + " ข้อความ");
+      if (s.changed_by) bits.push("โดย " + s.changed_by);
+      if (s.changed_at) bits.push("ตั้งแต่ " + thaiTime(s.changed_at));
+      if (s.reason) bits.push("เหตุผล: " + s.reason);
+      $("pausedRibbonText").textContent = bits.join(" · ");
+      $("ribbonResumeBtn").classList.toggle("hidden", !itMode || !token);
+      $("pausedRibbonItLink").classList.toggle("hidden", itMode);
+    }
+
+    // Global Trial / Mock Ribbon
+    const trialActive = state.incidents.filter((i) => ACTIVE_STATES.has(i.state) && i.trial).length;
+    const trialRibbon = $("trialRibbon");
+    if (token && trialActive > 0) {
+      trialRibbon.classList.remove("hidden");
+      $("trialRibbonText").textContent =
+        "◇ โหมดทดลองมี " + trialActive + " เหตุการณ์ (ยังไม่ส่ง LINE) · หน้างานแสดงเฉพาะเหตุการณ์ส่งจริงเท่านั้น";
+      $("trialRibbonLink").classList.toggle("hidden", itMode);
+    } else if (token && h && mock && !paused) {
+      trialRibbon.classList.remove("hidden");
+      $("trialRibbonText").textContent = "◇ ระบบอยู่ในโหมดจำลอง (MOCK) · ทุกข้อความจะถูกจำลองเท่านั้น ไม่ส่งออก LINE";
+      $("trialRibbonLink").classList.add("hidden");
+    } else {
+      trialRibbon.classList.add("hidden");
+    }
+
+    // IT Control Bar (persistent across all 6 IT tabs; no duplicate resume button when paused)
+    const itPill = $("itSendingPill");
+    const itAdapter = $("itAdapterPill");
+    if (!h) {
+      itPill.textContent = "✕ ออฟไลน์";
+      itPill.className = "pill pill-crit";
+      itAdapter.classList.add("hidden");
+    } else if (paused) {
+      itPill.textContent = "⏸ หยุดส่งอยู่";
+      itPill.className = "pill pill-paused";
+      itAdapter.classList.remove("hidden");
+      itAdapter.textContent = mock ? "◇ ตัวส่ง: จำลอง" : "● ตัวส่ง: " + String(h.adapter_mode).toUpperCase();
+      itAdapter.className = "pill " + (mock ? "pill-trial" : "pill-live");
+    } else if (mock) {
+      itPill.textContent = "◇ โหมดจำลอง (ไม่ส่ง LINE)";
+      itPill.className = "pill pill-trial";
+      itAdapter.classList.add("hidden");
+    } else if (rulesLoaded && !hasLiveRule) {
+      itPill.textContent = "◇ ทุกกฎอยู่โหมดทดลอง";
+      itPill.className = "pill pill-trial";
+      itAdapter.classList.remove("hidden");
+      itAdapter.textContent = "● ตัวส่ง: " + String(h.adapter_mode).toUpperCase();
+      itAdapter.className = "pill pill-live";
+    } else {
+      itPill.textContent = "● กำลังส่งจริง";
+      itPill.className = "pill pill-live";
+      itAdapter.classList.remove("hidden");
+      itAdapter.textContent = "● ตัวส่ง: " + String(h.adapter_mode).toUpperCase();
+      itAdapter.className = "pill pill-neutral";
+    }
+
+    const enabledRules = state.rules.filter((r) => r.enabled).length;
+    const totalRules = state.rules.length;
+    const statsParts = [];
+    if (totalRules > 0) statsParts.push("เปิดใช้ " + enabledRules + "/" + totalRules + " กฎ");
+    statsParts.push("ค้างส่ง " + heldCount + " ข้อความ");
+    $("itQuickStats").textContent = statsParts.join(" · ");
+
+    const stopBtn = $("sendingBtn");
+    stopBtn.classList.toggle("hidden", paused || !token);
+    $("itPausedHint").classList.toggle("hidden", !paused || !token);
+
+    const note = $("sendingNote");
+    note.classList.toggle("hidden", !paused);
+    note.textContent = paused
+      ? "หยุดส่งทั้งหมดอยู่ ตั้งแต่ " + thaiTime(s.changed_at) + " โดย " + (s.changed_by || "-") + " · เหตุผล: " + (s.reason || "-")
+      : "";
   }
 
   // ---------- incident actions ----------
@@ -280,9 +439,9 @@
     const ans = await askAction({
       title: "รับทราบเหตุการณ์",
       context: incidentContext(inc),
-      noteLabel: "กำลังทำอะไร (เช่น โทรแจ้ง IT แล้ว)",
+      noteLabel: "กำลังทำอะไร (เช่น โทรแจ้ง IT หรือเช็กเตียงจำหน่ายแล้ว)",
       noteRequired: true,
-      confirmLabel: "รับทราบ",
+      confirmLabel: "รับทราบเหตุการณ์",
     });
     if (!ans) return;
     try {
@@ -300,7 +459,7 @@
 
   async function resolveIncident(inc) {
     const ans = await askAction({
-      title: "ปิดเหตุการณ์ด้วยตนเอง",
+      title: "ปิดเหตุการณ์ด้วยตนเอง (IT)",
       context: incidentContext(inc),
       warning: "ใช้เมื่อแก้ปัญหาแล้วหรือเป็นการแจ้งผิดเท่านั้น ถ้าค่ายังเกินเกณฑ์ ระบบจะเปิดเหตุการณ์ใหม่ในรอบตรวจถัดไป",
       noteLabel: "เหตุผลที่ปิด (บันทึกในประวัติ)",
@@ -322,7 +481,8 @@
     }
   }
 
-  function incidentButtons(inc) {
+  /** IT view allows both ACK and manual close; Unit view exposes ACK only to prevent accidental closure. */
+  function itIncidentButtons(inc) {
     const row = el("div", { cls: "btn-row" });
     if (inc.state === "OPEN") {
       const b = el("button", { cls: "btn btn-primary", text: "รับทราบ", attrs: { type: "button" } });
@@ -330,48 +490,182 @@
       row.appendChild(b);
     }
     if (ACTIVE_STATES.has(inc.state)) {
-      const b = el("button", { cls: "btn btn-ghost", text: "ปิดด้วยตนเอง", attrs: { type: "button" } });
+      const b = el("button", { cls: "btn btn-danger-outline", text: "ปิดด้วยตนเอง…", attrs: { type: "button" } });
       b.addEventListener("click", () => void resolveIncident(inc));
       row.appendChild(b);
     }
     return row;
   }
 
-  // ---------- unit view (cards) ----------
+  // ---------- unit view (A3: action-first, severity-sorted, filter chips, acked accordion, no manual close) ----------
+  function renderUnitFilterBar(active) {
+    const bar = $("unitFilterBar");
+    clearEl(bar);
+    if (!active.length) {
+      bar.classList.add("hidden");
+      selectedUnit = "ALL";
+      return;
+    }
+    const counts = new Map();
+    for (const inc of active) counts.set(inc.scope, (counts.get(inc.scope) || 0) + 1);
+    if (selectedUnit !== "ALL" && !counts.has(selectedUnit)) selectedUnit = "ALL";
+
+    const scopes = Array.from(counts.keys()).sort((a, b) => {
+      const ia = UNIT_ORDER.indexOf(a);
+      const ib = UNIT_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    });
+
+    const makeChip = (key, text) => {
+      const btn = el("button", {
+        cls: "chip",
+        text,
+        attrs: { type: "button", "aria-pressed": String(selectedUnit === key) },
+      });
+      btn.addEventListener("click", () => {
+        selectedUnit = key;
+        renderUnitCards();
+      });
+      return btn;
+    };
+
+    bar.appendChild(makeChip("ALL", "ทั้งหมด (" + active.length + ")"));
+    for (const sc of scopes) {
+      bar.appendChild(makeChip(sc, label("scope", sc) + " (" + counts.get(sc) + ")"));
+    }
+    bar.classList.remove("hidden");
+  }
+
   function renderUnitCards() {
     const box = $("unitCards");
     clearEl(box);
-    const open = state.incidents.filter((i) => ACTIVE_STATES.has(i.state));
-    const active = open.filter((i) => !i.trial);
-    const trials = open.length - active.length;
-    if (trials) box.appendChild(el("p", { cls: "muted small", text: `โหมดทดลองพบ ${trials} เหตุการณ์ ยังไม่ส่ง LINE ดูได้ที่หน้า IT` }));
+    const active = state.incidents.filter((i) => ACTIVE_STATES.has(i.state) && !i.trial);
+
+    const openAll = active.filter((i) => i.state === "OPEN");
+    const ackedAll = active.filter((i) => i.state !== "OPEN");
+    const critOpen = openAll.filter((i) => i.severity === "CRITICAL").length;
+    const warnOpen = openAll.filter((i) => i.severity === "WARNING").length;
+
     if (!active.length) {
+      $("unitSummary").textContent = "ไม่มีเหตุการณ์ค้าง · ทุกกฎที่เปิดใช้อยู่ในเกณฑ์ปกติ";
+      renderUnitFilterBar([]);
       box.appendChild(
         el("div", { cls: "card empty-state" }, [
-          el("strong", { text: "ไม่มีเหตุการณ์ค้าง" }),
+          el("strong", { text: "✓ ไม่มีเหตุการณ์ค้าง" }),
           el("p", { cls: "muted", text: "ทุกกฎที่เปิดใช้อยู่ในเกณฑ์ปกติ" }),
         ]),
       );
       return;
     }
-    active.sort((a, b) => (a.state === "OPEN" ? -1 : 0) - (b.state === "OPEN" ? -1 : 0));
-    for (const inc of active) {
-      const rule = ruleById(inc.rule_id);
-      const sevCls = inc.severity === "CRITICAL" ? "sev-crit" : inc.severity === "WARNING" ? "sev-warn" : "sev-info";
-      const meta = [
-        el("span", { text: label("scope", inc.scope) }),
-        el("span", { text: "เปิด " + thaiTime(inc.opened_at) + " · " + ago(inc.opened_at) }),
-      ];
-      const v = currentValueText(rule, inc.scope);
-      const lines = [
-        el("div", { cls: "incident-top" }, [severityBadge(inc.severity), stateBadge(inc.state), inc.data_stale ? badge("ข้อมูลล่าช้า", "badge-neutral") : null, problemBadge(inc)]),
-        el("h3", { text: ruleTitle(rule, inc.rule_id) }),
-        el("div", { cls: "incident-meta muted" }, meta),
-        v ? el("div", { cls: "incident-value", text: "ค่าล่าสุด: " + v + " · เกณฑ์ " + thresholdText(rule) }) : null,
-        inc.acknowledged_at ? el("div", { cls: "incident-ack", text: "รับทราบเมื่อ " + thaiTime(inc.acknowledged_at) }) : null,
-        incidentButtons(inc),
-      ];
-      box.appendChild(el("article", { cls: "card incident-card " + sevCls, attrs: { id: "incident-" + inc.id } }, lines));
+
+    const sevDetail = [critOpen ? "วิกฤต " + critOpen : "", warnOpen ? "เฝ้าระวัง " + warnOpen : ""].filter(Boolean).join(" · ");
+    const summaryBits = [
+      openAll.length ? "ยังไม่มีคนรับ " + openAll.length + " รายการ" + (sevDetail ? " (" + sevDetail + ")" : "") : "ไม่มีรายการค้างรับทราบ",
+      ackedAll.length ? "มีคนรับแล้ว " + ackedAll.length + " รายการ" : "",
+    ].filter(Boolean);
+    $("unitSummary").textContent = summaryBits.join(" · ");
+
+    renderUnitFilterBar(active);
+
+    const filtered = selectedUnit === "ALL" ? active : active.filter((i) => i.scope === selectedUnit);
+    const openList = sortBySeverityThenAge(filtered.filter((i) => i.state === "OPEN"));
+    const ackedList = sortBySeverityThenAge(filtered.filter((i) => i.state !== "OPEN"));
+
+    // Section 1: Unacknowledged incidents (action-first cards)
+    if (openList.length) {
+      box.appendChild(
+        el("div", { cls: "section-title" }, [
+          el("span", { text: "● ยังไม่มีคนรับ — ต้องกดรับทราบ" }),
+          el("span", { cls: "section-count", text: openList.length + " รายการ" }),
+        ]),
+      );
+      const stack = el("div", { cls: "card-stack" });
+      for (const inc of openList) {
+        const rule = ruleById(inc.rule_id);
+        const sevCls = inc.severity === "CRITICAL" ? "sev-crit" : inc.severity === "WARNING" ? "sev-warn" : "sev-info";
+        const v = currentValueText(rule, inc.scope);
+        const metricBox = v
+          ? el("div", { cls: "icard-metric" }, [
+              el("strong", { text: v }),
+              el("span", { cls: "muted", text: "เกณฑ์ " + thresholdText(rule) }),
+            ])
+          : null;
+        const ackBtn = el("button", { cls: "btn btn-primary", text: "รับทราบเหตุการณ์", attrs: { type: "button" } });
+        ackBtn.addEventListener("click", () => void ackIncident(inc));
+
+        const card = el("article", { cls: "icard " + sevCls, attrs: { id: "incident-" + inc.id } }, [
+          el("div", { cls: "icard-top" }, [
+            unitPill(inc.scope),
+            severityBadge(inc.severity),
+            stateBadge(inc.state),
+            staleBadge(inc),
+            problemBadge(inc),
+          ]),
+          el("h3", { text: ruleTitle(rule, inc.rule_id) }),
+          metricBox,
+          el("div", { cls: "icard-meta" }, [
+            el("span", { text: "เปิดเมื่อ " + thaiTime(inc.opened_at) + " (" + ago(inc.opened_at) + ")" }),
+          ]),
+          el("div", { cls: "icard-actions" }, [ackBtn]),
+        ]);
+        stack.appendChild(card);
+      }
+      box.appendChild(stack);
+    }
+
+    // Section 2: Acknowledged / Recovery pending (compact collapsible rows)
+    if (ackedList.length) {
+      box.appendChild(
+        el("div", { cls: "section-title" }, [
+          el("span", { text: "✓ รับทราบแล้ว / กำลังกลับสู่ปกติ (แตะเพื่อดูรายละเอียด)" }),
+          el("span", { cls: "section-count", text: ackedList.length + " รายการ" }),
+        ]),
+      );
+      const stack = el("div", { cls: "card-stack" });
+      for (const inc of ackedList) {
+        const rule = ruleById(inc.rule_id);
+        const v = currentValueText(rule, inc.scope);
+        const who = ackedBy(inc);
+        const ackText = inc.acknowledged_at
+          ? (who ? "โดย " + who + " เมื่อ " : "รับทราบเมื่อ ") + thaiTime(inc.acknowledged_at) + " ▾"
+          : label("state", inc.state) + " ▾";
+
+        const det = el("details", { cls: "ack-row", attrs: { id: "incident-" + inc.id } });
+        if (expandedAckIds.has(inc.id)) det.open = true;
+        det.addEventListener("toggle", () => {
+          if (det.open) expandedAckIds.add(inc.id);
+          else expandedAckIds.delete(inc.id);
+        });
+
+        const summary = el("summary", null, [
+          el("span", { cls: "ack-row-lead" }, [
+            unitPill(inc.scope),
+            severityBadge(inc.severity),
+            stateBadge(inc.state),
+            staleBadge(inc),
+            problemBadge(inc),
+            el("span", { cls: "ack-row-title", text: ruleTitle(rule, inc.rule_id) }),
+          ]),
+          el("span", { cls: "ack-row-who", text: ackText }),
+        ]);
+
+        const detailText =
+          (v ? v : label("state", inc.state)) +
+          " · เกณฑ์ " + thresholdText(rule) +
+          " · เปิด " + thaiTime(inc.opened_at) + " (" + ago(inc.opened_at) + ")";
+        const body = el("div", { cls: "ack-row-body" }, [
+          el("div", { cls: "icard-metric" }, [
+            el("strong", { text: v || label("state", inc.state) }),
+            el("span", { cls: "muted", text: "เกณฑ์ " + thresholdText(rule) + " · เปิด " + thaiTime(inc.opened_at) + " (" + ago(inc.opened_at) + ")" }),
+          ]),
+          el("div", { cls: "muted small", text: "ระบบยังเฝ้าต่อและจะปิดเหตุการณ์เองเมื่อค่ากลับสู่ปกติ" }),
+        ]);
+        det.appendChild(summary);
+        det.appendChild(body);
+        det.dataset.summary = detailText;
+        stack.appendChild(det);
+      }
+      box.appendChild(stack);
     }
   }
 
@@ -380,26 +674,53 @@
     const body = $("incidentsBody");
     clearEl(body);
     const f = $("incidentFilter").value;
-    const list = state.incidents.filter((i) =>
-      f === "all" ? true : f === "active" ? ACTIVE_STATES.has(i.state) : i.state === f,
-    );
+    const list = state.incidents
+      .filter((i) => (f === "all" ? true : f === "active" ? ACTIVE_STATES.has(i.state) : i.state === f))
+      .slice()
+      .sort((a, b) => {
+        const aAct = ACTIVE_STATES.has(a.state) ? 0 : 1;
+        const bAct = ACTIVE_STATES.has(b.state) ? 0 : 1;
+        if (aAct !== bAct) return aAct - bAct;
+        const openDiff = (a.state === "OPEN" ? 0 : 1) - (b.state === "OPEN" ? 0 : 1);
+        if (openDiff !== 0) return openDiff;
+        const sDiff = sevRank(a.severity) - sevRank(b.severity);
+        if (sDiff !== 0) return sDiff;
+        return (Date.parse(b.opened_at || 0) || 0) - (Date.parse(a.opened_at || 0) || 0);
+      });
+
     if (!list.length) {
-      const c = td("ไม่มีเหตุการณ์ในตัวกรองนี้");
+      const c = td("ไม่มีเหตุการณ์ในตัวกรองนี้", null, "table-empty");
       c.colSpan = 7;
       body.appendChild(el("tr", null, [c]));
       return;
     }
     for (const inc of list) {
       const rule = ruleById(inc.rule_id);
+      const rowCls = ACTIVE_STATES.has(inc.state)
+        ? inc.severity === "CRITICAL"
+          ? "sev-crit"
+          : inc.severity === "WARNING"
+            ? "sev-warn"
+            : ""
+        : "is-off";
+      const who = ackedBy(inc);
+      const ackLabel = inc.acknowledged_at ? thaiTime(inc.acknowledged_at) + (who ? " · " + who : "") : "-";
+      const statusCell = el("div", { cls: "pill-row" }, [
+        stateBadge(inc.state),
+        inc.trial ? pill("◇ ทดลอง", "pill-trial") : null,
+        staleBadge(inc),
+        problemBadge(inc),
+      ]);
+      const actions = itIncidentButtons(inc);
       body.appendChild(
-        el("tr", null, [
-          td(el("span", { text: ruleTitle(rule, inc.rule_id), title: inc.rule_id })),
-          td(label("scope", inc.scope)),
-          td(severityBadge(inc.severity)),
-          td(el("span", null, [stateBadge(inc.state), inc.trial ? badge("ทดลอง", "badge-neutral") : null, inc.data_stale ? " ข้อมูลล่าช้า" : "", problemBadge(inc)])),
-          td(el("span", { text: thaiTime(inc.opened_at), title: ago(inc.opened_at) })),
-          td(thaiTime(inc.acknowledged_at)),
-          td(incidentButtons(inc)),
+        el("tr", { cls: rowCls }, [
+          td(el("strong", { text: ruleTitle(rule, inc.rule_id), title: inc.rule_id }), "กฎ", "cell-primary"),
+          td(unitPill(inc.scope), "หน่วย"),
+          td(severityBadge(inc.severity), "ระดับ"),
+          td(statusCell, "สถานะ"),
+          td(el("span", { text: thaiTime(inc.opened_at), title: ago(inc.opened_at) }), "เปิดเมื่อ"),
+          td(ackLabel, "รับทราบเมื่อ"),
+          td(actions.childElementCount ? actions : el("span", { cls: "muted small", text: "-" }), "จัดการ", "cell-actions"),
         ]),
       );
     }
@@ -412,7 +733,7 @@
         context: [
           ["กฎ", r.name + " (" + r.id + ")"],
           ["หน่วย", label("scope", r.scope)],
-          ["ตอนนี้", r.dry_run ? "เปิด · ทดลอง (ไม่ส่งจริง)" : "เปิด · ส่งจริง"],
+          ["ตอนนี้", r.dry_run ? "เปิด · ทดลอง (ไม่ส่ง LINE)" : "เปิด · ส่งจริง"],
         ],
         warning: "เมื่อปิดแล้ว ระบบจะหยุดตรวจกฎนี้ ถ้าเกิดปัญหาจะไม่มีข้อความแจ้งเตือนเลย จนกว่าจะเปิดกลับ",
         noteLabel: "เหตุผลที่ปิด (บันทึกในประวัติ)",
@@ -428,7 +749,7 @@
         context: [
           ["กฎ", r.name + " (" + r.id + ")"],
           ["เกณฑ์", thresholdText(r)],
-          ["โหมดหลังเปิด", r.dry_run ? "ทดลอง (ไม่ส่งจริง)" : "ส่งจริง"],
+          ["โหมดหลังเปิด", r.dry_run ? "ทดลอง (ไม่ส่ง LINE)" : "ส่งจริง"],
         ],
         warning: r.dry_run ? "" : "กฎนี้ตั้งเป็นส่งจริง เมื่อเกินเกณฑ์จะส่งข้อความไปยังปลายทางที่อนุมัติทันที",
         noteLabel: "หมายเหตุ (ไม่บังคับ)",
@@ -505,29 +826,35 @@
     const body = $("rulesBody");
     clearEl(body);
     if (!state.rules.length) {
-      const c = td("ยังไม่มีกฎ");
+      const c = td("ยังไม่มีกฎ", null, "table-empty");
       c.colSpan = 6;
       body.appendChild(el("tr", null, [c]));
       return;
     }
     for (const r of state.rules) {
+      const rowCls = !r.enabled ? "is-off" : r.dry_run ? "is-trial" : "is-live";
       const nameCell = el("div", null, [
         el("strong", { text: r.name }),
         el("div", { cls: "muted small", text: r.id + " · รุ่นที่ " + r.revision }),
       ]);
       const avail = r.data_available
-        ? badge("พร้อม", "badge-ok")
-        : el("span", { cls: "badge badge-neutral", text: "ยังไม่มีข้อมูล", title: r.unavailable_reason || "" });
+        ? pill("✓ พร้อม", "pill-rec")
+        : el("span", { cls: "pill pill-stale", text: "○ ยังไม่มีข้อมูล", title: r.unavailable_reason || "" });
       const status = !r.enabled
-        ? badge("ปิดอยู่", "badge-neutral")
+        ? pill("○ ปิดอยู่", "pill-neutral")
         : r.dry_run
-          ? badge("เปิด · ทดลอง (ไม่ส่งจริง)", "badge-info")
-          : badge("เปิด · ส่งจริง", "badge-live");
+          ? pill("◇ เปิด · ทดลอง (ไม่ส่ง LINE)", "pill-trial")
+          : pill("● เปิด · ส่งจริง", "pill-live");
 
       const row = el("div", { cls: "btn-row" });
+      if (r.comparator !== "SCHEDULE" && r.data_available) {
+        const dry = el("button", { cls: "btn", text: "ทดลองค่า…", attrs: { type: "button" } });
+        dry.addEventListener("click", () => void dryRunRule(r));
+        row.appendChild(dry);
+      }
       const toggle = el("button", {
         cls: "btn " + (r.enabled ? "btn-danger-outline" : ""),
-        text: r.enabled ? "ปิดกฎ…" : "เปิดกฎ…",
+        text: !r.data_available && !r.enabled ? "เปิดกฎไม่ได้ (รอข้อมูล)" : r.enabled ? "ปิดกฎ…" : "เปิดกฎ…",
         attrs: { type: "button" },
       });
       if (!r.data_available && !r.enabled) {
@@ -536,21 +863,21 @@
         toggle.setAttribute("aria-description", "เปิดไม่ได้เพราะยังไม่มีข้อมูลให้ตรวจ");
       }
       toggle.addEventListener("click", () => void toggleRule(r));
-      if (r.comparator !== "SCHEDULE" && r.data_available) {
-        const dry = el("button", { cls: "btn btn-ghost", text: "ทดลองค่า…", attrs: { type: "button" } });
-        dry.addEventListener("click", () => void dryRunRule(r));
-        row.appendChild(dry);
-      }
       row.appendChild(toggle);
 
+      const unitInfo = el("div", { cls: "pill-row" }, [
+        unitPill(r.scope),
+        el("span", { cls: "muted small", text: label("module", r.module) }),
+      ]);
+
       body.appendChild(
-        el("tr", null, [
-          td(nameCell),
-          td(label("module", r.module) + " · " + label("scope", r.scope)),
-          td(thresholdText(r)),
-          td(avail),
-          td(status),
-          td(row),
+        el("tr", { cls: rowCls }, [
+          td(nameCell, "กฎ", "cell-primary"),
+          td(unitInfo, "หน่วย"),
+          td(thresholdText(r), "เกณฑ์"),
+          td(avail, "ข้อมูล"),
+          td(status, "สถานะ"),
+          td(row, "จัดการ", "cell-actions"),
         ]),
       );
     }
@@ -584,26 +911,27 @@
     const body = $("routesBody");
     clearEl(body);
     if (!state.routes.length) {
-      const c = td("ยังไม่มีปลายทาง");
+      const c = td("ยังไม่มีปลายทาง", null, "table-empty");
       c.colSpan = 6;
       body.appendChild(el("tr", null, [c]));
       return;
     }
     for (const rt of state.routes) {
-      const btn = el("button", { cls: "btn btn-ghost", text: "ส่งทดสอบ…", attrs: { type: "button" } });
+      const rowCls = !rt.enabled ? "is-off" : rt.sandbox ? "is-trial" : "is-live";
+      const btn = el("button", { cls: "btn", text: "ส่งทดสอบ…", attrs: { type: "button" } });
       if (!rt.sandbox || !rt.enabled) {
         btn.disabled = true;
         btn.title = !rt.sandbox ? "ทดสอบได้เฉพาะปลายทางทดสอบ" : "ปลายทางนี้ปิดอยู่";
       }
       btn.addEventListener("click", () => void testRoute(rt));
       body.appendChild(
-        el("tr", null, [
-          td(el("div", null, [el("strong", { text: rt.destination_ref }), el("div", { cls: "muted small", text: rt.id })])),
-          td(label("scope", rt.unit)),
-          td((rt.severity_filter || []).map((s) => label("severity", s)).join(", ") || "-"),
-          td(rt.sandbox ? badge("ทดสอบ", "badge-info") : badge("ใช้งานจริง", "badge-live")),
-          td(rt.enabled ? "เปิด" : "ปิด"),
-          td(btn),
+        el("tr", { cls: rowCls }, [
+          td(el("div", null, [el("strong", { text: rt.destination_ref }), el("div", { cls: "muted small", text: rt.id })]), "ปลายทาง", "cell-primary"),
+          td(unitPill(rt.unit), "หน่วย"),
+          td((rt.severity_filter || []).map((s) => label("severity", s)).join(", ") || "-", "ระดับที่ส่ง"),
+          td(rt.sandbox ? pill("◇ ทดสอบ", "pill-trial") : pill("● ใช้งานจริง", "pill-live"), "ประเภท"),
+          td(rt.enabled ? pill("✓ เปิด", "pill-rec") : pill("○ ปิด", "pill-neutral"), "สถานะ"),
+          td(btn, "ทดสอบ", "cell-actions"),
         ]),
       );
     }
@@ -668,7 +996,7 @@
         : "ข้อความที่พักไว้จะถูกส่งออกไปทันที แม้เหตุการณ์จะผ่านไปแล้ว",
       noteLabel: "เหตุผล (บันทึกในประวัติ)",
       noteRequired: true,
-      confirmLabel: pause ? "หยุดส่ง" : "เปิดส่ง",
+      confirmLabel: pause ? "หยุดส่งทั้งหมด" : "เปิดส่งอีกครั้ง",
       danger: pause,
     });
     if (!ans) return;
@@ -677,7 +1005,7 @@
         method: "POST",
         body: JSON.stringify({ paused: pause, reason: ans.note }),
       });
-      toast(pause ? "หยุดส่งทั้งหมดแล้ว" : "เปิดส่งแล้ว");
+      toast(pause ? "หยุดส่งทั้งหมดแล้ว" : "เปิดส่งข้อความแล้ว");
       await loadAll();
     } catch (e) {
       await loadAll();
@@ -685,20 +1013,7 @@
     }
   }
 
-  function renderSending() {
-    const s = state.sending;
-    const btn = $("sendingBtn");
-    btn.textContent = s.paused ? "เปิดส่งอีกครั้ง…" : "หยุดส่งทั้งหมด…";
-    btn.className = "btn " + (s.paused ? "btn-primary" : "btn-danger-outline");
-    const note = $("sendingNote");
-    note.classList.toggle("hidden", !s.paused);
-    note.textContent = s.paused
-      ? "หยุดส่งทั้งหมดอยู่ ตั้งแต่ " + thaiTime(s.changed_at) + " โดย " + (s.changed_by || "-") + " · เหตุผล: " + (s.reason || "-")
-      : "";
-  }
-
   function renderDeliveries() {
-    renderSending();
     const body = $("deliveriesBody");
     clearEl(body);
     const isTrial = (i) => i.state === "SIMULATED";
@@ -706,39 +1021,53 @@
     const list = state.outbox.filter((i) => (f === "all" ? true : f === "trial" ? isTrial(i) : !isTrial(i)));
     $("deliveryCount").textContent = `ส่งจริง ${state.outbox.filter((i) => !isTrial(i)).length} · ทดลอง ${state.outbox.filter(isTrial).length} (จากรายการล่าสุดที่โหลดมา)`;
     if (!list.length) {
-      const c = td(state.outbox.length ? "ไม่มีรายการในตัวกรองนี้" : "ยังไม่มีรายการส่ง");
+      const c = td(state.outbox.length ? "ไม่มีรายการในตัวกรองนี้" : "ยังไม่มีรายการส่ง", null, "table-empty");
       c.colSpan = 6;
       body.appendChild(el("tr", null, [c]));
       return;
     }
     for (const item of list) {
       const st = item.state;
-      const cls = st === "ACCEPTED_BY_PROVIDER" ? "badge-ok" : st === "DEAD_LETTER" ? "badge-crit" : st === "UNKNOWN" ? "badge-warn" : "badge-neutral";
+      const cls =
+        st === "ACCEPTED_BY_PROVIDER"
+          ? "pill-rec"
+          : st === "DEAD_LETTER"
+            ? "pill-crit"
+            : st === "UNKNOWN"
+              ? "pill-warn"
+              : isTrial(item)
+                ? "pill-trial"
+                : "pill-neutral";
+      const rowCls = st === "DEAD_LETTER" ? "sev-crit" : st === "UNKNOWN" ? "sev-warn" : isTrial(item) ? "is-trial" : "";
       const act = el("div", { cls: "btn-row" });
       if (st === "UNKNOWN") {
         for (const [text, delivered] of [["ถึงแล้ว…", true], ["ไม่ถึง ส่งใหม่…", false]]) {
-          const b = el("button", { cls: "btn btn-ghost", text, attrs: { type: "button" } });
+          const b = el("button", { cls: "btn " + (delivered ? "" : "btn-danger-outline"), text, attrs: { type: "button" } });
           b.addEventListener("click", () => void reconcileDelivery(item, delivered));
           act.appendChild(b);
         }
       }
       if (st === "DEAD_LETTER") {
-        const b = el("button", { cls: "btn btn-ghost", text: "ส่งซ้ำ…", attrs: { type: "button" } });
+        const b = el("button", { cls: "btn", text: "ส่งซ้ำ…", attrs: { type: "button" } });
         b.addEventListener("click", () => void retryDelivery(item));
         act.appendChild(b);
       }
       const text = (item.payload && item.payload.text) || "";
+      const stText = isTrial(item) ? "◇ ทดลอง: ถ้าเปิดจริงจะส่ง" : label("outbox", st);
       body.appendChild(
-        el("tr", null, [
-          td(el("span", { text: thaiTime(item.next_attempt_at), title: item.id })),
-          td(item.route_id),
-          td(el("div", null, [
-            badge(isTrial(item) ? "ทดลอง: ถ้าเปิดจริงจะส่ง" : label("outbox", st), cls),
-            item.hold_reason ? el("div", { cls: "muted small", text: label("hold", item.hold_reason) }) : null,
-          ])),
-          td(String(item.attempts)),
-          td(el("span", { cls: "msg-preview", text: text.length > 90 ? text.slice(0, 90) + "…" : text, title: text })),
-          td(act),
+        el("tr", { cls: rowCls }, [
+          td(el("strong", { text: thaiTime(item.next_attempt_at), title: item.id }), "เวลา", "cell-primary"),
+          td(item.route_id, "ปลายทาง"),
+          td(
+            el("div", null, [
+              pill(stText, cls),
+              item.hold_reason ? el("div", { cls: "muted small", text: label("hold", item.hold_reason) }) : null,
+            ]),
+            "สถานะ",
+          ),
+          td(String(item.attempts), "ครั้งที่ลอง"),
+          td(el("span", { cls: "msg-preview", text: text.length > 90 ? text.slice(0, 90) + "…" : text, title: text }), "ข้อความ"),
+          td(act.childElementCount ? act : el("span", { cls: "muted small", text: "-" }), "จัดการ", "cell-actions"),
         ]),
       );
     }
@@ -796,14 +1125,10 @@
     try {
       const h = await fetch("/health").then((r) => r.json());
       state.health = h;
-      const mock = (h.adapter_mode || "mock") === "mock";
-      $("adapterBadge").textContent = mock ? "ตัวส่ง: จำลอง" : "ตัวส่ง: " + String(h.adapter_mode).toUpperCase();
-      $("adapterBadge").className = "badge " + (mock ? "badge-neutral" : "badge-live");
     } catch {
       state.health = null;
-      $("adapterBadge").textContent = "ออฟไลน์";
-      $("adapterBadge").className = "badge badge-crit";
     }
+    renderModeIndicators();
   }
 
   function setConnected(connected) {
@@ -819,6 +1144,7 @@
     if (!token) {
       setConnected(false);
       showBanner("ใส่ Notify API Token ด้านบนเพื่อเข้าใช้งาน");
+      renderModeIndicators();
       renderHealth();
       return;
     }
@@ -836,13 +1162,16 @@
       showBanner("");
 
       const open = incidents.filter((i) => i.state === "OPEN" && !i.trial).length;
-      $("kpiActive").textContent = String(summary.active_incidents ?? 0);
+      const activeTotal = summary.active_incidents ?? 0;
+      $("kpiActive").textContent = String(activeTotal);
       $("kpiActiveSub").textContent = [open ? "ยังไม่มีคนรับ " + open : "", summary.trial_active ? "ทดลอง " + summary.trial_active : ""].filter(Boolean).join(" · ");
       $("kpiEnabled").textContent = `${summary.rules_enabled ?? 0} / ${summary.rules_total ?? 0}`;
       $("kpiUnavailable").textContent = String(summary.rules_unavailable ?? 0);
       const pending = (summary.outbox_counts?.PENDING || 0) + (summary.outbox_counts?.RETRY_WAIT || 0);
       $("kpiOutbox").textContent = String(pending);
+      $("tab-incidents").textContent = activeTotal > 0 ? "เหตุการณ์ (" + activeTotal + ")" : "เหตุการณ์";
 
+      renderModeIndicators();
       renderUnitCards();
       renderIncidentsTable();
       renderRules();
@@ -851,18 +1180,21 @@
       $("lastUpdated").textContent = "อัปเดต " + fmtTime.format(new Date()) + " น.";
     } catch (e) {
       if (e.message === "http_401" || e.message === "unauthorized") setConnected(false);
+      renderModeIndicators();
       showBanner("โหลดข้อมูลไม่ได้: " + errorText(e));
     }
     renderHealth();
   }
 
-  // ---------- routing: #/ (unit) and #/it/<tab> ----------
+  // ---------- routing: #/ (unit default) and #/it/<tab> ----------
   function route() {
     const m = /^#\/it(?:\/([a-z]+))?/.exec(location.hash);
     const isIt = !!m;
     const tab = isIt && IT_TABS.includes(m[1]) ? m[1] : "overview";
     $("view-unit").classList.toggle("hidden", isIt);
     $("view-it").classList.toggle("hidden", !isIt);
+    // Option B3: hide duplicate Alert Strip on Unit view; show compact expandable B1 strip on IT view
+    $("alertStripMount").classList.toggle("hidden", !isIt);
     $("viewLinkUnit").setAttribute("aria-current", isIt ? "false" : "page");
     $("viewLinkIt").setAttribute("aria-current", isIt ? "page" : "false");
     document.querySelectorAll(".tab").forEach((t) => {
@@ -872,14 +1204,21 @@
       t.tabIndex = on ? 0 : -1;
     });
     document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("hidden", p.id !== "panel-" + tab));
+    renderModeIndicators();
   }
 
   const tabs = Array.from(document.querySelectorAll(".tab"));
   tabs.forEach((btn, i) => {
     btn.addEventListener("click", () => { location.hash = "#/it/" + btn.dataset.tab; });
     btn.addEventListener("keydown", (e) => {
-      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-      const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (i + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (i + tabs.length - 1) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx === -1) return;
+      e.preventDefault();
+      const next = tabs[nextIdx];
       location.hash = "#/it/" + next.dataset.tab;
       next.focus();
     });
@@ -887,6 +1226,7 @@
   window.addEventListener("hashchange", route);
 
   $("sendingBtn").addEventListener("click", () => void toggleSending());
+  $("ribbonResumeBtn").addEventListener("click", () => void toggleSending());
   $("incidentFilter").addEventListener("change", renderIncidentsTable);
   $("deliveryFilter").addEventListener("change", renderDeliveries);
 
