@@ -15,6 +15,7 @@ import {
   renderAlertMessage,
   renderCustomTemplate,
   renderDailyBrief,
+  scopeLabelThai,
   type AlertRule,
   type NotificationRoute,
 } from "../src/index.js";
@@ -140,9 +141,42 @@ describe("Phase 2 — Thai Templates & Allowlist", () => {
       },
     });
     assert.match(text, /\[NYFlow Insight \| RECOVERY\]/);
+    assert.match(text, /หอผู้ป่วยใน \(IPD\)/);
     assert.match(text, /09:00/);
     assert.match(text, /09:20/);
     assert.match(text, /Incident: inc-abc-123/);
+  });
+
+  it("uses unified Thai unit labels across alert messages", () => {
+    assert.equal(scopeLabelThai("IPD"), "หอผู้ป่วยใน (IPD)");
+    assert.equal(scopeLabelThai("ER"), "ห้องฉุกเฉิน (ER)");
+    assert.equal(scopeLabelThai("OPD"), "ผู้ป่วยนอก (OPD)");
+    assert.equal(scopeLabelThai("INFRA"), "ระบบ IT");
+    assert.equal(scopeLabelThai("HOSPITAL"), "ทั้ง รพ.");
+
+    const infraMsg = renderAlertMessage({
+      rule: seedRule({ id: "MON-001", module: "MONITOR", name: "ข้อมูล HiWin ไม่อัปเดต", scope: "INFRA", severity: "CRITICAL" }),
+      incidentId: "inc-infra-1",
+      eventType: "OPENED",
+      snapshot: {
+        metric_key: "device_heartbeat_age_sec",
+        scope: "INFRA",
+        window_start: "2026-12-21T02:15:00Z",
+        window_end: "2026-12-21T02:20:00Z",
+        observed_at: "2026-12-21T02:20:00Z",
+        value: 640,
+        denominator: undefined,
+        sample_size: undefined,
+        unit: "sec",
+        source: "nyflow-monitor",
+        quality_status: "VALID",
+        quality_reasons: [],
+        coverage: 1,
+        definition_version: "v1",
+      },
+    });
+    assert.match(infraMsg, /ข้อมูล HiWin ไม่อัปเดต · ระบบ IT/);
+    assert.doesNotMatch(infraMsg, /\(INFRA\)/);
   });
 });
 

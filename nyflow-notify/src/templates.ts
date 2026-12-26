@@ -149,6 +149,19 @@ function comparatorSymbol(comp: AlertRule["comparator"]): string {
   }
 }
 
+const SCOPE_LABELS_THAI: Readonly<Record<string, string>> = {
+  IPD: "หอผู้ป่วยใน (IPD)",
+  ER: "ห้องฉุกเฉิน (ER)",
+  OPD: "ผู้ป่วยนอก (OPD)",
+  INFRA: "ระบบ IT",
+  HOSPITAL: "ทั้ง รพ.",
+};
+
+/** Standard Thai unit label shared across LINE messages, Alert Strip, Console, and LIFF ack page. */
+export function scopeLabelThai(scope: string): string {
+  return SCOPE_LABELS_THAI[scope] ?? scope;
+}
+
 /**
  * PRD Section 8: Plain-text operational alert and RECOVERY templates.
  */
@@ -175,11 +188,12 @@ export function renderAlertMessage(args: {
         : "Monitor";
 
   const valueText = snapshotText(snapshot);
+  const unitLabel = scopeLabelThai(rule.scope);
 
   if (eventType === "RECOVERY") {
     const lines = [
       `[NYFlow ${moduleLabel} | RECOVERY]`,
-      `${rule.name} (${rule.scope}) กลับเข้าสู่เกณฑ์ปกติ`,
+      `${rule.name} · ${unitLabel} กลับเข้าสู่เกณฑ์ปกติ`,
       `เวลาเริ่ม: ${openedAtIso ? formatBangkokTime(openedAtIso) : "-"} | ปิดเหตุการณ์: ${formatBangkokTime(snapshot.observed_at)}`,
       `ค่าล่าสุด: ${valueText} | คุณภาพ: ${qualityLabelThai(snapshot.quality_status)}`,
       `Incident: ${incidentId}`,
@@ -202,7 +216,7 @@ export function renderAlertMessage(args: {
 
   const lines = [
     `[NYFlow ${moduleLabel} | ${badge}]`,
-    `${rule.name} (${rule.scope})`,
+    `${rule.name} · ${unitLabel}`,
     `เวลา ${formatBangkokTime(snapshot.observed_at)} | ค่าปัจจุบัน ${valueText}${thresholdText}`,
     rule.persistence_sec > 0
       ? `เกินเกณฑ์ต่อเนื่อง ${Math.round(rule.persistence_sec / 60)} นาที | คุณภาพ: ${qualityLabelThai(snapshot.quality_status)}`

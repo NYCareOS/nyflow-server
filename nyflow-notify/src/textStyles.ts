@@ -4,8 +4,8 @@ import { formatBangkokDateTime, formatBangkokTime, type DailyBriefInput } from "
 
 /** ถ้อยคำสั่งการเป็นร่างให้เจ้าของระบบตัดสิน ยังไม่ผ่านหน่วยงานที่รับข้อความ */
 const WORDS: Record<string, { what: string; where: string; ok: string; act: string; limit: string }> = {
-  "INS-002": { what: "เตียงใกล้เต็ม", where: "หอผู้ป่วยใน", ok: "เตียงว่างขึ้นแล้ว", act: "เช็กเตียงที่จำหน่ายได้วันนี้ และแจ้ง ER ก่อนรับเพิ่ม", limit: "90%" },
-  "MON-001": { what: "ข้อมูล HiWin ไม่อัปเดต", where: "NYFlow Insight", ok: "ข้อมูล HiWin กลับมาแล้ว", act: "IT ตรวจการเชื่อมต่อ HiWin และฐานสำรอง ระหว่างนี้อย่าใช้เลขบนหน้าจอเป็นค่าปัจจุบัน", limit: "" },
+  "INS-002": { what: "เตียงใกล้เต็ม", where: "หอผู้ป่วยใน (IPD)", ok: "เตียงว่างขึ้นแล้ว", act: "เช็กเตียงที่จำหน่ายได้วันนี้ และแจ้ง ER ก่อนรับเพิ่ม", limit: "90%" },
+  "MON-001": { what: "ข้อมูล HiWin ไม่อัปเดต", where: "ระบบ IT · NYFlow Insight", ok: "ข้อมูล HiWin กลับมาแล้ว", act: "IT ตรวจการเชื่อมต่อ HiWin และฐานสำรอง ระหว่างนี้อย่าใช้เลขบนหน้าจอเป็นค่าปัจจุบัน", limit: "" },
 };
 
 function span(fromIso: string, toIso: string): string {
