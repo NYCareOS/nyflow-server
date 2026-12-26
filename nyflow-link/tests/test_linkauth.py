@@ -2,6 +2,7 @@
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import linkauth  # noqa: E402
@@ -96,6 +97,11 @@ class LinkAuthTest(unittest.TestCase):
         self.assertEqual(linkauth.safe_next("/triage?ws=1"), "/triage?ws=1")
         self.assertEqual(linkauth.safe_next("//evil.example"), "")
         self.assertEqual(linkauth.safe_next("https://evil.example"), "")
+        # browsers drop tabs and line breaks from a URL, so "/<tab>/host" would leave the site
+        for ch in ("\t", "\r", "\n", "\x00", "\x7f", "\u2028", "ก"):
+            self.assertEqual(linkauth.safe_next(f"/{ch}/evil.example"), "", repr(ch))
+            self.assertEqual(linkauth.parse_login_form(urlencode({"code": "1", "next": f"/triage{ch}x"}).encode()), ("1", ""), repr(ch))
+        self.assertEqual(linkauth.safe_next("/triage?q=%E0%B8%81&ws=1"), "/triage?q=%E0%B8%81&ws=1")
 
 
 if __name__ == "__main__":

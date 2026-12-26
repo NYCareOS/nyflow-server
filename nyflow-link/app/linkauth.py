@@ -50,7 +50,9 @@ def required_point(path: str) -> str | None:
 
 
 def safe_next(raw: str) -> str:
-    return raw if raw.startswith("/") and not raw.startswith("//") and "\\" not in raw else ""
+    # Printable ASCII only: a browser drops tabs and line breaks ("/<tab>/x" becomes "//x"), and they would also split the header.
+    ok = raw.startswith("/") and not raw.startswith("//") and "\\" not in raw and raw.isascii() and raw.isprintable()
+    return raw if ok else ""
 
 
 class LinkAuth:
