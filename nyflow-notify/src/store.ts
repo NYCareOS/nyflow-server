@@ -21,7 +21,7 @@ export interface NotifyStore {
 
   getActiveIncident(ruleId: string, scope: string): Promise<AlertIncident | null>;
   getIncidentById(id: string): Promise<AlertIncident | null>;
-  listIncidents(): Promise<readonly AlertIncident[]>;
+  listIncidents(filter?: "active"): Promise<readonly AlertIncident[]>;
   upsertIncident(incident: AlertIncident): Promise<AlertIncident>;
 
   /**
@@ -222,8 +222,9 @@ export class InMemoryNotifyStore implements NotifyStore {
     return this.incidents.get(id) ?? null;
   }
 
-  async listIncidents(): Promise<readonly AlertIncident[]> {
-    return [...this.incidents.values()];
+  async listIncidents(filter?: "active"): Promise<readonly AlertIncident[]> {
+    const incidents = [...this.incidents.values()];
+    return filter === "active" ? incidents.filter((i) => ACTIVE_STATES.has(i.state)) : incidents;
   }
 
   async upsertIncident(incident: AlertIncident): Promise<AlertIncident> {
@@ -696,11 +697,15 @@ export class PostgresNotifyStore implements NotifyStore {
     return res.rows[0] ?? null;
   }
 
-  async listIncidents(): Promise<readonly AlertIncident[]> {
+  async listIncidents(filter?: "active"): Promise<readonly AlertIncident[]> {
+    // Filter before ordering: a long-running alarm may predate hundreds of closed incidents.
+    const selection = filter === "active"
+      ? "WHERE state IN ('PENDING','OPEN','ACKNOWLEDGED','RECOVERY_PENDING') ORDER BY created_at DESC"
+      : "ORDER BY created_at DESC LIMIT 200";
     const res = await this.q<AlertIncident & QueryResultRow>(
       `SELECT id, rule_id, scope, state, severity, breach_started_at, opened_at, acknowledged_at,
               recovery_started_at, resolved_at, resolution_reason, last_valid_observed_at, last_notified_at, data_stale, delivery_problem, trial, last_notified_value
-       FROM notify.alert_incidents ORDER BY created_at DESC LIMIT 200`,
+       FROM notify.alert_incidents ${selection}`,
     );
     return res.rows;
   }

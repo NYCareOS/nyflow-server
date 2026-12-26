@@ -71,16 +71,23 @@ export class NotifyScheduler {
   };
 
   private readonly policy: NotifyPolicy;
+  private readonly collectIntervalMs: number;
   private lastGoodCollectMs = Number.NEGATIVE_INFINITY;
   private lastBeatMs = Number.NEGATIVE_INFINITY;
 
   constructor(private readonly opts: NotifySchedulerOptions) {
     this.policy = { ...DEFAULT_POLICY, ...opts.policy };
+    this.collectIntervalMs = opts.collectIntervalMs ?? 60_000;
     if (opts.heartbeat) this.state = { ...this.state, relayWatch: "waiting" };
   }
 
   getHealth(): SchedulerHealthState {
     return this.state;
+  }
+
+  /** The dashboard must not report all clear before a first collection or after a stalled loop. */
+  isCollectionOverdue(nowMs = Date.now()): boolean {
+    return !Number.isFinite(this.lastGoodCollectMs) || nowMs - this.lastGoodCollectMs > 3 * this.collectIntervalMs;
   }
 
   /** One round at a time: a call during a running round waits for that round. */
@@ -273,7 +280,6 @@ export class NotifyScheduler {
   }
 
   start(): void {
-    const collectMs = this.opts.collectIntervalMs ?? 60_000;
     const workerMs = this.opts.workerIntervalMs ?? 10_000;
     this.stop();
     this.stopping = false;
@@ -283,7 +289,7 @@ export class NotifyScheduler {
 
     this.collectTimer = setInterval(() => {
       void this.runCollectOnce();
-    }, collectMs);
+    }, this.collectIntervalMs);
     this.workerTimer = setInterval(() => {
       void this.runWorkerOnce();
     }, workerMs);

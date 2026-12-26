@@ -231,12 +231,15 @@ async function bootstrap(): Promise<void> {
   });
 
   const api = new NotifyApiService(store, adapter);
-  const resolveActor = createTokenResolver(parseTokensFromEnv());
+  const dashboardStripKey = process.env.INTERNAL_ALERTS_KEY;
+  // An accidentally duplicated service key must never grant the dashboard console privileges.
+  const resolveActor = createTokenResolver(parseTokensFromEnv().filter((e) => e.token !== dashboardStripKey));
   const server = createNotifyHttpServer({
     api,
     store,
     scheduler,
     resolveActor,
+    dashboardStripKey,
     adapterMode,
   });
 
