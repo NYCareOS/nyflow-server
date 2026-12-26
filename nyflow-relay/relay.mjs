@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 const DEFAULT_MOPH_URL = "https://morpromt2f.moph.go.th/api/notify/send";
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_TEXT_CHARS = 1900;
@@ -31,6 +31,96 @@ const FORBIDDEN_TEXT_PATTERNS = [
 export function findForbiddenPattern(text) {
   for (const rule of FORBIDDEN_TEXT_PATTERNS) if (rule.re.test(text)) return rule.label;
   return null;
+}
+
+const FLEX_BUBBLE_KEYS = new Set(["type", "header", "body", "footer"]);
+const FLEX_BOX_KEYS = new Set(["type", "layout", "backgroundColor", "spacing", "margin", "paddingAll", "contents"]);
+const FLEX_TEXT_KEYS = new Set(["type", "text", "color", "size", "weight", "wrap", "align", "flex", "margin"]);
+const FLEX_SEP_KEYS = new Set(["type", "margin", "color"]);
+const FLEX_BTN_KEYS = new Set(["type", "style", "color", "height", "action"]);
+
+/** ตรวจโครงสร้างการ์ด LINE Flex เฉพาะชุดฟิลด์ที่ MOPH รองรับ และกันข้อมูลผู้ป่วยชั้นที่สอง */
+export function validateFlexCard(card) {
+  if (!card || typeof card !== "object" || Array.isArray(card)) return { ok: false, error: "bad_flex_card" };
+  if (card.type !== "flex" || typeof card.altText !== "string" || !card.altText.trim() || card.altText.length > 400) {
+    return { ok: false, error: "bad_flex_card" };
+  }
+  const altHit = findForbiddenPattern(card.altText);
+  if (altHit) return { ok: false, error: `forbidden_pattern:${altHit}` };
+  const bubble = card.contents;
+  if (!bubble || typeof bubble !== "object" || Array.isArray(bubble) || bubble.type !== "bubble" || !bubble.body) {
+    return { ok: false, error: "bad_flex_card" };
+  }
+  for (const k of Object.keys(bubble)) if (!FLEX_BUBBLE_KEYS.has(k)) return { ok: false, error: "bad_flex_card" };
+  let nodes = 0;
+  const walk = (node, depth) => {
+    if (++nodes > 60 || depth > 8 || !node || typeof node !== "object" || Array.isArray(node)) return "bad_flex_card";
+    if (node.type === "box") {
+      if (!["vertical", "horizontal"].includes(node.layout) || !Array.isArray(node.contents)) return "bad_flex_card";
+      for (const k of Object.keys(node)) if (!FLEX_BOX_KEYS.has(k)) return "bad_flex_card";
+      for (const child of node.contents) {
+        const err = walk(child, depth + 1);
+        if (err) return err;
+      }
+      return null;
+    }
+    if (node.type === "text") {
+      if (typeof node.text !== "string" || !node.text) return "bad_flex_card";
+      for (const k of Object.keys(node)) if (!FLEX_TEXT_KEYS.has(k)) return "bad_flex_card";
+      const hit = findForbiddenPattern(node.text);
+      return hit ? `forbidden_pattern:${hit}` : null;
+    }
+    if (node.type === "separator") {
+      for (const k of Object.keys(node)) if (!FLEX_SEP_KEYS.has(k)) return "bad_flex_card";
+      return null;
+    }
+    if (node.type === "button") {
+      for (const k of Object.keys(node)) if (!FLEX_BTN_KEYS.has(k)) return "bad_flex_card";
+      const a = node.action;
+      if (!a || typeof a !== "object" || a.type !== "uri" || typeof a.label !== "string" || !a.label || typeof a.uri !== "string" || !a.uri.startsWith("https://")) {
+        return "bad_flex_card";
+      }
+      const hit = findForbiddenPattern(a.label);
+      return hit ? `forbidden_pattern:${hit}` : null;
+    }
+    return "bad_flex_card";
+  };
+  for (const part of [bubble.header, bubble.body, bubble.footer]) {
+    if (part !== undefined) {
+      const err = walk(part, 1);
+      if (err) return { ok: false, error: err };
+    }
+  }
+  return { ok: true };
+}
+
+/** การ์ดเตือนเมื่อ NYFlow Notify เงียบเกินกำหนด (ใช้ร่วมกับข้อความล้วนเป็น fallback) */
+export function watchSilentCard(since) {
+  return {
+    type: "flex",
+    altText: `▲ วิกฤต · ระบบ IT · NYFlow หยุดทำงาน (ไม่มีสัญญาณตั้งแต่ ${since} น.)`,
+    contents: {
+      type: "bubble",
+      header: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#991B1B",
+        contents: [
+          { type: "text", text: "▲ วิกฤต · ระบบเตือน NYFlow หยุดทำงาน", color: "#FFFFFF", size: "sm", weight: "bold", wrap: true },
+          { type: "text", text: "ระบบ IT · ตรวจจับจากเครื่องช่วยส่ง", color: "#FEE2E2", size: "xs", wrap: true },
+        ],
+      },
+      body: {
+        type: "box",
+        layout: "vertical",
+        spacing: "sm",
+        contents: [
+          { type: "text", text: `ไม่มีสัญญาณตั้งแต่ ${since} น.`, size: "md", weight: "bold", color: "#0F172A", wrap: true },
+          { type: "text", text: "ระหว่างนี้ระบบจะไม่ส่งเตือนเตียงและสรุปเช้าอัตโนมัติ", size: "sm", color: "#334155", wrap: true },
+        ],
+      },
+    },
+  };
 }
 
 /** อ่านไฟล์ KEY=VALUE แบบง่าย ค่าที่ตั้งใน environment อยู่แล้วจะไม่ถูกทับ */
@@ -207,8 +297,26 @@ function readBody(req) {
   });
 }
 
+/**
+ * ผลจริงอยู่ในตัวคำตอบ: MOPH ตอบ HTTP 200 แม้รหัสผิด เช่น {"status":401,"message":"Unauthorized"}
+ * คู่มือเรียกช่องนี้ว่า message_code ของจริงใช้ status จึงอ่านทั้งสองช่อง ถ้าขัดกันให้ถือตามช่องที่ไม่ใช่ 200
+ */
+function bodyCode(data) {
+  if (!data || typeof data !== "object") return null;
+  const given = [data.message_code, data.status].filter((v) => v !== undefined && v !== null && v !== "");
+  const codes = given.map((v) => (/^[1-5]\d\d$/.test(String(v)) ? Number(v) : null));
+  if (!codes.length || codes.includes(null)) return null;
+  return codes.find((c) => c !== 200) ?? 200;
+}
+
+/** ชื่อช่องในคำตอบเท่านั้น ไม่เก็บค่า */
+function bodyShape(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return "not_object";
+  return Object.keys(data).slice(0, 8).map((k) => (/^[A-Za-z_]{1,24}$/.test(k) ? k : "?")).join(",");
+}
+
 /** ส่งหนึ่งข้อความไป MOPH Notify ตามแบบ namyuen-rm-worker src/server/moph.js */
-export async function sendToMoph(config, keys, text, fetchImpl = globalThis.fetch) {
+export async function sendToMoph(config, keys, message, fetchImpl = globalThis.fetch) {
   let res;
   try {
     res = await fetchImpl(config.mophUrl, {
@@ -219,7 +327,7 @@ export async function sendToMoph(config, keys, text, fetchImpl = globalThis.fetc
         "client-key": keys.clientKey,
         "secret-key": keys.secretKey,
       },
-      body: JSON.stringify({ messages: [{ type: "text", text }] }),
+      body: JSON.stringify({ messages: [typeof message === "string" ? { type: "text", text: message } : message] }),
       signal: AbortSignal.timeout(config.mophTimeoutMs),
     });
   } catch (err) {
@@ -233,14 +341,15 @@ export async function sendToMoph(config, keys, text, fetchImpl = globalThis.fetc
   } catch {
     // บางครั้งไม่มี JSON
   }
-  const code = data && typeof data === "object" ? data.message_code : undefined;
-  if (res.ok && Number(code) === 200) return { kind: "ok", httpStatus: res.status };
-  // ตอบ 2xx แต่ไม่มี message_code ยืนยัน: อาจส่งแล้วหรือยังก็ได้
-  if (res.ok && (code === undefined || code === null)) return { kind: "unknown", detail: "moph_unverified_response" };
-  if (res.status === 429) return { kind: "rate_limited", retryAfter: res.headers.get("retry-after") || "60" };
-  if (res.status === 503) return { kind: "retryable", detail: "moph_http_503" };
-  if (res.status >= 500 || res.status === 408) return { kind: "unknown", detail: `moph_http_${res.status}` };
-  return { kind: "rejected", detail: res.ok ? `moph_message_code_${code}` : `moph_http_${res.status}` };
+  const code = res.ok ? bodyCode(data) : res.status;
+  if (res.ok && code === 200) return { kind: "ok", httpStatus: res.status };
+  // ตอบ 2xx แต่อ่านผลไม่ได้: อาจส่งแล้วหรือยังก็ได้ เก็บชื่อช่องไว้ดูว่า MOPH เปลี่ยนรูปแบบหรือไม่
+  if (code === null) return { kind: "unknown", detail: "moph_unverified_response", shape: bodyShape(data) };
+  const detail = `${res.ok ? "moph_status" : "moph_http"}_${code}`;
+  if (code === 429) return { kind: "rate_limited", retryAfter: res.headers.get("retry-after") || "60" };
+  if (code === 503) return { kind: "retryable", detail };
+  if (code >= 500 || code === 408) return { kind: "unknown", detail };
+  return { kind: "rejected", detail };
 }
 
 const hhmm = (ms) => new Date(ms + 7 * 36e5).toISOString().slice(11, 16);
@@ -277,13 +386,19 @@ class Watch {
     const silent = this.now() - Math.max(last, this.startedAt) > this.config.watchSilentMs;
     if (silent === alarmed) return;
     if (!silent && this.now() - last > this.config.watchSilentMs) return; // เพิ่งเปิดเครื่อง ยังไม่ได้ยินสัญญาณใหม่
+    const since = hhmm(last);
     const text = silent
-      ? `🔴 ระบบเตือน NYFlow หยุดทำงาน\nไม่มีสัญญาณจาก Notify ตั้งแต่ ${hhmm(last)} น.\nระหว่างนี้จะไม่มีการเตือนเตียงและสรุปเช้า\nทำต่อ: IT ตรวจเครื่อง NYFlow และบริการ nyflow-notify`
-      : `🟢 ระบบเตือน NYFlow กลับมาส่งสัญญาณแล้ว ${hhmm(this.now())} น.`;
+      ? `▲ วิกฤต · ระบบ IT · NYFlow หยุดทำงาน\nไม่มีสัญญาณจาก Notify ตั้งแต่ ${since} น.\nผลกระทบ: ระหว่างนี้จะไม่มีการเตือนเตียงและสรุปเช้า`
+      : `✓ ปกติ · ระบบ IT · NYFlow กลับมาส่งสัญญาณแล้ว\nได้รับสัญญาณล่าสุดเวลา ${hhmm(this.now())} น.`;
+    const card = silent ? watchSilentCard(since) : null;
     const keys = keysFor(this.config, this.config.watchRef);
     this.busy = true;
     try {
-      const result = this.config.dryRun ? { kind: "ok" } : await sendToMoph(this.config, keys, text, this.fetchImpl);
+      let result = this.config.dryRun ? { kind: "ok" } : await sendToMoph(this.config, keys, card || text, this.fetchImpl);
+      if (!this.config.dryRun && card && result.kind === "rejected") {
+        log("card_refused", { ref: this.config.watchRef, detail: result.detail });
+        result = await sendToMoph(this.config, keys, text, this.fetchImpl);
+      }
       log(silent ? "watch_silent" : "watch_back", { result: result.kind });
       // ส่งไม่ออกแน่นอน = ลองใหม่รอบหน้า ส่วนไม่รู้ผล = ไม่ส่งซ้ำ
       if (result.kind === "ok" || result.kind === "unknown") this.save({ alarmed: silent });
@@ -364,6 +479,14 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
       log("blocked_privacy", { ...meta, pattern: hit });
       return reply(res, 422, { error: `forbidden_pattern:${hit}` });
     }
+    const card = body.flex !== undefined ? body.flex : null;
+    if (card !== null) {
+      const flexCheck = validateFlexCard(card);
+      if (!flexCheck.ok) {
+        log(flexCheck.error.startsWith("forbidden_pattern:") ? "blocked_privacy" : "bad_flex_card", { ...meta, error: flexCheck.error });
+        return reply(res, 422, { error: flexCheck.error });
+      }
+    }
 
     const prev = sent.get(key);
     const hash = crypto.createHash("sha256").update(`${ref}\0${text}`).digest("hex");
@@ -396,7 +519,11 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
       log("state_save_failed", meta);
       return reply(res, 503, { error: "relay_state_unavailable" }); // จำไม่ได้ว่าส่ง = ไม่ส่ง
     }
-    const result = await sendToMoph(config, keys, text, fetchImpl);
+    let result = await sendToMoph(config, keys, card || text, fetchImpl);
+    if (card && result.kind === "rejected") {
+      log("card_refused", { ...meta, detail: result.detail });
+      result = await sendToMoph(config, keys, text, fetchImpl);
+    }
     if (result.kind === "ok") {
       const id = `relay-${crypto.randomUUID()}`;
       remember(() => sent.set(key, { status: "sent", ref: id, hash }));
@@ -405,7 +532,7 @@ export function createRelay(config, { fetchImpl = globalThis.fetch, now: clock =
     }
     if (result.kind === "unknown") {
       remember(() => sent.set(key, { status: "unknown", hash }));
-      log("unknown", { ...meta, detail: result.detail });
+      log("unknown", { ...meta, detail: result.detail, shape: result.shape });
       return reply(res, 409, { error: result.detail === "moph_timeout" ? "moph_timeout_unknown" : `${result.detail}_unknown` });
     }
     remember(() => sent.delete(key));

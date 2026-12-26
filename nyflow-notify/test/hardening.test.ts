@@ -485,8 +485,8 @@ describe("NT-04 Kill switch, routes and content", () => {
     await processOutboxBatch({ store, adapter, workerId: "w1" }, BASE_TIME);
     assert.equal(bodies.length, 1);
     assert.deepEqual(Object.keys(bodies[0]!).sort(), [
-      "destination_ref", "event_type", "idempotency_key", "incident_id", "module", "route_id", "severity", "text",
+      "destination_ref", "event_type", "flex", "idempotency_key", "incident_id", "module", "route_id", "severity", "text",
     ]);
-    assert.doesNotMatch(String(bodies[0]!.text), /\b(HN|VN|CID)\b|\d{13}/i);
+    assert.doesNotMatch(JSON.stringify(bodies[0]), /\b(HN|VN|CID)\b|\d{13}/i);
   });
 });

@@ -6,16 +6,18 @@ import type {
   Comparator,
   DeliveryProblem,
   EventType,
+  LineFlexMessage,
   NotifyLogger,
   OutboxRecord,
   OutboundPayload,
+  ReminderReason,
   ValidatedMetricSnapshot,
 } from "./types.js";
 import { noopLogger } from "./types.js";
 import { validateOutboundPayload } from "./privacy.js";
 import type { NotifyStore } from "./store.js";
 import { shownValue } from "./bedText.js";
-import { renderAlertMessage } from "./templates.js";
+import { renderAlertFlex, renderAlertMessage } from "./templates.js";
 import { DEFAULT_POLICY, reminderDue, type NotifyPolicy } from "./policy.js";
 
 export type EvaluationOutcome =
@@ -124,6 +126,8 @@ function formatAlertText(args: {
   readonly eventType: EventType;
   readonly snapshot: ValidatedMetricSnapshot;
   readonly openedAtIso?: string | null;
+  readonly reminderReason?: ReminderReason | undefined;
+  readonly acknowledged?: boolean | undefined;
   readonly nowIso: string;
   readonly policy: NotifyPolicy;
 }): string {
@@ -133,6 +137,8 @@ function formatAlertText(args: {
     eventType: args.eventType,
     snapshot: args.snapshot,
     openedAtIso: args.openedAtIso,
+    reminderReason: args.reminderReason,
+    acknowledged: args.acknowledged,
     nowIso: args.nowIso,
     style: args.policy.textStyle,
   });
@@ -381,6 +387,7 @@ export async function evaluateRule(args: {
             rule,
             incident: reminded,
             eventType: "REMINDER",
+            reminderReason: due,
             dedupKey: `${reminded.id}:REMINDER:${bucket}`,
             snapshot: args.snapshot,
             nowIso: args.nowIso,
@@ -452,6 +459,7 @@ export async function emitScheduledReport(args: {
   readonly ruleId: string;
   readonly localPeriodKey: string; // e.g. "2026-12-21" in Asia/Bangkok
   readonly text: string;
+  readonly flex?: LineFlexMessage | undefined;
   readonly nowIso: string;
   readonly forceDryRun?: boolean;
 }): Promise<{ readonly emitted: boolean; readonly outboxCount: number; readonly reason?: string }> {
@@ -472,6 +480,7 @@ export async function emitScheduledReport(args: {
     const incidentId = randomUUID();
     const payload: OutboundPayload = {
       text: args.text,
+      ...(args.flex ? { flex: args.flex } : {}),
       module: rule.module,
       severity: rule.severity,
       incident_id: incidentId,
@@ -541,6 +550,7 @@ async function commitWithNotification(args: {
   readonly rule: AlertRule;
   readonly incident: AlertIncident;
   readonly eventType: EventType;
+  readonly reminderReason?: ReminderReason | undefined;
   readonly dedupKey: string;
   readonly snapshot: ValidatedMetricSnapshot;
   readonly nowIso: string;
@@ -549,6 +559,20 @@ async function commitWithNotification(args: {
 }): Promise<EvaluationOutcome> {
   const routes = await args.store.listRoutesForUnit(args.incident.scope, args.rule.severity);
   const eventId = randomUUID();
+  const acknowledged = Boolean(args.incident.acknowledged_at);
+  const flex =
+    args.policy.textStyle === "current"
+      ? renderAlertFlex({
+          rule: args.rule,
+          incidentId: args.incident.id,
+          eventType: args.eventType,
+          snapshot: args.snapshot,
+          openedAtIso: args.incident.opened_at,
+          reminderReason: args.reminderReason,
+          acknowledged,
+          nowIso: args.nowIso,
+        })
+      : null;
   const payload: OutboundPayload = {
     text: formatAlertText({
       rule: args.rule,
@@ -556,9 +580,12 @@ async function commitWithNotification(args: {
       eventType: args.eventType,
       snapshot: args.snapshot,
       openedAtIso: args.incident.opened_at,
+      reminderReason: args.reminderReason,
+      acknowledged,
       nowIso: args.nowIso,
       policy: args.policy,
     }),
+    ...(flex ? { flex } : {}),
     module: args.rule.module,
     severity: args.rule.severity,
     incident_id: args.incident.id,

@@ -51,6 +51,19 @@ export function findForbiddenKeys(node: unknown, path = "root"): string | null {
   return null;
 }
 
+function collectTextStrings(node: unknown, out: string[]): void {
+  if (typeof node === "string") {
+    out.push(node);
+    return;
+  }
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectTextStrings(item, out);
+    return;
+  }
+  for (const v of Object.values(node)) collectTextStrings(v, out);
+}
+
 /**
  * Final outbound allowlist gate before any payload enters outbox or provider adapter.
  */
@@ -59,9 +72,13 @@ export function validateOutboundPayload(payload: OutboundPayload): OutboundCheck
   if (keyHit) {
     return { ok: false, reason: `forbidden_key:${keyHit}` };
   }
-  for (const rule of FORBIDDEN_TEXT_PATTERNS) {
-    if (rule.re.test(payload.text)) {
-      return { ok: false, reason: `forbidden_pattern:${rule.label}` };
+  const texts: string[] = [payload.text];
+  if (payload.flex) collectTextStrings(payload.flex, texts);
+  for (const text of texts) {
+    for (const rule of FORBIDDEN_TEXT_PATTERNS) {
+      if (rule.re.test(text)) {
+        return { ok: false, reason: `forbidden_pattern:${rule.label}` };
+      }
     }
   }
   return { ok: true };

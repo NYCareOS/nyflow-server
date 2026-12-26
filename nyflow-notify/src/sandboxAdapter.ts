@@ -130,6 +130,7 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
           incident_id: args.payload.incident_id,
           event_type: args.payload.event_type,
           text: args.payload.text,
+          ...(args.payload.flex ? { flex: args.payload.flex } : {}),
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
