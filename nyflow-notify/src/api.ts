@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { SeveritySchema } from "./types.js";
 import type {
   Actor,
   AlertIncident,
@@ -51,6 +52,26 @@ const ACTIVE_STRIP_STATES = new Set<AlertIncident["state"]>([
   "RECOVERY_PENDING",
 ]);
 
+interface AlertStrip {
+  readonly active: readonly AlertStripItem[];
+  readonly trial_count: number;
+  readonly generated_at: string;
+}
+
+const DASHBOARD_RULES = new Set(["INS-001", "INS-002", "JRN-001", "JRN-002", "MON-001"]);
+
+// Explicit projection: operational IDs, dates, scopes and free text stay inside Notify.
+function dashboardItem(item: AlertStripItem) {
+  const problem = item.delivery_problem;
+  return {
+    rule_id: DASHBOARD_RULES.has(item.rule_id) ? item.rule_id : "OTHER",
+    severity: SeveritySchema.parse(item.severity),
+    state: item.state,
+    data_stale: item.data_stale === true,
+    delivery_problem: problem === "privacy_blocked" || problem === "no_route" ? problem : null,
+  };
+}
+
 /**
  * Section 10: Internal API service handlers with server-side RBAC,
  * revision conflict checking, dry-run evaluation, sandbox route testing,
@@ -97,12 +118,42 @@ export class NotifyApiService {
   async getAlertStrip(
     actor: Actor,
     moduleFilter?: string,
-  ): Promise<ApiResponse<{ readonly active: readonly AlertStripItem[]; readonly trial_count: number; readonly generated_at: string }>> {
+  ): Promise<ApiResponse<AlertStrip>> {
+    const result = await this.readAlertStrip(actor, moduleFilter);
+    if (result.status !== 200) return result;
+    return { status: 200, data: result.data.strip };
+  }
+
+  async getDashboardStrip(degraded: boolean) {
+    const result = await this.readAlertStrip({ id: "insight-dashboard", role: "EXECUTIVE" });
+    if (result.status !== 200) return result;
+    const { strip, rules } = result.data;
+    const monitored = rules.filter((r) =>
+      r.enabled && r.data_available && r.comparator !== "SCHEDULE" && r.id !== "INS-001"
+    );
+    const sending = await this.store.getSendingControl();
+    return {
+      status: 200,
+      data: {
+        active: strip.active.map(dashboardItem),
+        trial_count: strip.trial_count,
+        generated_at: strip.generated_at,
+        sending_paused: sending.paused === true,
+        degraded,
+        monitoring: monitored.length === 0 ? "off" : monitored.every((r) => r.dry_run) ? "trial" : "live",
+      },
+    } as const;
+  }
+
+  private async readAlertStrip(
+    actor: Actor,
+    moduleFilter?: string,
+  ): Promise<ApiResponse<{ strip: AlertStrip; rules: readonly AlertRule[] }>> {
     const auth = authorize(actor, "incidents:read");
     if (!auth.allowed) return { status: 403, error: auth.reason };
 
     const [incidents, rules] = await Promise.all([
-      this.store.listIncidents(),
+      this.store.listIncidents("active"),
       this.store.listRules(),
     ]);
     const ruleMap = new Map(rules.map((r) => [r.id, r]));
@@ -135,7 +186,7 @@ export class NotifyApiService {
 
     return {
       status: 200,
-      data: { active, trial_count: trialCount, generated_at: new Date().toISOString() },
+      data: { strip: { active, trial_count: trialCount, generated_at: new Date().toISOString() }, rules },
     };
   }
 

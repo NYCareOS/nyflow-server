@@ -1,4 +1,5 @@
 import { overview, overviewAccess } from "./overview.mjs";
+import { createAlertStrip } from "./alert-strip.mjs";
 import { createOrigin, goodOriginKey } from "./origin.mjs";
 import { createErLink, ER_LINK_WORDS } from "./er-link.mjs";
 import http from "node:http";
@@ -217,6 +218,7 @@ if (internalKey) createInternalServer(internalKey, () => exactBeds)
 const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
 const permitted = overviewAccess(env);
+const readAlerts = createAlertStrip({ profiles: env.NYFLOW_PROFILES, key: env.INTERNAL_ALERTS_KEY, log });
 const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/full-ui.js": ["full-ui.js", "text/javascript"], "/period-ui.js": ["period-ui.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"], "/compare.js": ["compare.js", "text/javascript"], "/report.js": ["report.js", "text/javascript"] };
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
@@ -261,6 +263,10 @@ http.createServer((req, res) => {
     if (path !== "/") return send(403, "text/plain", "เครื่องนี้ไม่ได้รับสิทธิ์ดูภาพรวม");
   }
   if (!timingSafeEqual(digest(req.headers.authorization || ""), want)) return send(401, "text/plain", "ต้องใส่รหัสดูหน้าเว็บ", { "WWW-Authenticate": 'Basic realm="NYFlow", charset="UTF-8"' });
+  // แยกจาก /api/data และ /api/journey เพราะ Notify เองต้องอ่านข้อมูลสองเส้นทางนี้
+  if (path === "/api/notify/alert-strip") return readAlerts().then(data =>
+    data ? json(200, data) : json(503, { error: "notify_unavailable" }));
+  if (path === "/alert-strip.js") return send(200, "text/javascript", fs.readFileSync(new URL("alert-strip.js", PUB)));
   const secureCookie = Boolean(req.headers["x-nyflow-overview"] || req.headers["x-forwarded-proto"] === "https");
   const fullScanPayload = () => scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek });
   const periodScanPayload = (period, isFull) => scanPeriodView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), { from: period.from, until: period.until, unsure: scan?.store.unsure(), total: scan?.store.total(), round: !isFull && mode !== "exact" ? round5 : null });

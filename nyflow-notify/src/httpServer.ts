@@ -6,7 +6,7 @@ import { z } from "zod";
 import { MetricSnapshotInputSchema, type Actor } from "./types.js";
 import type { NotifyApiService } from "./api.js";
 import type { NotifyStore } from "./store.js";
-import type { NotifyScheduler } from "./scheduler.js";
+import type { NotifyScheduler, SchedulerHealthState } from "./scheduler.js";
 
 const DEFAULT_PUBLIC_DIR = path.resolve(process.cwd(), "public");
 
@@ -48,11 +48,15 @@ export interface TokenActorEntry {
   readonly actor: Actor;
 }
 
+function tokenDigest(token: string) {
+  return createHash("sha256").update(token).digest();
+}
+
 export function createTokenResolver(entries: readonly TokenActorEntry[]): (req: IncomingMessage) => Actor | null {
   const hashed = entries
     .filter((e) => e.token.length >= 8)
     .map((e) => ({
-      digest: createHash("sha256").update(e.token).digest(),
+      digest: tokenDigest(e.token),
       actor: e.actor,
     }));
 
@@ -67,7 +71,7 @@ export function createTokenResolver(entries: readonly TokenActorEntry[]): (req: 
     }
     if (!rawToken) return null;
 
-    const given = createHash("sha256").update(rawToken).digest();
+    const given = tokenDigest(rawToken);
     for (const item of hashed) {
       if (timingSafeEqual(given, item.digest)) {
         return item.actor;
@@ -82,6 +86,7 @@ export interface NotifyHttpServerOptions {
   readonly store: NotifyStore;
   readonly scheduler?: NotifyScheduler;
   readonly resolveActor: (req: IncomingMessage) => Actor | null;
+  readonly dashboardStripKey?: string | undefined;
   readonly adapterMode: "mock" | "sandbox";
   readonly publicDir?: string;
 }
@@ -110,8 +115,15 @@ async function readJsonBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise
   return JSON.parse(raw) as unknown;
 }
 
+function isDegraded(sched: SchedulerHealthState | null): boolean {
+  return sched !== null && sched.lastCollectAt !== null && sched.consecutiveSourceProblems >= 2;
+}
+
 export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Server {
   const publicDir = opts.publicDir ?? DEFAULT_PUBLIC_DIR;
+  const stripDigest = opts.dashboardStripKey && /^[A-Za-z0-9_-]{32,128}$/.test(opts.dashboardStripKey)
+    ? tokenDigest(opts.dashboardStripKey)
+    : null;
 
   return http.createServer(async (req, res) => {
     try {
@@ -132,9 +144,8 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
         }, 0);
         const sched = opts.scheduler?.getHealth() ?? null;
         // Stay HTTP 200 so Docker keeps the container running; "degraded" tells IT the data stopped flowing.
-        const degraded = sched !== null && sched.lastCollectAt !== null && sched.consecutiveSourceProblems >= 2;
         return sendJson(res, 200, {
-          status: degraded ? "degraded" : "ok",
+          status: isDegraded(sched) ? "degraded" : "ok",
           adapter_mode: opts.adapterMode,
           outbox_backlog: pending.length,
           oldest_pending_age_sec: oldestAgeSec,
@@ -166,6 +177,21 @@ export function createNotifyHttpServer(opts: NotifyHttpServerOptions): http.Serv
       // 3. Authenticated & RBAC-enforced Internal API (/api/v1/notify/*)
       if (!pathname.startsWith("/api/v1/notify/")) {
         return sendJson(res, 404, { error: "not_found" });
+      }
+
+      // Server-to-server only. Never turn the strip key into a console session, or vice versa.
+      if (pathname === "/api/v1/notify/dashboard-strip") {
+        if (!stripDigest) return sendJson(res, 404, { error: "not_found" });
+        if (method !== "GET") return sendJson(res, 405, { error: "method_not_allowed" });
+        const key = req.headers["x-nyflow-strip-key"];
+        if (typeof key !== "string" || !timingSafeEqual(stripDigest, tokenDigest(key))) {
+          return sendJson(res, 401, { error: "authentication_required" });
+        }
+        const degraded = opts.scheduler
+          ? opts.scheduler.isCollectionOverdue() || isDegraded(opts.scheduler.getHealth())
+          : false;
+        const r = await opts.api.getDashboardStrip(degraded);
+        return sendJson(res, r.status, r.status === 200 ? r.data : { error: r.error });
       }
 
       const actor = opts.resolveActor(req);

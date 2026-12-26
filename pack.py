@@ -7,6 +7,7 @@ app/db.mjs app/match.mjs app/report.mjs app/scan.mjs app/server.mjs app/public/i
 sql/create-user.sql sql/create-scan-user.sql
 popup-windows/Popup.cs popup-windows/popup.ini.example popup-windows/install-popup.cmd popup-windows/install-popup.ps1 popup-windows/uninstall-popup.cmd popup-windows/uninstall-popup.ps1'''.split()
 FILES += [f'popup-windows/voice/{s}.wav' for s in 'saved er_saved already_dispensed invalid_hn error key_rejected offline'.split()]
+FILES += ['app/alert-strip.mjs', 'app/public/alert-strip.js']
 out = pathlib.Path(sys.argv[1]); tmp = out.with_suffix('.zip.tmp'); allowed_ip = re.compile(r'^(127\.|192\.0\.2\.|0\.0\.0\.0)')
 with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
     for name in FILES:
