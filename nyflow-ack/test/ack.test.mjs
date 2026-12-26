@@ -242,7 +242,7 @@ it("QR sign-up waits for approval, then works", async () => {
   assert.equal(asked.state, "waiting");
   assert.equal((await api("/api/ack", button(), BOY)).error, "not_registered", "waiting is not registered");
   const { requests } = await list();
-  assert.deepEqual(requests.map((r) => [r.name, r.unit, r.code, r.has]), [["บอย สมมติ", "หอผู้ป่วยใน", asked.code, []]]);
+  assert.deepEqual(requests.map((r) => [r.name, r.unit, r.code, r.has]), [["บอย สมมติ", "หอผู้ป่วยใน (IPD)", asked.code, []]]);
   assert.match(asked.code, /^\d{4}$/);
   assert.equal((await decide(requests[0].id, true)).requests.length, 0);
   assert.equal((await decide(requests[0].id, true)).status, 200, "approving twice changes nothing");
@@ -291,7 +291,7 @@ it("a registered person can add a unit without losing the first, the name or app
   assert.equal((await ask(NAN, "x", "IPD")).state, "registered");
   assert.equal((await ask(NAN, "ชื่อปลอม", "INFRA")).name, "แนน สมมติ");
   const { requests } = await list();
-  assert.deepEqual(requests[0].has, ["หอผู้ป่วยใน"]);
+  assert.deepEqual(requests[0].has, ["หอผู้ป่วยใน (IPD)"]);
   await decide(requests[0].id, true);
   const { people } = await relayCall("GET", "/relay/people");
   assert.deepEqual(people.map((p) => [p.id, p.name, p.scopes, p.approver]), [[id, "แนน สมมติ", "IPD,INFRA", 1]]);
@@ -322,7 +322,7 @@ async function withBoy() {
 
 it("an approver sees people and can revoke one; that stops presses, also uncollected ones", async () => {
   const { boss, boy } = await withBoy();
-  assert.deepEqual([boy.name, boy.units, boy.approver, boy.by], ["บอย สมมติ", ["หอผู้ป่วยใน"], false, "แนน สมมติ"]);
+  assert.deepEqual([boy.name, boy.units, boy.approver, boy.by], ["บอย สมมติ", ["หอผู้ป่วยใน (IPD)"], false, "แนน สมมติ"]);
   await api("/api/ack", button(), BOY);
   assert.deepEqual((await manage("/api/revoke", { id: boy.id })).people.map((p) => p.id), [boss]);
   assert.equal((await relayCall("GET", "/relay/acks")).acks.length, 0);
@@ -352,4 +352,16 @@ it("a QR made on the page signs people up like the relay's, for 30 days", async 
   assert.match(q.image, /^data:image\/gif;base64,/);
   assert.equal((await api("/api/enroll", param(q.link, "enroll"), BOY, {}, { name: "บอย สมมติ" })).state, "waiting");
   for (const scope of ["ER", "constructor", null]) assert.equal((await manage("/api/qr", { scope })).error, "bad_request");
+});
+
+it("carries alert severity into the ack page view and stays compatible with older links without severity", async () => {
+  await api("/api/join", invite("แนน สมมติ", "IPD", "INFRA"), NAN);
+  const critView = await api("/api/event", button({ severity: "CRITICAL", ack_scope: "IPD" }), NAN);
+  assert.equal(critView.unit, "หอผู้ป่วยใน (IPD)");
+  assert.equal(critView.severity, "CRITICAL");
+  const infraView = await api("/api/event", button({ severity: "WARNING", ack_scope: "INFRA" }), NAN);
+  assert.equal(infraView.unit, "ระบบ IT");
+  assert.equal(infraView.severity, "WARNING");
+  const legacyView = await api("/api/event", button({ severity: undefined }), NAN);
+  assert.equal(legacyView.severity, undefined);
 });

@@ -201,6 +201,7 @@ function keysFor(config, ref) {
 
 const ACK_SCOPES = ["IPD", "INFRA"];
 const ACK_EVENTS = new Set(["OPENED", "REMINDER", "ESCALATED"]);
+const ACK_SEVERITIES = new Set(["INFO", "WATCH", "WARNING", "CRITICAL"]);
 const ACK_LINK_MS = 24 * 3_600_000;
 const INVITE_MS = 7 * 86_400_000;
 const ENROLL_MS = 30 * 86_400_000;
@@ -243,7 +244,14 @@ export const approveLink = (ack, now = Date.now()) => liffLink(ack, "approve", s
 /** การ์ด LINE ที่มีปุ่มรับทราบ หรือ null เมื่อเรื่องนี้ไม่ต้องมีคนรับทราบ */
 export function ackCard(ack, body, text, now = Date.now()) {
   if (!ack || !ACK_SCOPES.includes(body.ack_scope) || !ACK_EVENTS.has(body.event_type) || !/^[0-9a-f-]{36}$/i.test(body.incident_id || "")) return null;
-  const uri = liffLink(ack, "t", signedToken(ack.secret, "ack", { i: body.incident_id, s: body.ack_scope, iat: now, exp: now + ACK_LINK_MS }));
+  const tokenData = {
+    i: body.incident_id,
+    s: body.ack_scope,
+    ...(ACK_SEVERITIES.has(body.severity) ? { v: body.severity } : {}),
+    iat: now,
+    exp: now + ACK_LINK_MS,
+  };
+  const uri = liffLink(ack, "t", signedToken(ack.secret, "ack", tokenData));
   return {
     type: "flex",
     altText: text.slice(0, 400),

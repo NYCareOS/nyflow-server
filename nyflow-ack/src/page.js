@@ -4,6 +4,7 @@ export const PAGE = `<!doctype html>
 <body><main>
 <p class="brand">NYFlow Notify</p>
 <nav id="tabs" aria-label="จัดการคน" hidden></nav>
+<div id="badges" class="badges" hidden></div>
 <h1 id="title" tabindex="-1">กำลังเปิด</h1>
 <p id="meta"></p>
 <p id="status" role="status">รอสักครู่</p>
@@ -13,11 +14,19 @@ export const PAGE = `<!doctype html>
 <p id="note" class="note"></p>
 </main><script src="https://static.line-scdn.net/liff/edge/2/sdk.js" referrerpolicy="no-referrer"></script><script src="/app.js"></script></body></html>`;
 
-export const CSS = `:root{color-scheme:light dark;--bg:#f4f6f5;--card:#fff;--ink:#17211d;--soft:#55625c;--go:#0b6b4f;--goink:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#101614;--card:#1a2320;--ink:#eef4f1;--soft:#a9b8b1;--go:#5fd0a6;--goink:#0b1f18}}
+export const CSS = `:root{color-scheme:light dark;--bg:#f4f6f5;--card:#fff;--ink:#17211d;--soft:#4b5852;--go:#0b6b4f;--goink:#fff;--unit-bg:#1e293b;--unit-ink:#fff;--crit-bg:#991b1b;--crit-ink:#fff;--warn-bg:#fef9c3;--warn-ink:#713f12;--warn-line:#854d0e;--info-bg:#e8f0fe;--info-ink:#1e40af;--info-line:#93c5fd;--ack-bg:#ecfdf5;--ack-ink:#065f46;--ack-line:#059669}
+@media(prefers-color-scheme:dark){:root{--bg:#101614;--card:#1a2320;--ink:#eef4f1;--soft:#a9b8b1;--go:#5fd0a6;--goink:#0b1f18;--unit-bg:#e2e8f0;--unit-ink:#0f172a;--crit-bg:#fecaca;--crit-ink:#7f1d1d;--warn-bg:#2c2410;--warn-ink:#fde047;--warn-line:#facc15;--info-bg:#172554;--info-ink:#bfdbfe;--info-line:#60a5fa;--ack-bg:#064e3b;--ack-ink:#a7f3d0;--ack-line:#34d399}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.6 system-ui,"Noto Sans Thai",sans-serif}
 main{max-width:30rem;margin:0 auto;padding:1.5rem 1.25rem;background:var(--card);min-height:100vh}
 .brand{margin:0;color:var(--soft);font-size:.9rem}h1{margin:.25rem 0;font-size:1.6rem;line-height:1.35;outline:0}
+.badges{display:flex;flex-wrap:wrap;gap:.4rem;margin:.6rem 0 .25rem}
+.pill{display:inline-flex;align-items:center;gap:.3rem;padding:.2rem .65rem;border-radius:.45rem;font-size:.88rem;font-weight:700;line-height:1.35;white-space:nowrap;border:1.5px solid transparent}
+.pill-unit{background:var(--unit-bg);color:var(--unit-ink);border-color:var(--unit-bg)}
+.pill-crit{background:var(--crit-bg);color:var(--crit-ink);border-color:var(--crit-bg)}
+.pill-warn{background:var(--warn-bg);color:var(--warn-ink);border:2px solid var(--warn-line)}
+.pill-info{background:var(--info-bg);color:var(--info-ink);border-color:var(--info-line);border-radius:999px}
+.pill-open{background:var(--card);color:var(--ink);border-color:var(--ink);border-radius:999px}
+.pill-ack{background:var(--ack-bg);color:var(--ack-ink);border-color:var(--ack-line);border-radius:999px}
 p{margin:.4rem 0;overflow-wrap:anywhere}#meta{color:var(--soft);white-space:pre-line}#status{margin:1.25rem 0;white-space:pre-line}
 button{width:100%;min-height:3.5rem;border:0;border-radius:.75rem;background:var(--go);color:var(--goink);font:inherit;font-weight:700;font-size:1.2rem}
 button:disabled{opacity:.55}button:focus-visible{outline:3px solid var(--ink);outline-offset:3px}.note{color:var(--soft);font-size:.9rem}
@@ -31,6 +40,12 @@ export const APP_JS = String.raw`(() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const time = (ms) => new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(ms) + " น.";
+  const SEV = {
+    CRITICAL: ["▲ วิกฤต", "pill-crit"],
+    WARNING: ["◆ เฝ้าระวัง", "pill-warn"],
+    WATCH: ["● เฝ้าดู", "pill-info"],
+    INFO: ["● ข้อมูล", "pill-info"],
+  };
   const TEXT = {
     bad_link: "ลิงก์นี้ใช้ไม่ได้ เปิดจากปุ่มในข้อความล่าสุดอีกครั้ง",
     link_expired: "ลิงก์นี้หมดอายุแล้ว ใช้ปุ่มในข้อความล่าสุด หรือขอลิงก์หรือ QR ลงทะเบียนใหม่จาก IT",
@@ -48,8 +63,17 @@ export const APP_JS = String.raw`(() => {
   let token;
   let polls = 0;
 
-  function show({ title, meta = "", status = "", button = "", run = null, note = "", field = false, list = null, tab = "" }) {
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    e.textContent = text;
+    return e;
+  }
+
+  function show({ title, meta = "", status = "", button = "", run = null, note = "", field = false, list = null, tab = "", badges = null }) {
     $("tabs").hidden = !tab; $("tabs").replaceChildren(...(tab ? tabs(tab) : []));
+    $("badges").hidden = !badges || !badges.length;
+    $("badges").replaceChildren(...(badges || []).map(([text, cls]) => el("span", text, "pill " + cls)));
     $("field").hidden = !field; $("list").hidden = !list; $("list").replaceChildren(...(list || []));
     $("title").textContent = title; $("meta").textContent = meta; $("status").textContent = status; $("note").textContent = note;
     $("go").hidden = !button; $("go").textContent = button; $("go").disabled = false; $("go").onclick = run;
@@ -71,7 +95,15 @@ export const APP_JS = String.raw`(() => {
     show({ title: "ยังไม่สำเร็จ", status: TEXT[code] || "เชื่อมต่อไม่ได้ ยังไม่ยืนยันว่าทำรายการสำเร็จ ลองใหม่อีกครั้ง", button: again ? "ยืนยันกับ LINE" : stop ? "" : "ลองใหม่", run: again ? login : retry });
   }
   function draw(v) {
-    const base = { title: v.title, meta: v.unit + "\nแจ้งเมื่อ " + time(v.sent_at) };
+    const badges = [[v.unit, "pill-unit"]];
+    if (v.severity && SEV[v.severity]) badges.push(SEV[v.severity]);
+    if (v.registered && v.allowed) {
+      if (v.mine && v.mine.result === "ok") badges.push(["✓ รับทราบแล้ว", "pill-ack"]);
+      else if (v.mine && v.mine.result === "closed") badges.push(["○ ปิดแล้ว", "pill-info"]);
+      else if (v.first) badges.push(["✓ มีคนรับทราบแล้ว", "pill-ack"]);
+      else if (!v.mine) badges.push(["● ยังไม่มีคนรับ", "pill-open"]);
+    }
+    const base = { title: v.title, badges, meta: "แจ้งเมื่อ " + time(v.sent_at) };
     if (!v.registered) return show({ ...base, status: TEXT.not_registered });
     base.note = "เข้าใช้เป็น " + v.me;
     if (!v.allowed) return show({ ...base, status: TEXT.not_your_unit });
@@ -113,7 +145,6 @@ export const APP_JS = String.raw`(() => {
   }
   async function enrollStatus() { $("go").disabled = true; try { drawEnroll(await call("/api/enroll/status")); } catch (e) { failed(e, enrollStatus); } }
 
-  function el(tag, text) { const e = document.createElement(tag); e.textContent = text; return e; }
   function tabs(now) {
     return [["คำขอ", requests], ["รายชื่อ", people], ["QR", codes]].map(([text, run]) => {
       const b = el("button", text);
@@ -124,11 +155,10 @@ export const APP_JS = String.raw`(() => {
   }
   const lock = () => { for (const b of document.querySelectorAll("button")) b.disabled = true; };
   function item(name, info, buttons) {
-    const li = el("li", ""), pair = el("div", "");
-    pair.className = "pair";
+    const li = el("li", ""), pair = el("div", "", "pair");
     for (const [text, look, run] of buttons) {
-      const b = el("button", text);
-      b.className = look; if (name) b.setAttribute("aria-label", text + " " + name);
+      const b = el("button", text, look);
+      if (name) b.setAttribute("aria-label", text + " " + name);
       b.onclick = () => { lock(); void run(); };
       pair.append(b);
     }
@@ -166,7 +196,7 @@ export const APP_JS = String.raw`(() => {
     } catch (e) { failed(e, () => people()); }
   }
   async function codes(scope) {
-    const pick = [["IPD", "หอผู้ป่วยใน"], ["INFRA", "อุปกรณ์และระบบ"]];
+    const pick = [["IPD", "หอผู้ป่วยใน (IPD)"], ["INFRA", "ระบบ IT"]];
     const base = { tab: "QR", title: "QR ลงทะเบียน" };
     if (!scope) return show({ ...base, status: "เลือกหน่วยที่จะทำ QR ใหม่ ใช้ได้ 30 วัน\nQR เดิมยังใช้ได้จนหมดอายุ", list: pick.map(([id, unit]) => item(unit, "", [["ทำ QR", "", () => codes(id)]])) });
     try {

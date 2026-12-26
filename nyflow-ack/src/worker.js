@@ -12,9 +12,10 @@ const CLOCK_SLACK_MS = 120_000; // นาฬิกาเครื่องช่
 const enc = new TextEncoder();
 
 export const SCOPES = {
-  IPD: { unit: "หอผู้ป่วยใน", title: "เตียงใกล้เต็ม" },
-  INFRA: { unit: "อุปกรณ์และระบบ", title: "อุปกรณ์หรือแหล่งข้อมูลขัดข้อง" },
+  IPD: { unit: "หอผู้ป่วยใน (IPD)", title: "เตียงใกล้เต็ม" },
+  INFRA: { unit: "ระบบ IT", title: "อุปกรณ์หรือแหล่งข้อมูลขัดข้อง" },
 };
+const SEVERITIES = new Set(["INFO", "WATCH", "WARNING", "CRITICAL"]);
 
 class Fail extends Error {
   constructor(status, code) {
@@ -218,7 +219,14 @@ async function unitQr(cfg, scope, now) {
 async function eventView(db, event, person) {
   const scope = SCOPES[event.s];
   const allowed = Boolean(person && person.scopes.split(",").includes(event.s));
-  const view = { title: scope.title, unit: scope.unit, sent_at: event.iat, registered: Boolean(person), allowed };
+  const view = {
+    title: scope.title,
+    unit: scope.unit,
+    ...(SEVERITIES.has(event.v) ? { severity: event.v } : {}),
+    sent_at: event.iat,
+    registered: Boolean(person),
+    allowed,
+  };
   if (!person) return view;
   view.me = person.name;
   if (!allowed) return view;
