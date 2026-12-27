@@ -15,6 +15,7 @@ import time
 import uuid
 
 import psycopg
+import db
 import er_beds
 import hiwin
 import linkauth
@@ -51,7 +52,7 @@ def er_recent_visits() -> dict:
             if time.monotonic() - _recent_er_synced_at >= RECENT_ER_SYNC_SEC:
                 try:
                     by_hn = hiwin.lookup_recent_er_visits(RECENT_ER_MINUTES)
-                    with psycopg.connect(DATABASE_URL) as conn:
+                    with db.connect(DATABASE_URL) as conn:
                         for hn, visits in by_hn.items():
                             hiwin.sync_visits_to_pg(conn, hn, visits)
                     _recent_er_synced_at = time.monotonic()
@@ -155,7 +156,7 @@ def broadcast_cards_update() -> None:
 
 def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID, guard=None):
     """guard = (sql, params) runs on the result before commit; if it answers ok=false nothing is saved."""
-    with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
+    with db.connect(DATABASE_URL, autocommit=False) as conn:
         with conn.cursor() as cur:
             cur.execute("select set_config('app.actor_id', %s, true)", (request_staff_id.get() or actor_id,))
             cur.execute(sql, params)
@@ -171,7 +172,7 @@ def db_rpc(sql: str, params: tuple, actor_id: str = DEFAULT_ACTOR_ID, guard=None
 
 
 def db_recent_events(limit: int = 10) -> list[dict]:
-    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+    with db.connect(DATABASE_URL, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -192,6 +193,11 @@ def db_error_code(e: Exception) -> str:
     return " ".join(x for x in (type(e).__name__, getattr(e, "sqlstate", None), getattr(diag, "constraint_name", None)) if x)
 
 
+def db_error_text(e: Exception) -> str:
+    """For the screen. A connection lost mid-save may have saved or not, so never say it did not."""
+    return "การเชื่อมต่อฐานข้อมูลขาด จึงยังไม่ยืนยันว่าบันทึกสำเร็จ" if db.lost(e) else "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"
+
+
 def triage_rpc(sql: str, params: tuple, guard=None) -> dict:
     """Run a triage RPC; database details go to the server log, not to the screen."""
     try:
@@ -201,7 +207,7 @@ def triage_rpc(sql: str, params: tuple, guard=None) -> dict:
                 "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนคัดกรอง (รัน ./update.sh)"}
     except psycopg.Error as e:
         print(f"[triage] database error: {db_error_code(e)}", flush=True)
-        return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
+        return {"ok": False, "outcome": "ERROR", "message": db_error_text(e)}
 
 
 # Paths that take an ESI, and paths that act on a case picked from the list instead of a tapped card.
@@ -230,7 +236,7 @@ def cards_rpc(sql: str, params: tuple) -> dict:
                 "message": "ฐานข้อมูลยังไม่ได้ติดตั้งส่วนจัดการบัตร (รัน ./update.sh)"}
     except psycopg.Error as e:
         print(f"[cards] database error: {db_error_code(e)}", flush=True)
-        return {"ok": False, "outcome": "ERROR", "message": "ยังไม่ได้บันทึก ระบบฐานข้อมูลขัดข้อง"}
+        return {"ok": False, "outcome": "ERROR", "message": db_error_text(e)}
 
 
 def cards_tap(ws: str, uid: str, reader: str, page: dict | None, prefix: str = "N-") -> dict:
@@ -259,7 +265,7 @@ def parse_triaged_at(raw):
 
 def demo_patients_present() -> bool:
     """True when the synthetic patients of demo mode are in this database. HiWin rows carry no names, so names identify them."""
-    with psycopg.connect(DATABASE_URL) as conn:
+    with db.connect(DATABASE_URL) as conn:
         return conn.execute("""select exists (select 1 from app.his_patient where (hn, last_name) in
                                (('000012345', 'หนึ่ง'), ('000054321', 'สองวิสิท'), ('000099999', 'สาม')))""").fetchone()[0]
 
@@ -627,6 +633,7 @@ async function doBind(pending) {
         idempotency_key: [at.session_id, hn, vn || 'pending'].join('-')
       })
     }).then(x => x.json());
+    if (res.unconfirmed) throw res;  // การเชื่อมต่อฐานข้อมูลขาดกลางทาง อาจผูกไปแล้ว กดซ้ำได้ไม่ผูกซ้อน
   } catch {
     el.innerHTML = who() + (sess === at ? '<span class="badge err">ติดต่อระบบไม่ได้</span> กรุณากดยืนยันผูกบัตรอีกครั้ง'
       : '<span class="badge err">ยังไม่ทราบว่าบันทึกหรือไม่</span> แตะบัตรใบนั้นเพื่อตรวจอีกครั้ง');
@@ -1248,22 +1255,20 @@ class Handler(BaseHTTPRequestHandler):
             raw_hn = body.get("hn", "")
             try:
                 if hiwin.is_enabled():
-                    with psycopg.connect(DATABASE_URL) as conn:
-                        with conn.cursor() as cur:
-                            cur.execute("select app_private.registration_normalize_hn(%s)", (raw_hn,))
-                            norm_hn = (cur.fetchone() or [""])[0] or ""
-                        if norm_hn and len(norm_hn) <= 12:
-                            try:
-                                visits = hiwin.lookup_today_visits(norm_hn)
+                    norm_hn = db_rpc("select app_private.registration_normalize_hn(%s)", (raw_hn,)) or ""
+                    if norm_hn and len(norm_hn) <= 12:
+                        try:
+                            visits = hiwin.lookup_today_visits(norm_hn)
+                            with db.connect(DATABASE_URL) as conn:
                                 hiwin.sync_visits_to_pg(conn, norm_hn, visits)
-                            except Exception as he:
-                                print(f"[hiwin] lookup failed: {he}", flush=True)
-                                self._json(503, {
-                                    "ok": False,
-                                    "error": "hiwin_unreachable",
-                                    "message": "ติดต่อฐานสำรอง HiWin ไม่ได้ชั่วคราว กรุณาลองใหม่หรือกด «บันทึก HN ไว้ก่อน»",
-                                })
-                                return
+                        except Exception as he:
+                            print(f"[hiwin] lookup failed: {he}", flush=True)
+                            self._json(503, {
+                                "ok": False,
+                                "error": "hiwin_unreachable",
+                                "message": "ติดต่อฐานสำรอง HiWin ไม่ได้ชั่วคราว กรุณาลองใหม่หรือกด «บันทึก HN ไว้ก่อน»",
+                            })
+                            return
                 res = db_rpc(
                     "select app.registration_lookup_by_hn(%s)",
                     (raw_hn,),
@@ -1290,6 +1295,8 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                 )
                 self._json(200, res)
+            except psycopg.OperationalError as e:
+                self._json(503, {"ok": False, "error": db_error_text(e), "unconfirmed": db.lost(e)})
             except Exception as e:
                 self._json(400, {"ok": False, "error": str(e)})
 
@@ -1463,7 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, res)
             except Exception as e:
                 print(f"[triage/bind] error: {db_error_code(e)}", flush=True)
-                self._json(400, {"ok": False, "outcome": "ERROR", "message": str(e)})
+                self._json(400, {"ok": False, "outcome": "ERROR", "message": db_error_text(e) if isinstance(e, psycopg.OperationalError) else str(e)})
 
         elif parsed.path.startswith("/api/triage/"):
             self._triage_post(parsed.path, body)
@@ -1476,7 +1483,7 @@ def retention_loop() -> None:
     time.sleep(60)
     while True:
         try:
-            with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
+            with db.connect(DATABASE_URL, autocommit=False) as conn:
                 row = conn.execute("select app_private.purge_expired(%s)", (RETENTION_DAYS,)).fetchone()
                 conn.commit()
             print(f"[retention] {json.dumps(row[0], ensure_ascii=False, default=str)}", flush=True)
@@ -1636,7 +1643,7 @@ select jsonb_build_object(
 
 
 def query_er_metrics(from_day: str, until_day: str) -> dict:
-    with psycopg.connect(DATABASE_URL, autocommit=False) as conn:
+    with db.connect(DATABASE_URL, autocommit=False) as conn:
         conn.read_only = True
         with conn.cursor() as cur:
             cur.execute(ER_METRICS_SQL, (from_day, until_day, from_day, until_day, from_day, until_day))

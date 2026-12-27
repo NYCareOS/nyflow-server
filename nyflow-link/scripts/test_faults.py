@@ -129,13 +129,87 @@ ready()
 crash("network cut between app and database", lambda: docker("network", "disconnect", "-f", NET, DB), lambda: docker("network", "connect", "--alias", DB, NET, DB), n=600)  # longer stream: the cut itself takes a while
 ready()
 
-# 5. acknowledged before the crash = still there after it
+# 5. the database comes back at another address while a save is open: the half-done save must not block the patient
+def sessions(where="true"):
+    return int(sql(f"select count(*) from pg_stat_activity where client_addr is not null and {where}"))
+
+
+def until(cond, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def hold(q):
+    """Another session keeps a lock until release()."""
+    p = subprocess.Popen(["docker", "exec", "-i", DB, "psql", "-U", "nyflow", "-d", "nyflow", "-qAt"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    p.stdin.write(f"begin; {q}; select 1;\n"); p.stdin.flush(); p.stdout.readline()
+
+    def release():
+        p.stdin.write("commit;\n"); p.stdin.close(); p.wait()
+    return release
+
+
+PAGE_WAIT_S = 8  # the ER page gives up on a save after this long and offers the retry button
+u, v = cards(2)
+b, first, read = body(u, 2), [], []
+release = hold(f"lock table app.encounter_event in access exclusive mode; update app.nfc_card set label=label where uid='{u}'")
+t0 = time.monotonic()
+asks = [threading.Thread(target=lambda: first.append((req("/api/triage/record", b, timeout=60), time.monotonic() - t0)), daemon=True),
+        threading.Thread(target=lambda: read.append(req("/api/recent-events", timeout=60)), daemon=True)]
+for t in asks:
+    t.start()
+check("cut with a save open: both requests are inside the database", until(lambda: sessions("wait_event_type='Lock'") == 2, 3))
+docker("network", "disconnect", "-f", NET, DB)
+release()
+left = until(lambda: sessions("state='idle in transaction'") == 1 and sessions("state='idle'") == 1, 3)
+taken = docker("run", "-d", "--rm", "--network", NET, "--entrypoint", "sleep", docker("inspect", "-f", "{{.Config.Image}}", DB).stdout.strip(), "60").stdout.strip()  # takes the old address
+docker("network", "connect", "--alias", DB, NET, DB); ready()
+check("cut with a save open: Postgres still holds the half-done save", left)
+r = req("/api/triage/record", body(v, 4), timeout=PAGE_WAIT_S)
+check("cut with a save open: another patient is saved at once", r["ok"], "" if r["ok"] else r)
+t1 = time.monotonic(); r = req("/api/triage/record", b, timeout=PAGE_WAIT_S)
+check("cut with a save open: the first retry is saved before the page gives up", r["ok"], f"{time.monotonic() - t1:.1f}s" if r["ok"] else r)
+check("cut with a save open: one record", stored([u]) == [f"{u} 2"])
+for t in asks:
+    t.join(20)
+check("cut with a save open: Link stops waiting for the lost answer", first and read and not first[0][0]["ok"], f"{first[0][1]:.0f}s" if first else "still waiting")
+check("cut with a save open: the screen is told it is not confirmed", "ยังไม่ยืนยัน" in first[0][0]["message"], first[0][0]["message"])
+check("cut with a save open: no connection is left behind", until(lambda: sessions() == 0, 3), sessions())
+docker("rm", "-f", taken)
+
+# 6. something else keeps the patient's record locked: answer, do not pile up connections
+u, v = cards(2)
+b, release = body(u, 3), hold(f"update app.nfc_card set label=label where uid='{u}'")
+with ThreadPoolExecutor(6) as ex:  # a save can wait for two locks, 7 s each: its request key, then the card
+    out = list(ex.map(lambda _: req("/api/triage/record", b, timeout=16), range(6)))
+check("record locked: every request is answered and told it was not saved", all(r["outcome"] == "ERROR" and "ยังไม่ได้บันทึก" in r["message"] for r in out), [r["outcome"] for r in out])
+check("record locked: no connection is left behind", until(lambda: sessions() == 0, 3), sessions())
+check("record locked: another patient is saved", req("/api/triage/record", body(v, 4), timeout=PAGE_WAIT_S)["ok"])
+release()
+check("record locked: the same request is saved once it is free", req("/api/triage/record", b, timeout=PAGE_WAIT_S)["ok"] and stored([u]) == [f"{u} 3"])
+
+# 7. HiWin answers slower than the 5 s limit on an idle connection (a second server in the same container)
+code = """import json, os, threading, time, urllib.request
+import hiwin, server
+hiwin.is_enabled = lambda: True
+hiwin.lookup_today_visits = lambda hn: time.sleep(6) or [dict(vn='F-SLOW', hn=hn, service_point='ER', visit_type='ER', registered_at=None)]
+s = server.ThreadingHTTPServer(('127.0.0.1', 8793), server.Handler)
+threading.Thread(target=s.serve_forever, daemon=True).start()
+print(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8793/api/lookup', data=b'{"hn": "777001"}'), timeout=20).read().decode())"""
+p = docker("exec", APP, "python", "-c", code)
+check("slow HiWin: the visit is still found", p.returncode == 0 and "F-SLOW" in p.stdout, "" if "F-SLOW" in p.stdout else p.stdout[-300:] + p.stderr[-300:])
+
+# 8. acknowledged before the crash = still there after it
 uids = cards(40)
 _, acked, _ = stream(uids)
 docker("kill", "-s", "KILL", DB); docker("start", DB); ready()
 check("everything confirmed before a crash is there after it", len(stored(uids)) == 40 and len(acked) == 40)
 
-# 6. twelve screens: own patients, shared patients and card switches together
+# 9. twelve screens: own patients, shared patients and card switches together
 SCREENS, EACH = 12, 25
 own, shared, spare = cards(SCREENS * EACH), cards(10), cards(SCREENS * 3)
 for s in shared:
