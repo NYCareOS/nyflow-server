@@ -52,8 +52,9 @@ T['ovst'].append((999999,1,WS-timedelta(seconds=1),'10100',1,'x')) # นอก�
 if D0>UN+timedelta(days=1): T['ovst'].append((999998,1,UN+timedelta(days=1),'10100',1,'x')) # จันทร์ 00:00 ของสัปดาห์นี้ ไม่อยู่ทั้งสองช่วง
 N=lambda n:ds((D0 if n==0 else UN+timedelta(days=1))+timedelta(days=n))
 # (หอ, รับ, จำหน่าย)
-T['ipt']=[('02',N(-3),None)]*5+[('02',N(-3),N(0))]*2+[('03',N(0),None)]*3+[('01',N(-20),N(-2))]+[('',N(-90),None)]*4+[(None,N(-2),None)]+[('09',N(-5),'0000-00-00')]
-YR=str(TH.year-1);T['ipt']+=[('01',YR+'-04-10',YR+'-04-20')]*17+[('01',YR+'-04-12',YR+'-05-03')]*3 # ห้องคลอดปีก่อน: สิ้น มี.ค. 0, เม.ย. รับ 20 จำหน่าย 17 เหลือ 3
+T['ipt']=[('02',N(-3),None)]*5+[('02',N(-3),N(0))]*2+[('03',N(0),None)]*3+[('01',N(-20),N(-2))]*5+[('',N(-90),None)]*4+[(None,N(-2),None)]+[('09',N(-5),'0000-00-00')]
+YR=str(TH.year-1);T['ipt']+=[('01',N(-5),N(-3))]*17+[('01',N(-5),N(0))]*3 # ห้องคลอด: ต้นสัปดาห์ 5 ราย (หน้าสัปดาห์ก่อนแสดงไปแล้ว) รับ 20 จำหน่าย 22 เหลือ 3
+T['ipt']+=[('01',YR+'-04-10',YR+'-04-20')]*17+[('01',YR+'-04-12',YR+'-05-03')]*3 # ห้องคลอดปีก่อน: สิ้น มี.ค. 0, เม.ย. รับ 20 จำหน่าย 17 เหลือ 3
 DDL="""CREATE DATABASE hisim CHARACTER SET tis620;USE hisim;SET sql_mode='';
 CREATE TABLE ovst(vn int primary key,hn int,vstdttm datetime,cln varchar(5),ovstost int,pname varchar(80),nrxtime int,drxtime int,key(vstdttm),key(hn));
 CREATE TABLE ovstdr(id int primary key auto_increment,vn int,dct varchar(5),srvdttm datetime,key(vn));CREATE TABLE optriage(vn int,triage varchar(1),key(vn));
@@ -124,8 +125,9 @@ try:
     for p in('today','week'):
         z=[v for x in d[p]['clin'] for v in(x['n'],*x['hr'])];ok(z.count(-2)<len(z)/3,p+' most cells still shown',z.count(-2))
     # (ใช้เตียงรวม, แต่ละหอ [ผู้ป่วย, รับใหม่, จำหน่าย]) ค่าจริงจาก ipt ด้านบน ช่องที่ซ่อนเลือกเองได้ แต่ช่องที่แสดงต้องตรง
-    for p,used,rows in(('today',8,[[5,0,2],[3,3,0],[0,0,0]]),('week',7,[[7,7,0],[0,0,0],[0,0,1]])):
+    for p,used,rows in(('today',8,[[5,0,2],[3,3,0],[0,0,3]]),('week',7,[[7,7,0],[0,0,0],[3,20,22]])):
         w=d[p]['ward'];ok([x[:1]+x[2:3] for x in w['rows']]==[['Ward1',40],['Ward2',40],['ห้องคลอด LR',None]] and all(H(t)==[x[1],*x[3:]] for t,x in zip(rows,w['rows'])) and H([used,5,4,1])==[w[k] for k in('used','none','noneOld','other')],p+' ward',w)
+    ok(d['week']['ward']['rows'][2][1:]==[-1,None,20,-2],'week does not reveal ward <5 when last week is known',d['week']['ward'])
     ok('สมมติ' not in json.dumps(d,ensure_ascii=False) and not re.search(r'"(hn|vn|an)"',json.dumps(d)),'no personal data')
     for path,pw,code in[('/',None,401),('/api/data','wrong',401),('/../server.mjs',view,404),('/.env',view,404)]:
         try: get(path,pw,True);c=200
@@ -151,9 +153,14 @@ try:
         ok((w['n'],w['hr'])==(x['n'],x['hr']) and Z([exp['week'][f'{k}d{y}'] for y in d['week']['days']])==w['day'],'rounded week days '+i,w)
     for g in('OPD','ER','OTHER'): ok(Z([e[f'{g}{s}'] for s in(1,4,3,0,2)])==r['out'][g],'rounded outcome '+g,r['out'][g])
     ok(Z([e['ap']])==[r['total']['appt']] and all(Z([exp['week']['dn'+y],exp['week']['ap'+y],exp['week']['dn'+y]-exp['week']['ap'+y]])==x for y,x in zip(d['week']['days'],d['week']['appt'])),'rounded appt',d['week']['appt'])
-    w=r['ward'];ok([x[2] for x in w['rows']]==[40,40,None] and all(Z(t)==[x[1],*x[3:]] for t,x in zip([[5,0,2],[3,3,0],[0,0,0]],w['rows'])) and Z([8,5,4,1])==[w[k] for k in('used','none','noneOld','other')],'rounded ward, bed capacity kept',w)
+    w=r['ward'];ok([x[2] for x in w['rows']]==[40,40,None] and all(Z(t)==[x[1],*x[3:]] for t,x in zip([[5,0,2],[3,3,0],[0,0,3]],w['rows'])) and Z([8,5,4,1])==[w[k] for k in('used','none','noneOld','other')],'rounded ward, bed capacity kept',w)
     ok(d['weekAt']==exact['weekAt'] and d['week']['from']==ds(WS) and d['week']['until']==ds(UN) and {k:v for k,v in d['week'].items() if k not in('clin','appt','dayRounded')}=={k:v for k,v in exact['week'].items() if k not in('clin','appt','dayRounded')},'published week kept as is')
     ok(not re.search(r'(?<![\d.-])-1(?!\d)',json.dumps([r,[x['day'] for x in d['week']['clin']],d['week']['appt']])),'no <5 marker beside rounded numbers')
+    # เดือนที่ยังไม่จบปัดทั้งหน้าเหมือนวันนี้ เดือนที่จบแล้วยังเป็นยอดตรง
+    p=get(f'/api/period/data?month={ds(D0)[:7]}')['data'];n=sum(1 for x in T['ovst'] if x[2]>=D0.replace(day=1))
+    ok(p['rounded'] is True and Z([n])==[p['clin'][0]['n']] and p['clin'][0]['id']=='all' and '-1' not in re.findall(r'-?\d+',json.dumps([p['clin'],p['appt'],p['ward']])),'unfinished month rounded',(n,p['clin'][0]))
+    p=get(f'/api/period/journey?month={ds(D0)[:7]}');ok(p['journey']['rounded'] is True,'unfinished month journey rounded')
+    ok(mo('04')==[-1,20,-2] and not get(f'/api/period/data?month={YR}-04')['data'].get('rounded'),'finished month not rounded',mo('04'))
     if '--keep-for-browser' in sys.argv:
         (tmp/'b.json').write_text(json.dumps({'url':f'http://127.0.0.1:{web}/','pw':view,'all':[f"ราว {b5(exp['today']['all']):,}",f"{exp['week']['all']:,}"]}))
         pw=os.environ.get('PLAYWRIGHT_CORE','playwright-core')

@@ -355,6 +355,11 @@ test("period.mjs + scanPeriodView: ตรวจวัน/เดือน, แค
   assert.equal(curM.until, "2026-12-25");
   assert.equal(curM.includesToday, true);
   assert.equal(curM.partial, true);
+  // เดือนจบเมื่อเช้าวันที่ 1: วันสุดท้ายของเดือนและก่อน 06:00 ของวันที่ 1 ยังนับว่าไม่จบ
+  assert.equal(parsePeriod(sp("month=2026-12"), "2026-12-31").partial, true);
+  assert.equal(parsePeriod(sp("month=2026-12"), "2027-01-01", "2026-12-31").partial, true);
+  assert.equal(parsePeriod(sp("month=2026-12"), "2027-01-01", "2027-01-01").partial, false);
+  assert.equal(parsePeriod(sp("month=2026-11"), "2027-01-01", "2026-12-31").partial, false);
 
   // ปฏิเสธค่าผิดรูป/อนาคต/เก่าเกิน/ส่งทั้งคู่
   for (const bad of ["", "date=2026-02-30", "date=2026-12-26", "date=2019-12-31", "month=2027-01", "month=2026-13", "date=2026-12-24&month=2026-12"]) {
@@ -412,6 +417,25 @@ test("period.mjs + scanPeriodView: ตรวจวัน/เดือน, แค
   const jp = await store.getJourneyPair(p24);
   assert.equal(jp.masked.clinics.find(c => c.id === "10100").n, -3);
   assert.equal(jp.full.clinics.find(c => c.id === "10100").n, 3);
+
+  // เดือนที่ยังไม่จบ: เปิดสองเวลาแล้วลบกันไม่ได้เพราะปัดทั้งหน้า ส่วนเดือนที่จบแล้วและโหมดเลขเต็มยังตรงทุกตัว
+  const merges = [], monthStore = mode => createPeriodStore({
+    mode, words: WORDS,
+    queryReport: async p => ({ ...await buildReportWithFull(async sql => /HOUR\(/.test(sql) ? [{ d: p.from, h: 8, c: "10100", n: 203 }, { d: p.from, h: 9, c: "20100", n: 41 }] : await smallQ(sql).then(r => /oapp|OPD/.test(sql) ? [] : r), p.from, p.to, WARDS), fetchedAt: "2026-12-25 14:00" }),
+    queryJourney: async (p, rep, merge) => {
+      merges.push([p.label, mode, merge]);
+      const visit = { vstdttm: p.from + " 08:00", cln: "10100", ovstost: 1, nrxtime: 810, drxtime: 840, has_lab: 0, has_xr: 0, rx_prtdttm: p.from + " 08:50" };
+      return { ...await buildJourneyWithFull(async () => Array.from({ length: 203 }, () => visit), p.from, p.to, () => {}, rep, merge), fetchedAt: "2026-12-25 14:00" };
+    },
+  });
+  const opd = r => r.clin.find(c => c.id === "10100").n, opdJ = r => r.clinics.find(c => c.id === "10100").n, prevM = parsePeriod(sp("month=2026-11"), today);
+  for (const [mode, period, rounded, n] of [["round5", curM, true, 205], ["round5", prevM, undefined, 203], ["exact", curM, false, 203]]) {
+    const s = monthStore(mode), [rep, jr] = [await s.getReportPair(period), await s.getJourneyPair(period)], name = `${mode} ${period.label}`;
+    assert.deepEqual([rep.masked.rounded, opd(rep.masked), opdJ(jr.masked)], [rounded, n, n], name);
+    assert.equal(jr.masked.rounded, rounded, name);
+    assert.deepEqual([opd(rep.full), opdJ(jr.full)], [203, 203], name);
+  }
+  assert.deepEqual(merges, [["2026-12", "round5", true], ["2026-11", "round5", false], ["2026-12", "exact", false]]);
 
   // scanPeriodView กรองเฉพาะวันในช่วง
   const sc = scanPeriodView("ok", ["pharmacy"], {

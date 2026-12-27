@@ -1,7 +1,7 @@
 // เวลาคัดกรองและเวลาอยู่ใน ER จาก NYFlow Link (แตะบัตร / คัดกรองจริง)
 // แยกคนละฐานกับ HiWin ห้ามบวกกัน อยู่ในแรมเท่านั้น และอ่านไม่ได้ต้องไม่กระทบส่วนอื่นของ Dashboard
 import { Suppressor } from "./suppress.mjs";
-import { round5 } from "./publish.mjs";
+import { round5, roughPeriod } from "./publish.mjs";
 
 export const ER_LINK_URL = "http://link-app:8791/er-metrics";
 export const ESIS = ["ESI-1", "ESI-2", "ESI-3", "ESI-4", "ESI-5", "unassigned"];
@@ -310,7 +310,7 @@ export function createErLink({ key, mode, now, log, every, url = ER_LINK_URL, ge
       if (!key) return { masked: { on: false }, full: { on: false } };
       const at = now();
       try {
-        const res = await pull(period.from, period.until, { round: period.kind === "day" && mode !== "exact" });
+        const res = await pull(period.from, period.until, { round: roughPeriod(period) && mode !== "exact" });
         return {
           masked: { on: true, ok: true, at, ...res.masked },
           full: { on: true, ok: true, at, ...res.full },

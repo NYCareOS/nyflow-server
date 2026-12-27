@@ -1,7 +1,7 @@
 // กันการลบเลขระหว่างหน้า: สัปดาห์ที่จบแล้วเผยแพร่ชุดเดียว ยอดวันนี้ปัดทีละ 5 ข้อมูลสมมติทั้งหมด
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keepState, lastWeek, round5, scanWeekDue, share5, todayOut, weekDue, weekOut, weekReady } from "../nyflow-insight/app/publish.mjs";
+import { keepState, lastWeek, roughPeriod, round5, scanWeekDue, share5, todayOut, weekDue, weekOut, weekReady } from "../nyflow-insight/app/publish.mjs";
 import { scanView, scanWeekOf } from "../nyflow-insight/app/scan.mjs";
 import { assertAggregate } from "../nyflow-insight/app/report.mjs";
 import { shareOut } from "../nyflow-insight/app/suppress.mjs";
@@ -37,6 +37,17 @@ test("ดึงได้ไม่ครบ: วันจันทร์คงส
   assert.equal(r({ journey: null }), false);
   assert.equal(r({ week: part, old: null }), true);
   assert.equal(r({ week: part, day: "2026-12-22" }), true);
+});
+
+test("ช่วงที่เลือกเอง: ปัดทั้งหน้าเมื่อเป็นรายวัน เดือนที่ยังไม่จบ หรือเดือนที่ลงตัวเป็นสัปดาห์พอดี", () => {
+  assert.equal(roughPeriod({ kind: "day", partial: false, from: "2026-12-14", until: "2026-12-14" }), true);
+  assert.equal(roughPeriod({ kind: "month", partial: true, from: "2026-12-01", until: "2026-12-25" }), true);
+  const whole = []; // เดือนที่จบแล้วและยอดเท่ากับสี่สัปดาห์ จ.-อา. บวกกันพอดี
+  for (let y = 2020; y <= 2031; y++) for (let m = 0; m < 12; m++) {
+    const day = d => new Date(d).toISOString().slice(0, 10), from = day(Date.UTC(y, m, 1)), until = day(Date.UTC(y, m + 1, 0));
+    if (roughPeriod({ kind: "month", partial: false, from, until })) whole.push(from.slice(0, 7));
+  }
+  assert.deepEqual(whole, ["2021-02", "2027-02"]);
 });
 
 test("ปัดทีละ 5: 0 กับ 1-4 ออกมาเหมือนกัน และเปอร์เซ็นต์ไม่บอกว่ามีฝั่งที่เป็น 0", () => {

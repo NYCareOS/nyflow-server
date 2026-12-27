@@ -38,8 +38,8 @@ for (let t = 0; t < 3000; t++) {
   const s0 = W.map(() => R(M)), mv = [0, 1].map(v => W.map(() => [R(v ? 4 : M), 0])), s1 = [], s2 = [];
   W.forEach((_, i) => { mv[0][i][1] = R(s0[i] + mv[0][i][0] + 1); s1[i] = s0[i] + mv[0][i][0] - mv[0][i][1]; mv[1][i][1] = R(Math.min(4, s1[i] + mv[1][i][0] + 1)); s2[i] = s1[i] + mv[1][i][0] - mv[1][i][1]; });
   const at = { "2026-12-01": s0, "2026-12-08": s1, "2026-12-09": s2 }, rows = a => W.flatMap((w, i) => a[i] ? [{ w: w.code, n: a[i], old: 0 }] : []);
-  const view = (from, to, m, before) => buildReport(async (sql, p) => sql.includes("FROM ipt") ? rows(p.length === 3 ? at[p[0]] : m.map(x => x[sql.includes("dchdate>=? AND i.dchdate<?") ? 1 : 0])) : /HOUR|q4u_queue|optriage|oapp|ovstost/.test(sql) ? [] : [{ v: 0, r: 0, t: 0 }], from, to, W, () => {}, before);
-  const week = await view("2026-12-01", "2026-12-08", mv[0]), [w, d] = [week, await view("2026-12-08", "2026-12-09", mv[1], week)].map(r => r.ward), V = [], L = [], v = x => V.push(x) - 1;
+  const view = (from, to, m, before, chained) => buildReport(async (sql, p) => sql.includes("FROM ipt") ? rows(p.length === 3 ? at[p[0]] : m.map(x => x[sql.includes("dchdate>=? AND i.dchdate<?") ? 1 : 0])) : /HOUR|q4u_queue|optriage|oapp|ovstost/.test(sql) ? [] : [{ v: 0, r: 0, t: 0 }], from, to, W, () => {}, before, chained);
+  const week = await view("2026-12-01", "2026-12-08", mv[0], null, true), [w, d] = [week, await view("2026-12-08", "2026-12-09", mv[1], week)].map(r => r.ward), V = [], L = [], v = x => V.push(x) - 1;
   const g = [w, d].map(x => ({ u: v(x.used), r: x.rows.map(y => [v(y[1]), v(y[3]), v(y[4])]) }));
   [[w, s1, mv[0]], [d, s2, mv[1]]].forEach(([x, s, m]) => x.rows.forEach((y, i) => [[y[1], s[i]], [y[3], m[i][0]], [y[4], m[i][1]]].forEach(([got, real]) => { if (got >= 0 ? got !== real || (got > 0 && got < 5) : got === -1 && !(real > 0 && real < 5)) throw Error("ward value"); })));
   for (const x of g) L.push([[x.u, -1], [x.r[0][0], 1], [x.r[1][0], 1]]);
@@ -48,7 +48,7 @@ for (let t = 0; t < 3000; t++) {
   H.forEach((h, j) => { if (V[h] === -1) { wardSmall++; if (A.some(x => x[j]) && rank(A.map(x => x.filter((_, i) => i !== j))) < k) throw Error(`ward round ${t}: recoverable`); } });
   census += d.rows.filter((y, i) => s2[i] >= 5 && y[1] === s2[i]).length / Math.max(1, s2.filter(x => x >= 5).length) / 3000;
 }
-// รายงานรายเดือน: เก็บไว้สี่เดือนติดกันแล้วไล่ทุกจำนวนที่เป็นไปได้
+// รายงานรายเดือนและรายสัปดาห์ใช้กติกาเดียวกัน: เก็บไว้สี่ช่วงติดกันแล้วไล่ทุกจำนวนที่เป็นไปได้
 const MONTHS = ["2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01"];
 let monthSmall = 0;
 for (let t = 0; t < 3000; t++) {

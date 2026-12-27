@@ -1,7 +1,7 @@
 // เลือกช่วงเวลาแบบกำหนดเอง (รายวัน / รายเดือน) สำหรับหน้า /details และ /journey
 // แคชในแรมเท่านั้น (ไม่เขียนเลขเต็มลงดิสก์), รวมคำขอซ้ำ (single-flight) และจำกัดคำขอพร้อมกันเพื่อไม่ให้ฐานสำรอง HiWin ทำงานหนัก
 import { addDays, assertAggregate } from "./report.mjs";
-import { todayOut, weekOut } from "./publish.mjs";
+import { roughPeriod, todayOut, weekOut } from "./publish.mjs";
 
 const MIN_DAY = "2020-01-01";
 const MIN_MONTH = "2020-01";
@@ -21,8 +21,9 @@ function nextMonthStart(ym) {
   return m === 12 ? `${String(y + 1).padStart(4, "0")}-01-01` : `${String(y).padStart(4, "0")}-${String(m + 1).padStart(2, "0")}-01`;
 }
 
-/** แปลงพารามิเตอร์ ?date=YYYY-MM-DD หรือ ?month=YYYY-MM เป็นช่วง [from, to) ที่ตรวจความถูกต้องแล้ว */
-export function parsePeriod(searchParams, today) {
+/** แปลงพารามิเตอร์ ?date=YYYY-MM-DD หรือ ?month=YYYY-MM เป็นช่วง [from, to) ที่ตรวจความถูกต้องแล้ว
+ *  open: วันแรกที่ข้อมูลยังไม่นิ่ง (คืนสิ้นเดือนนับว่าจบตอนเช้าเหมือนสัปดาห์ ดู PUBLISH_HOUR) */
+export function parsePeriod(searchParams, today, open = today) {
   const date = (searchParams.get("date") || "").trim();
   const month = (searchParams.get("month") || "").trim();
   if ((date && month) || (!date && !month)) {
@@ -60,7 +61,7 @@ export function parsePeriod(searchParams, today) {
     to,
     until,
     includesToday,
-    partial: to < nextStart,
+    partial: until >= open,
   };
 }
 
@@ -81,7 +82,7 @@ export function createPeriodStore({
   const inFlight = new Map();
   let running = 0;
 
-  const ttlFor = period => (period.includesToday ? Math.max(1, everyMinutes) * 60 * 1000 : HIST_TTL_MS);
+  const ttlFor = period => (period.partial ? Math.max(1, everyMinutes) * 60 * 1000 : HIST_TTL_MS);
 
   const readCache = (cache, key) => {
     const hit = cache.get(key);
@@ -130,7 +131,7 @@ export function createPeriodStore({
       if (again) return again;
       const raw = await queryReport(period);
       // คงกติกาปัดเลขเหมือนหน้าวันนี้/สัปดาห์สำหรับชุดปกปิด ส่วนชุดเต็มเก็บเลขตรงในแรมเท่านั้น
-      const masked = period.kind === "day" ? todayOut(raw.masked, mode) : weekOut(raw.masked, mode);
+      const masked = roughPeriod(period) ? todayOut(raw.masked, mode) : weekOut(raw.masked, mode);
       assertAggregate(masked, words);
       assertAggregate(raw.full, words);
       const val = { masked, rawMasked: raw.masked, full: raw.full, fetchedAt: raw.fetchedAt || null };
@@ -146,12 +147,12 @@ export function createPeriodStore({
     return runGuarded("j:" + period.key, async () => {
       const again = readCache(journeyCache, period.key);
       if (again) return again;
-      const merge = period.kind === "day" && mode !== "exact";
+      const rough = roughPeriod(period), merge = rough && mode !== "exact";
       const [raw, erLink] = await Promise.all([
         queryJourney(period, rep.rawMasked, merge),
         queryErLink ? queryErLink(period).catch(() => ({ masked: { on: true, ok: false }, full: { on: true, ok: false } })) : Promise.resolve(null),
       ]);
-      const masked = period.kind === "day" ? todayOut(raw.masked, mode) : raw.masked;
+      const masked = rough ? todayOut(raw.masked, mode) : raw.masked;
       if (masked) assertAggregate(masked, words);
       if (raw.full) assertAggregate(raw.full, words);
       if (erLink?.masked) assertAggregate(erLink.masked, words);

@@ -52,8 +52,8 @@ export const addDays = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 864
 
 /** q(sql, params) ต้องโยน error ที่ fatal=true เมื่อการเชื่อมต่อหลุด ส่วนอื่นถือว่าขาดเฉพาะข้อนั้น
  *  before: รายงานของช่วงที่จบก่อน from พอดี ซึ่งแสดงอยู่อีกแท็บ (ผู้ป่วยในสิ้นช่วงนั้น = ต้นช่วงนี้ คนดูจึงรู้แล้ว)
- *  monthly: รายงานรายเดือน คนดูเปิดเดือนก่อนและเดือนหลังได้เสมอ ดู ward-months.mjs */
-export async function buildReportWithFull(q, from, to, wards, onSkip = () => {}, before = null, monthly = false) {
+ *  chained: รายงานรายสัปดาห์และรายเดือน คนดูมีของช่วงก่อนหรือช่วงหลังมาเทียบได้เสมอ ดู ward-months.mjs */
+export async function buildReportWithFull(q, from, to, wards, onSkip = () => {}, before = null, chained = false) {
   const r = {}, missing = [];
   for (const [k, sql] of Object.entries(SQL)) {
     try {
@@ -141,7 +141,7 @@ export async function buildReportWithFull(q, from, to, wards, onSkip = () => {},
   };
   const bed = (k, v, pri = 0) => S.cell(k, v, { any: true, pri });
   const beds = ward ? ward.rows.flatMap((w, i) => w[2] ? [i] : []) : [];
-  const months = ward && monthly ? await monthWards({ start: ward.start, end: ward.rows.map(w => w[1]), admit: ward.rows.map(w => w[3]), disch: ward.rows.map(w => w[4]), beds }) : null;
+  const months = ward && chained ? await monthWards({ start: ward.start, end: ward.rows.map(w => w[1]), admit: ward.rows.map(w => w[3]), disch: ward.rows.map(w => w[4]), beds }) : null;
   if (ward && !months) {
     // ยอดต้นช่วง + รับใหม่ = ยอดปลายช่วง + จำหน่าย
     const old = before?.ward && before.until === addDays(from, -1) ? before.ward : null;
@@ -203,8 +203,8 @@ export async function buildReportWithFull(q, from, to, wards, onSkip = () => {},
   return { masked, full };
 }
 
-export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null, monthly = false) {
-  return (await buildReportWithFull(q, from, to, wards, onSkip, before, monthly)).masked;
+export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null, chained = false) {
+  return (await buildReportWithFull(q, from, to, wards, onSkip, before, chained)).masked;
 }
 
 /** ด่านสุดท้ายก่อนเก็บหรือส่งออก: ยอมเฉพาะจำนวนเต็มขนาดเล็ก วันเวลา และคำที่ระบบกำหนดเองเท่านั้น */

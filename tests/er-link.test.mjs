@@ -143,6 +143,12 @@ test("createErLink ปิดเมื่อไม่มีคีย์ คงแ
   assert.equal(pMonth.masked.rounded, false);
   assert.equal(pMonth.full.counts.total, 22);
 
+  // เดือนที่ยังไม่จบ: ปัดเหมือนวันนี้ เลขเต็มยังตรง และตั้งเป็นยอดตรงแล้วไม่ปัด
+  const open = { from: "2026-12-01", until: DAY, kind: "month", partial: true }, pOpen = await el.fetchPeriod(open);
+  assert.equal(pOpen.masked.rounded, true);
+  assert.equal(pOpen.full.counts.total, 22);
+  assert.equal((await createErLink({ key: KEY, mode: "exact", now: () => DAY + " 10:05", log() {}, every: 5, get }).fetchPeriod(open)).masked.rounded, false);
+
   // ล้มชั่วคราว: ห้ามโยน error, ห้ามหลุดคีย์ใน log, และ period คืน ok: false
   fail = true;
   await el.refreshToday(DAY);
