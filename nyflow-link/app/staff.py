@@ -22,6 +22,8 @@ import time
 
 import psycopg
 
+import db
+
 COOKIE = "nys"
 SESSION_HOURS = 12
 # Shift mode: 08:00, 16:00 and 24:00 Bangkok time (the shifts of er_shift_summary). People log in up to an hour before
@@ -117,7 +119,7 @@ class StaffAuth:
         return self.enabled and method == "POST" and path.startswith(STAFF_PREFIXES) and point != "reg"
 
     def _db(self):
-        return psycopg.connect(self.url)
+        return db.connect(self.url)
 
     @staticmethod
     def _audit(conn, event, staff_id=None, by=None, ws=None, ip=None, note=None):

@@ -16,7 +16,8 @@ async function page(cut, path = '/triage') {
     await new Promise(r => { f.onload = r; });
     const reg = path === '/';
     ok(f.contentWindow.eval(reg ? 'typeof doBind' : 'typeof show') === 'function', f.contentDocument.body.innerText.slice(0, 150));
-    for (let t = 0; !P.ev(reg ? 'es.readyState === 1' : 'live'); t++) { ok(t < 160, 'page not connected'); await sleep(25); }
+    for (let t = 0; !P.ev(reg ? 'es.readyState === 1' : 'live && !!bridge'); t++) {  // bridge: the page's own first health answer must not land on top of readerReady()
+      ok(t < 160, 'page not connected'); await sleep(25); }
   },
   ev: s => f.contentWindow.eval(s),
   mode: () => P.ev('S.mode'),
@@ -359,6 +360,12 @@ const CASES = [
     const a = await patient(), b = await patient(); await regTap(P, a); typeIn(P, 'hn', HN); await P.ev('lookup()'); P.$('chk').checked = true;
     await fault({path:'/api/bind', mode:'delay', seconds:0.8, times:1}); const done = P.ev('doBind(true)'); await sleep(100); await regTap(P, b); await done;
     ok(P.$('result').textContent.includes('บัตรก่อนหน้า UI-' + a.uid) && await regStatus(b) === 'temporary', P.$('result').textContent); }, '/'],
+  ['reg_bind_unconfirmed', 'ห้องบัตร: การเชื่อมต่อฐานข้อมูลขาดหลังผูกแล้ว ต้องไม่บอกว่าผูกไม่สำเร็จ และกดซ้ำได้ผลเดิม',
+   [["    if (res.unconfirmed) throw res;", ""]], async P => {
+    const a = await patient(); await regTap(P, a); typeIn(P, 'hn', HN); await P.ev('lookup()'); P.$('chk').checked = true;
+    const w = P.f.contentWindow, real = w.fetch; w.fetch = async (u, o) => { const r = await real.call(w, u, o); if (u !== '/api/bind') return r; w.fetch = real; return new w.Response(JSON.stringify({ok:false, error:'ขาด', unconfirmed:true}), {status:503}); };
+    await P.ev('doBind(true)'); ok(!P.$('result').textContent.includes('ไม่สำเร็จ') && P.$('result').textContent.includes('กดยืนยันผูกบัตรอีกครั้ง'), P.$('result').textContent);
+    await P.ev('doBind(true)'); ok(P.$('result').textContent.includes('ผูกบัตรสำเร็จ') && await regStatus(a) === 'pending_vn', P.$('result').textContent); }, '/'],
   ['two_screens_one_tap', 'เปิด 2 จอที่จุดเดียวกัน แตะครั้งเดียว: ได้ผลเดียว',
    null, async P => {
     const u = await card(); P.esi(2);
