@@ -7,7 +7,7 @@ import { addDays } from "./report.mjs";
 import { complete } from "./health.mjs";
 
 export const MODES = ["round5", "exact"];
-const PUBLISH_HOUR = 6; // จันทร์ก่อน 6 โมง คนไข้คืนวันอาทิตย์อาจยังรับยาไม่เสร็จ
+export const PUBLISH_HOUR = 6; // จันทร์ก่อน 6 โมง คนไข้คืนวันอาทิตย์อาจยังรับยาไม่เสร็จ
 
 /** จันทร์ถึงอาทิตย์ล่าสุดที่จบแล้ว ก่อนวันที่ day */
 export function lastWeek(day) {
@@ -58,6 +58,9 @@ export function weekOut(week, mode) {
   if (!week || mode === "exact") return week && { ...week, dayRounded: false };
   return { ...week, clin: week.clin.map(c => ({ ...c, day: round5(c.day) })), appt: round5(week.appt), dayRounded: true };
 }
+
+/** ช่วงที่เลือกเองต้องปัดทั้งหน้าไหม: รายวัน, เดือนที่ยังไม่จบ (เปิดสองเวลาแล้วลบกันได้) และเดือนที่ลงตัวเป็นสัปดาห์ จ.-อา. พอดี (ลบกับสัปดาห์ที่เก็บไว้ได้) */
+export const roughPeriod = ({ kind, partial, from, until }) => kind === "day" || Boolean(partial) || (lastWeek(from).until === addDays(from, -1) && lastWeek(addDays(until, 1)).until === until);
 
 /** ผลที่เก็บไว้จากค่าตั้งเดิม: ทิ้งเฉพาะของวันนี้ สัปดาห์ที่เผยแพร่แล้วต้องคงชุดเดิม */
 export const keepState = (old, mode) => (old.mode === mode ? old : { ...old, mode, fetchedAt: null, today: null, journeyToday: null });

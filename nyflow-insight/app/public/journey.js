@@ -4,7 +4,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};
 const f = n => n === null || n === undefined ? "—" : n === -3 ? "0–4" : n === -2 ? "ซ่อน" : n < 0 ? "&lt;5" : n.toLocaleString("en-US");
 const mins = n => n === null || n === undefined ? "—" : `${f(n)} นาที`;
 const fewTag = st => st?.few && st?.n > 0 ? ` <span class="pill warn" title="กลุ่มตัวอย่างน้อยกว่า 10 ครั้ง ค่ากลางและ P80 แกว่งง่าย">ข้อมูลน้อย (n=${f(st.n)})</span>` : "";
-let rough = false; // ยอดของวันนี้ปัดทีละ 5 (จาก server หรือรายงานของวันที่ยังไม่จบ) เพราะเอาเลขหลายเวลามาลบกันแล้วย้อนหากลุ่ม 1-4 ครั้งได้
+let rough = false; // ยอดของช่วงที่ยังไม่จบปัดทีละ 5 (จาก server หรือรายงานของช่วงนั้น) เพราะเอาเลขหลายเวลามาลบกันแล้วย้อนหากลุ่ม 1-4 ครั้งได้
 const by5 = n => n > 0 ? Math.max(5, 5 * Math.round(n / 5)) : n;
 // "อย่างน้อย" ปัดลง "ไม่เกิน" ปัดขึ้น ข้อความจึงยังจริงเสมอ
 const roughPct = x => x.bound === 1 ? `≥${5 * Math.floor(x.pct / 5)}%` : x.bound === -1 ? `≤${5 * Math.ceil(x.pct / 5)}%` : !x.bound && x.pct % 100 === 0 ? `${x.pct}%` : `ราว ${Math.min(95, by5(x.pct || 1))}%`;
@@ -994,7 +994,7 @@ function draw() {
       </div>`;
   }
 
-  $("view").innerHTML = fullBanner + emptyBanner + (rough && !tv ? '<p class="mut">ยอดวันนี้ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>' : "") + html;
+  $("view").innerHTML = fullBanner + emptyBanner + (rough && !tv ? `<p class="mut">ยอด${scope === "today" ? "วันนี้" : "ช่วงนี้"}ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>` : "") + html;
 
   // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่ปุ่มเดิม และจำหน่วยไว้ในที่อยู่หน้าเว็บ เปิดใหม่จึงได้หน่วยเดิม
   const pick = (seg, attr, set) => $(seg)?.querySelectorAll(`button[data-${attr}]`).forEach(btn => {

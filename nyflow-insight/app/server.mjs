@@ -12,7 +12,7 @@ import { createFullAuth } from "./full.mjs";
 import { createPeriodStore, parsePeriod, PeriodError } from "./period.mjs";
 import { CompareError, COMPARE_WORDS, compare, createCompare, parseCompare } from "./compare.mjs";
 import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scanPeriodView, scanWeekOf } from "./scan.mjs";
-import { MODES, keepState, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
+import { MODES, PUBLISH_HOUR, keepState, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
 import { INTERNAL_PORT, bedsOf, createInternalServer, goodInternalKey } from "./internal.mjs";
@@ -112,7 +112,7 @@ if (checkMode) {
   }
 }
 
-const RULES = 7; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
+const RULES = 8; // เพิ่มเลขทุกครั้งที่เปลี่ยนวิธีซ่อนกลุ่มเล็ก: ผลที่ซ่อนแบบเก่าต้องไม่ถูกแสดงต่อ
 let state = { rules: RULES, mode, scanWeek: null, fetchedAt: null, latest: null, today: null, week: null, weekAt: null, journeyToday: null, journeyWeek: null }, error = null, tried = false;
 let exactBeds = null; // ห้ามใส่ใน state: state ถูกเขียนลงไฟล์และส่งออกหน้าเว็บ
 let fullState = { today: null, week: null, journeyToday: null, journeyWeek: null }; // โหมดเลขเต็มอยู่ในแรมเท่านั้น ห้ามเขียนลง latest.json หรือส่งให้จอรวม
@@ -155,7 +155,7 @@ async function fetchAll() {
       let { week: fullWeek, journeyWeek: fullJourneyWeek } = fullState;
       const due = weekDue({ week, now, latest: t, lag, lagMax });
       if (due) {
-        const freshPair = await buildReportWithFull(q, due.from, addDays(due.until, 1), wards, skipped);
+        const freshPair = await buildReportWithFull(q, due.from, addDays(due.until, 1), wards, skipped, null, true);
         const journeyPair = await fetchJourneyPair(q, due.from, addDays(due.until, 1), freshPair.masked);
         if (weekReady({ old: week, week: freshPair.masked, journey: journeyPair.masked, day })) {
           [week, journeyWeek, weekAt] = [freshPair.masked, journeyPair.masked, now];
@@ -314,7 +314,7 @@ http.createServer((req, res) => {
       if (!auth) return json(401, { error: "ต้องเข้าสู่ระบบโหมดเลขเต็มก่อน" });
     }
     let period;
-    try { period = parsePeriod(new URL(req.url, "http://x").searchParams, thai().slice(0, 10)); }
+    try { period = parsePeriod(new URL(req.url, "http://x").searchParams, thai().slice(0, 10), thai(Date.now() - PUBLISH_HOUR * 36e5).slice(0, 10)); }
     catch (e) { return json(e instanceof PeriodError ? e.status : 400, { error: e.message }); }
     const job = isJourney ? periods.getJourneyPair(period) : periods.getReportPair(period);
     return job.then(pair => {
