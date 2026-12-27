@@ -4,7 +4,7 @@ WORKDIR /srv/app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY server.py hiwin.py linkauth.py origin_api.py staff.py triage.html cards.html summary.html staff.html presence.js staff.js hiwin.js ./
+COPY server.py er_beds.py hiwin.py linkauth.py origin_api.py staff.py triage.html cards.html summary.html staff.html presence.js staff.js hiwin.js ./
 
 EXPOSE 8787
 ENTRYPOINT ["python", "-u", "server.py"]

@@ -654,6 +654,18 @@ def dup_undo_day():
     ok(not uncut(a)["ok"] and not counted(a), "yesterday's totals changed")
 
 
+def bed_listed_only():
+    """A bed that is not in LINK_ER_BEDS (a name, an HN) is never stored"""
+    r = post("record-no-card", esi=1, bed_label="นายสมมติ 000012345")
+    ok(r["ok"] and r["encounter"]["bed_label"] is None and r["bed_ignored"], r)
+
+
+def bed_never_blocks():
+    """A wrong bed never stops an ESI 1 patient from being saved"""
+    r = post("record-no-card", esi=1, bed_label="ก" * 200)
+    ok(r["ok"] and r["esi"] == 1, r)
+
+
 # ---------------------------------------------------------------- guard removal: scenario -> (file, [(old, new)...]) or raw SQL
 T, C, S, L, P = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql", "13_patient_safety.sql"
 O, D = "14_er_origin.sql", "15_er_duplicate.sql"
@@ -727,6 +739,8 @@ MUTANTS = [
     ("เอากลับแล้วคำขอเดิมต้องไม่ตอบว่าสำเร็จ", dup_replay, D, [("if (v_res->>'ok')::boolean and not exists (", "if false and not exists (")]),
     ("เอากลับได้เฉพาะเคสที่ตัดเป็นเคสซ้ำ", dup_undo_only_cut, D, [("if v_enc.id is null or v_enc.duplicate_marked_at is null then", "if v_enc.id is null then")]),
     ("เอากลับได้ภายใน 24 ชั่วโมง", dup_undo_day, D, [("if v_enc.duplicate_marked_at < clock_timestamp() - interval '24 hours' then", F)]),
+    ("เก็บเฉพาะเตียงที่อยู่ในรายชื่อ", bed_listed_only, S, [('bed = er_beds.pick(ER_BEDS, body.get("bed_label"))', 'bed = body.get("bed_label")')]),
+    ("เตียงผิดต้องไม่หยุดการบันทึก", bed_never_blocks, S, [('(("reason", 200), ("note", 200))', '(("reason", 200), ("note", 200), ("bed_label", 40))')]),
 ]
 RESTORE = {
     "drop trigger": "",  # the SQL files create it again
