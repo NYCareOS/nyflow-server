@@ -15,6 +15,7 @@ import time
 import uuid
 
 import psycopg
+import er_beds
 import hiwin
 import linkauth
 import origin_api
@@ -31,6 +32,7 @@ DEFAULT_ACTOR_ID = os.environ.get("DEFAULT_ACTOR_ID", "00000000-0000-4000-8000-0
 TRIAGE_ACTOR_ID = os.environ.get("TRIAGE_ACTOR_ID", "00000000-0000-4000-8000-000000000002")
 CARDS_ACTOR_ID = os.environ.get("CARDS_ACTOR_ID", "00000000-0000-4000-8000-000000000003")
 PORT = int(os.environ.get("PORT", "8787"))
+ER_BEDS = er_beds.parse(os.environ.get("LINK_ER_BEDS"))  # empty = the triage page shows no bed buttons
 ORIGIN_KEY = os.environ.get("INTERNAL_ORIGIN_KEY", "")  # Dashboard reads the "sent from" counts with this key
 RETENTION_DAYS = int(os.environ.get("LINK_RETENTION_DAYS") or "90")  # 0 = ไม่ลบ
 RETENTION_INTERVAL_SEC = 6 * 3600
@@ -844,7 +846,7 @@ class Handler(BaseHTTPRequestHandler):
             esi = body.get("esi")
             if path in TRIAGE_ESI_PATHS and (type(esi) is not int or not 1 <= esi <= 5):
                 raise ValueError("esi must be 1-5")
-            if any(len(body.get(k) or "") > n for k, n in (("reason", 200), ("note", 200), ("bed_label", 40))):
+            if any(len(body.get(k) or "") > n for k, n in (("reason", 200), ("note", 200))):
                 raise ValueError("text too long")
             triaged_at = parse_triaged_at(body.get("triaged_at"))
             expected = body.get("expected_encounter_id")
@@ -885,11 +887,14 @@ class Handler(BaseHTTPRequestHandler):
                 save,
             )
         elif path == "/api/triage/record-no-card":
+            bed = er_beds.pick(ER_BEDS, body.get("bed_label"))
             res = triage_rpc(
                 "select app.triage_record_without_card(%s, %s, %s, %s::timestamptz, %s)",
-                (ws, esi, body.get("bed_label"), triaged_at, key),
+                (ws, esi, bed, triaged_at, key),
                 ("select app.er_origin_guard(%s::jsonb, %s, %s)", (origin, ws)),
             )
+            if res["ok"] and body.get("bed_label") and not bed:
+                res["bed_ignored"] = True  # the screen tells the nurse; the text itself is not kept anywhere
         elif path == "/api/triage/origin":
             res = triage_rpc("select app.er_set_origin(%s, %s::uuid, %s)", (ws, encounter_id, origin))
         elif path == "/api/triage/link-card":
@@ -1097,6 +1102,7 @@ class Handler(BaseHTTPRequestHandler):
                 "https_required": AUTH.require_https,
                 "staff_login": STAFF.enabled,
                 "staff_ready": staff_ready,
+                "er_beds": ER_BEDS,
             })
         elif parsed.path == "/api/recent-events":
             try:
@@ -1649,10 +1655,14 @@ if __name__ == "__main__":
     hiwin_mode = "ovst_readonly" if hiwin.is_enabled() else "local_demo"
     problems = AUTH.problems(real_hiwin=hiwin.is_enabled(), demo=DEMO_MODE,
                              sample=not hiwin.is_real()) + STAFF.problems(hiwin.is_real()) + origin_api.problems(ORIGIN_KEY)
+    bed_problems = er_beds.problems(ER_BEDS)
     if problems:
         print("NYFlow Link ไม่เริ่มทำงาน ต้องแก้ค่าใน .env ก่อน:\n- " + "\n- ".join(problems), file=sys.stderr, flush=True)
         sys.exit(2)
     if "--check-config" in sys.argv[1:]:
+        if bed_problems:
+            print("ต้องแก้ค่าใน .env ก่อน:\n- " + "\n- ".join(bed_problems), file=sys.stderr, flush=True)
+            sys.exit(2)
         print("ค่าใน .env ของ Link ใช้ได้", flush=True)
         sys.exit(0)
     if hiwin.is_real():
@@ -1665,6 +1675,9 @@ if __name__ == "__main__":
             print("NYFlow Link ไม่เริ่มทำงาน: ฐานนี้มีผู้ป่วยสมมติจากโหมดสาธิต ห้ามใช้ร่วมกับ HiWin จริง\n"
                   "- ติดตั้งชุดใหม่ด้วย python3 setup.py --production (COMPOSE_PROJECT_NAME คนละชื่อ จะได้ฐานใหม่ที่ว่าง)", file=sys.stderr, flush=True)
             sys.exit(2)
+    if bed_problems:  # an optional field must not take the ER page down
+        ER_BEDS = ()
+        print("WARNING: ไม่แสดงปุ่มเตียงที่หน้า ER จนกว่าจะแก้ค่าใน .env:\n- " + "\n- ".join(bed_problems), flush=True)
     if not AUTH.enabled:
         print("WARNING: ยังไม่ได้ตั้งรหัสประจำจุด (LINK_CODE_ER/LINK_CODE_REG) ทุกเครื่องเปิดหน้า Link ได้ ใช้ได้เฉพาะโหมดสาธิต", flush=True)
     print(f"NYCare Registration Link Server listening on 0.0.0.0:{PORT} (DEMO_MODE={DEMO_MODE}, HIWIN={hiwin_mode})", flush=True)

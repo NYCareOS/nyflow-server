@@ -114,6 +114,7 @@ services:
       LINK_STAFF_LOGIN: ${LINK_STAFF_LOGIN:-}
       LINK_STAFF_IDLE_MIN: ${LINK_STAFF_IDLE_MIN:-}
       LINK_STAFF_SHIFT: ${LINK_STAFF_SHIFT:-}
+      LINK_ER_BEDS: ${LINK_ER_BEDS:-}
       INTERNAL_ORIGIN_KEY: ${INTERNAL_ORIGIN_KEY:-}
       LINK_HIWIN_HOST: ${LINK_HIWIN_HOST:-}
       # เกณฑ์ข้อมูลช้าของป้ายสถานะ HiWin ใช้ค่าเดียวกับ Insight

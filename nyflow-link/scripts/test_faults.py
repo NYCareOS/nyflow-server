@@ -68,8 +68,8 @@ def body(uid, esi, **kw):
 
 def stored(uids):
     names = ",".join(f"'{u}'" for u in uids)
-    rows = sql("select coalesce(c.uid,e.bed_label)||' '||t.esi from app.triage_record t join app.encounter e on e.id=t.encounter_id "
-               f"left join app.nfc_card c on c.id=t.card_id where c.uid in ({names}) or (t.card_id is null and e.bed_label in ({names}))")
+    rows = sql("select coalesce(c.uid,t.workstation_id)||' '||t.esi from app.triage_record t "
+               f"left join app.nfc_card c on c.id=t.card_id where c.uid in ({names}) or (t.card_id is null and t.workstation_id in ({names}))")
     return sorted(rows.split("\n")) if rows else []
 
 
@@ -80,8 +80,8 @@ def stream(uids, stop=None, workers=8):
     def one(i_uid):
         i, uid = i_uid
         esi, b, path = 1 + i % 5, body(uid, 1 + i % 5), "/api/triage/record"
-        if i % 4 == 3:  # patient without a card, found again by the bed text
-            path, b = "/api/triage/record-no-card", {"workstation_id": "WS-FAULT", "esi": esi, "bed_label": uid, "idempotency_key": b["idempotency_key"]}
+        if i % 4 == 3:  # patient without a card, found again by the screen name
+            path, b = "/api/triage/record-no-card", {"workstation_id": uid, "esi": esi, "idempotency_key": b["idempotency_key"]}
         sent[uid] = esi
         t0 = time.monotonic()
         for attempt in range(60):

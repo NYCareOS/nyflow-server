@@ -40,7 +40,13 @@ const typeIn = (P, id, v) => { P.$(id).value = v; P.$(id).dispatchEvent(new P.f.
 async function openBind(P, p) { await P.tap(p.uid); await P.until(() => P.mode() === 'card' && P.ev('S.card.card_uid') === p.uid, 'no card'); }
 async function findHn(P, hn) { typeIn(P, 'bindHn', hn); P.$('btnBindLookup').click(); await P.until(() => P.ev('bindState.hn') === hn, 'lookup'); }
 async function regTap(P, p) { await api('/api/demo/tap', {workstation_id:P.ws, card_uid:p.uid, view:'registration'}); for (let t = 0; P.ev('sess && sess.card_label') !== 'UI-' + p.uid; t++) { ok(t < 160, 'no tap on registration'); await sleep(25); } }
-const bedCount = async bed => (await api('/api/triage/open-cases')).cases.filter(x => x.bed_label === bed).length;
+// ชื่อเตียงมาจาก LINK_ER_BEDS ของชุดทดสอบ (ชื่อสมมติอย่างน้อย 2 ชื่อ)
+let BEDS = [];
+const bedBtn = (P, name) => [...P.$('bedChips').children].find(b => b.textContent === name);
+const pickedBeds = P => [...P.$('bedChips').children].filter(b => b.classList.contains('sel') && b.getAttribute('aria-pressed') === 'true').map(b => b.textContent).join();
+async function pickBed(P, name) { await P.until(() => bedBtn(P, name), 'no bed button ' + name); bedBtn(P, name).click(); return name; }
+const fakeHealth = (P, h) => { const w = P.f.contentWindow, real = w.fetch; w.fetch = (u, o) => String(u).startsWith('/api/health') ? Promise.resolve(new w.Response(JSON.stringify(h))) : real.call(w, u, o); return P.ev('health()'); };
+const bedCount = async bed => (await api('/api/triage/open-cases')).cases.filter(x => !x.card_label && x.bed_label === bed).length;
 
 // เคสไม่มีบัตรที่ค้างจากสถานการณ์ก่อนหน้า ทำให้จอถามเรื่องเคสซ้ำ จึงปิดให้หมดก่อนเริ่มแต่ละครั้ง
 async function clearNoCard() {
@@ -52,6 +58,11 @@ async function noCard(P, esi) {
   await P.until(() => P.ev(`openCases.some(x => x.encounter_id === '${r.encounter_id}')`), 'not listed', 8000);
   return r.encounter_id;
 }
+// เครื่องอ่านพร้อม: ตอบแทน /api/health เฉพาะในหน้าที่ทดสอบ เพื่อไม่ต้องรู้รหัสของเครื่องอ่าน
+async function readerReady(P) {
+  await fakeHealth(P, {ok:true, bridge:{online:true}}); ok(P.$('reader').textContent === 'เครื่องอ่านพร้อม', P.$('reader').textContent);
+}
+const noCards = async () => (await api('/api/triage/open-cases')).cases.filter(x => !x.card_label).length;
 const cardOf = async enc => (await api('/api/triage/open-cases')).cases.find(x => x.encounter_id === enc)?.card_label;
 
 // ทำให้เคสในรายการเก่า 11 นาที และไม่ให้การโหลดรายการรอบถัดไปมาทับ
@@ -103,6 +114,40 @@ const CASES = [
   ['twin_retriage', 'บัตรที่มีผู้ป่วยอยู่แล้ว: ไม่ถามเรื่องเคสซ้ำ ไปหน้ายืนยันตามเดิม',
    [["if (needsConfirm(S.card) || S.esi === 1) return false;", "if (S.esi === 1) return false;"]], async P => {
     await noCard(P, 4); const p = await patient(3); P.esi(4); await P.tap(p.uid); await P.until(() => P.mode() === 'confirm', 'no confirm'); }],
+  ['nocard_asks', 'เครื่องอ่านพร้อมแล้วกดบันทึกโดยไม่ใช้บัตร: ต้องถามก่อน ยืนยันแล้วบันทึกรายเดียว เตียงที่พิมพ์ไว้ไม่หาย',
+   [["  if (S.esi === 1 || (!readerOn() && !found.length)) return saveNoCard();", "  return saveNoCard();"]], async P => {
+    await readerReady(P); P.esi(3); const bed = await pickBed(P, BEDS[0]); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(400);
+    ok(P.mode() === 'armed' && P.title().startsWith('ยังไม่บันทึก') && P.$('status').className.includes('confirm') && await noCards() === 0, P.mode() + ' ' + P.title());
+    P.key('Enter'); await sleep(800); ok(await noCards() === 0, 'Enter บันทึกแทนคน');
+    P.btn('ยืนยัน'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await bedCount(bed) === 1 && await noCards() === 1, await noCards()); }],
+  ['nocard_double_click', 'กดเบิ้ลที่บันทึกโดยไม่ใช้บัตร: ครั้งที่สองต้องไม่กลายเป็นการยืนยัน',
+   [["  if (S.ask) return settled() && saveNoCard();", "  if (S.ask) return saveNoCard();"]], async P => {
+    await readerReady(P); P.esi(4); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(150); P.btn('ยืนยัน'); await sleep(500); ok(P.mode() === 'armed' && await noCards() === 0, 'บันทึกจากการกดเบิ้ล'); }],
+  ['nocard_twin', 'เพิ่งมี T- ที่ ESI เท่ากันแล้วกดบันทึกโดยไม่ใช้บัตรอีก: ถามแม้เครื่องอ่านไม่พร้อม เลือก «คนเดียวกัน» แล้วเปิดรายเดิม ไม่เกิดรายใหม่',
+   [["const found = S.esi === 1 ? [] : twins(S.esi);", "const found = [];"]], async P => {
+    const enc = await noCard(P, 3); P.esi(3); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(400); ok(P.title().includes('เป็นคนเดียวกับ') && await noCards() === 1, P.mode() + ' ' + P.title());
+    await sleep(700); P.btn('คนเดียวกัน'); await P.until(() => P.mode() === 'card', 'not opened'); ok(P.ev('S.card.encounter.id') === enc && await noCards() === 1, await noCards()); }],
+  ['nocard_twin_double_click', 'กดเบิ้ลตอนมี T- ใกล้กัน: ครั้งที่สองต้องไม่เปิดรายเดิมแทนคน',
+   [["() => settled() && openCase(x.encounter_id)", "() => openCase(x.encounter_id)"]], async P => {
+    await noCard(P, 3); P.esi(3); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(150); P.btn('คนเดียวกัน'); await sleep(500); ok(P.mode() === 'armed', P.mode()); }],
+  ['nocard_other_person', 'เพิ่งมี T- ที่ ESI เท่ากันแต่เป็นคนละคน: กด «คนละคน» แล้วได้รายใหม่จริง',
+   null, async P => {
+    await noCard(P, 3); P.esi(3); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(1200); P.btn('คนละคน'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await noCards() === 2, await noCards()); }],
+  ['nocard_esi1_not_held', 'ESI 1 ไม่ใช้บัตร: บันทึกทันทีเสมอ แม้เครื่องอ่านพร้อมและเพิ่งมี T- ที่ ESI 1',
+   [["  if (S.esi === 1 || (!readerOn()", "  if ((!readerOn()"]], async P => {
+    await noCard(P, 1); await readerReady(P); P.esi(1); P.btn('บันทึกทันที'); await P.until(() => P.mode() === 'done', 'ESI 1 ถูกหยุดไว้'); ok(await noCards() === 2, await noCards()); }],
+  ['nocard_no_reader', 'เครื่องอ่านไม่พร้อมและไม่มีเคสใกล้กัน: บันทึกได้ในครั้งเดียว',
+   [["(!readerOn() && !found.length)", "false"]], async P => {
+    P.esi(3); P.btn('บันทึกโดยไม่ใช้บัตร'); await P.until(() => P.mode() === 'done', 'asked for nothing'); ok(await noCards() === 1, await noCards()); }],
+  ['nocard_change_esi', 'จอถามอยู่แล้วเปลี่ยน ESI: ต้องถามใหม่ ไม่ใช้คำตอบของระดับเดิม',
+   [["  else show({mode:'armed', esi:n,", "  else show({...S, mode:'armed', esi:n,"]], async P => {
+    await readerReady(P); P.esi(3); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(1200); P.esi(4); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(400);
+    ok(P.mode() === 'armed' && P.title().includes('ESI 4') && await noCards() === 0, P.mode() + ' ' + P.title()); }],
+  ['nocard_tap_instead', 'จอถามอยู่แล้วแตะบัตร: บัตรใช้ไม่ได้ต้องบอก แตะบัตรว่างแล้วบันทึกลงบัตร ไม่เกิดรายไม่มีบัตร',
+   [["      detail = (S.note ? S.note + '\\n' : '') + (readerOn()", "      detail = (readerOn()"]], async P => {
+    const u = await card(), bad = newUid(); await readerReady(P); P.esi(3); P.btn('บันทึกโดยไม่ใช้บัตร'); await sleep(200);
+    await P.tap(bad); await P.until(() => P.ev('!!S.note'), 'no answer'); ok(P.mode() === 'armed' && P.$('detail').textContent.includes(P.ev('S.note')), 'ไม่บอกว่าบัตรใช้ไม่ได้');
+    await P.tap(u); await P.until(() => P.mode() === 'done', 'not saved'); ok(await seen(u) === '3' && await noCards() === 0, await seen(u)); }],
   ['armed_expires', 'เลือก ESI ค้างไว้เกินเวลา ต้องล้างเอง ไม่ไปลงบัตรคนถัดไป',
    [["showTime: S.mode === 'armed' && S.showTime}, 60);", "showTime: S.mode === 'armed' && S.showTime});"]], async P => {
     const u = await card(); P.esi(2); ok(P.mode() === 'armed', 'not armed'); P.ev('timerLeft = 1'); await sleep(2300);
@@ -123,7 +168,7 @@ const CASES = [
     await P.tap(b); await sleep(300); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await seen(a) === '3', await seen(a)); }],
   ['retry_same_key', 'เน็ตหลุดหลังบันทึกแล้วกดลองอีกครั้ง ต้องไม่เกิดผู้ป่วยรายที่สอง',
    [["() => save(path, body, ctx) : null;", "() => save(path, {...body, idempotency_key:newKey()}, ctx) : null;"]], async P => {
-    P.esi(1); const bed = P.$('bed').value = 'BED-' + newUid(); await fault({path:'/api/triage/record-no-card', mode:'drop_reply', times:1});
+    P.esi(1); const bed = await pickBed(P, BEDS[0]); await fault({path:'/api/triage/record-no-card', mode:'drop_reply', times:1});
     P.btn('บันทึก'); await P.until(() => P.mode() === 'error', 'no error'); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
     ok(await bedCount(bed) === 1, 'patients=' + await bedCount(bed)); }],
   ['no_false_success', 'ระบบไม่ตอบ ต้องไม่ขึ้นว่าบันทึกแล้ว',
@@ -132,7 +177,7 @@ const CASES = [
     P.esi(3); await P.until(() => P.mode() !== 'saving', 'stuck'); ok(P.title().includes('ยังไม่ยืนยัน'), P.title()); }],
   ['reload_keeps_unconfirmed', 'ไฟดับหรือรีโหลดหลังฐานบันทึกแล้วแต่จอยังไม่รู้: เปิดใหม่ต้องเตือน และส่งซ้ำแล้วไม่ซ้ำราย',
    [["    remember({path, body, ctx, at:Date.now()});", ""]], async P => {
-    P.esi(2); const bed = P.$('bed').value = 'BED-' + newUid(); await fault({path:'/api/triage/record-no-card', mode:'delay', seconds:0.8, times:1});
+    P.esi(2); const bed = await pickBed(P, BEDS[1]); await fault({path:'/api/triage/record-no-card', mode:'delay', seconds:0.8, times:1});
     P.btn('บันทึก'); await sleep(150); await P.load(); await sleep(1200);
     ok(P.title().includes('ยังไม่ยืนยันก่อนหน้าจอปิด'), 'เปิดใหม่แล้วไม่เตือน: ' + P.title()); P.btn('ลองบันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
     ok(await bedCount(bed) === 1, 'patients=' + await bedCount(bed)); await P.load(); ok(P.mode() === 'idle', 'ยังเตือนทั้งที่ยืนยันแล้ว'); }],
@@ -159,10 +204,39 @@ const CASES = [
     const a = await card(), b = await card(); await P.tap(a); await P.until(() => P.mode() === 'card', 'no card');
     P.esi(1); await P.until(() => P.mode() === 'done', 'not saved'); P.esi(1); await P.tap(b); await sleep(500);
     ok(await seen(b) === 'free', 'ผู้ป่วยถัดไปได้ ESI ' + await seen(b) + ' โดยไม่มีใครเลือก'); }],
-  ['fields_cleared', 'เตียงที่พิมพ์ของรายก่อนต้องไม่ติดไปรายถัดไป',
-   [["if (!keep) { $('bed').value = '';", "if (!keep) {"]], async P => {
-    P.esi(1); P.$('bed').value = 'BED-' + newUid(); P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); await sleep(1100);
-    P.esi(2); ok(P.$('bed').value === '', 'เตียงเดิมค้าง ' + P.$('bed').value); }],
+  ['fields_cleared', 'เตียงที่เลือกของรายก่อนต้องไม่ติดไปรายถัดไป',
+   [["if (!keep) { pickedBed = null;", "if (!keep) {"]], async P => {
+    P.esi(1); await pickBed(P, BEDS[0]); P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); await sleep(1100);
+    P.esi(2); ok(pickedBeds(P) === '', 'เตียงเดิมค้าง ' + pickedBeds(P)); }],
+  ['bed_saved', 'เลือกเตียงแล้วบันทึกโดยไม่ใช้บัตร: เตียงต้องอยู่ในรายการของเคสนั้น',
+   [["bed_label:pickedBed,", "bed_label:null,"]], async P => {
+    P.esi(1); await pickBed(P, BEDS[1]); P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await bedCount(BEDS[1]) === 1, await bedCount(BEDS[1])); ok(!P.$('detail').textContent.includes('ไม่ได้เก็บเตียง'), P.$('detail').textContent); }],
+  ['bed_toggle', 'กดเตียงอื่นแล้วย้ายตาม กดซ้ำแล้วยกเลิก: บันทึกโดยไม่มีเตียง',
+   [["pickedBed = pickedBed === name ? null : name;", "pickedBed = name;"]], async P => {
+    P.esi(2); await pickBed(P, BEDS[0]); await pickBed(P, BEDS[1]); ok(pickedBeds(P) === BEDS[1], pickedBeds(P)); await pickBed(P, BEDS[1]); ok(pickedBeds(P) === '', pickedBeds(P));
+    P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await bedCount(null) === 1 && await noCards() === 1, await noCards()); }],
+  ['bed_no_typing', 'เลือก ESI แล้วรอบัตร: ต้องไม่มีช่องให้พิมพ์อะไรเลย ชื่อหรือ HN จึงเข้ามาไม่ได้',
+   null, async P => {
+    P.esi(3); await P.until(() => bedBtn(P, BEDS[0]), 'no beds'); const typed = [...P.$('status').querySelectorAll('input,textarea')].filter(x => x.offsetParent); ok(!typed.length, 'มีช่องพิมพ์ ' + typed.map(x => x.id)); }],
+  ['bed_not_set', 'รพ. ยังไม่ตั้งรายชื่อเตียง: ต้องไม่มีหัวข้อเตียงเปล่าๆ บนจอ และบันทึกได้ตามปกติ',
+   [["S.mode !== 'armed' || !beds.length;", "S.mode !== 'armed';"]], async P => {
+    await P.until(() => P.ev('beds.length'), 'no beds'); await fakeHealth(P, {ok:true, bridge:null, er_beds:[]}); P.esi(3); ok(P.$('bedField').hidden, 'ยังแสดงหัวข้อเตียง');
+    P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved'); ok(await noCards() === 1, await noCards()); }],
+  ['bed_long_list', 'รายชื่อเตียงยาวสุด 40 ชื่อบนจอมือถือ: ปุ่มบันทึกทันทีของ ESI 1 ต้องอยู่ในจอโดยไม่ต้องเลื่อน',
+   [["position:sticky; bottom:0; margin-top:4px;", "margin-top:4px;"]], async P => {
+    P.f.style = 'width:390px;height:760px'; await P.until(() => P.ev('beds.length'), 'no beds'); await fakeHealth(P, {ok:true, bridge:null, er_beds:Array.from({length:40}, (_, i) => 'ห้องสมมติ ' + (i + 1))}); P.esi(1); await sleep(100);
+    const r = P.$('actions').firstElementChild.getBoundingClientRect(), d = P.f.contentDocument, top = d.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    ok(r.top >= 0 && r.bottom <= P.f.clientHeight && top?.textContent.includes('บันทึกทันที'), 'ปุ่มอยู่ที่ ' + Math.round(r.top) + '-' + Math.round(r.bottom) + ' ของจอสูง ' + P.f.clientHeight); }],
+  ['bed_list_changed', 'รายชื่อเปลี่ยนระหว่างที่เลือกค้างไว้: เตียงที่ไม่มีแล้วต้องหลุดจากการเลือก',
+   [["  if (!beds.includes(pickedBed)) pickedBed = null;\n", ""]], async P => {
+    P.esi(3); await pickBed(P, BEDS[0]); await fakeHealth(P, {ok:true, bridge:null, er_beds:[BEDS[1]]}); ok(P.ev('pickedBed') === null && !bedBtn(P, BEDS[0]), 'ยังเลือก ' + P.ev('pickedBed')); }],
+  ['bed_health_lost', 'ตรวจสถานะระบบไม่ได้ชั่วคราว: ปุ่มเตียงและเตียงที่เลือกไว้ต้องไม่หาย',
+   [["if (h.er_beds) setBeds(h.er_beds);", "setBeds(h.er_beds || []);"]], async P => {
+    P.esi(3); await pickBed(P, BEDS[0]); await fakeHealth(P, {ok:false, db:false}); ok(pickedBeds(P) === BEDS[0], 'เตียงหาย'); }],
+  ['bed_refused_is_told', 'ชื่อที่ไม่อยู่ในรายการ (หน้าที่เปิดค้างไว้): ESI 1 ต้องบันทึกได้ ไม่เก็บชื่อนั้น และจอต้องบอก',
+   [["  if (r.bed_ignored) D[1] +=", "  if (false) D[1] +="]], async P => {
+    P.esi(1); await P.until(() => bedBtn(P, BEDS[0]), 'no beds'); P.ev("pickedBed = 'นายสมมติ 000012345'"); P.btn('บันทึก'); await P.until(() => P.mode() === 'done', 'not saved');
+    ok(await noCards() === 1 && await bedCount(null) === 1, 'เก็บชื่อที่ไม่อยู่ในรายการ'); ok(P.$('detail').textContent.includes('ไม่ได้เก็บเตียง'), 'ไม่บอกว่าไม่ได้เก็บเตียง'); }],
   ['colour_no_auto_save', 'แตะบัตรแดง: ต้องถามก่อน ไม่บันทึกเอง กดยืนยันครั้งเดียวแล้วบันทึก',
    [["  show({mode:'card', card:c}, 90);\n}", "  show({mode:'card', card:c}, 90); if (c.card_level) pick(c.card_level);\n}"]], async P => {
     const u = await card(1); await P.tap(u); await P.until(() => P.mode() !== 'idle', 'no card'); await sleep(400);
@@ -199,8 +273,8 @@ const CASES = [
     P.btn('ยืนยันเปลี่ยนบัตร'); await P.until(() => P.mode() === 'done', 'not switched'); ok(await seen(red) === 'free' && await seen(yellow) === '1,3', await seen(red) + ' ' + await seen(yellow)); }],
   ['colour_link', 'เชื่อมบัตรผิดสีกับเคสไม่มีบัตร: เตือนก่อน แตะใบถูกสีแทนได้',
    [["if (S.mode === 'link' || (S.mode === 'confirm' && S.item && S.ack)) {", "if (S.mode === 'link') {"]], async P => {
-    const red = await card(1), yellow = await card(3), bed = 'BED-' + newUid();
-    const r = await api('/api/triage/record-no-card', {workstation_id:P.ws, esi:3, bed_label:bed, idempotency_key:'ui-nocard-' + red}); ok(r.ok, r.message);
+    const red = await card(1), yellow = await card(3);
+    const r = await api('/api/triage/record-no-card', {workstation_id:P.ws, esi:3, idempotency_key:'ui-nocard-' + red}); ok(r.ok, r.message);
     await P.until(() => P.f.contentDocument.querySelector(`[data-link="${r.encounter_id}"]`), 'not listed'); P.f.contentDocument.querySelector(`[data-link="${r.encounter_id}"]`).click();
     await P.tap(red); await P.until(() => P.mode() === 'confirm', 'no warning'); ok(P.title() === 'บัตรแดงไม่ตรงกับ ESI 3' && await seen(red) === 'free', P.title());
     await P.tap(yellow); await P.until(() => P.mode() === 'done', 'not linked'); ok(await seen(yellow) === '3' && await seen(red) === 'free', await seen(yellow)); }],
@@ -305,6 +379,8 @@ const CASES = [
     return 'TIMER_SLOW นาฬิกาเบราว์เซอร์สะดุด ' + Math.round(lag) + ' ms ให้เปิดหน้าต่างนี้ไว้ด้านหน้าแล้วรันใหม่';
   };
   let reruns = 0;
+  BEDS = (await api('/api/health')).er_beds;
+  if (BEDS.length < 2) { out.textContent = 'ERROR เริ่มชุดทดสอบด้วย LINK_ER_BEDS อย่างน้อย 2 ชื่อ เช่น กู้ชีพ 1,เตียง 1'; return; }
   const only = new URLSearchParams(location.search).get('only')?.split(',');
   for (const [name, what, cut, fn, path] of CASES.filter(c => !only || only.includes(c[0]))) {
     const row = {scenario:name, what, with_guard: await attempt(null, fn, path)};
