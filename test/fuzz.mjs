@@ -1,5 +1,6 @@
 // สุ่มข้อมูลสมมติ แล้วลองคำนวณช่อง <5 ย้อนกลับจากทุกเลขที่หน้าเว็บได้รับ (วัดด้วย rank ไม่ใช้วิธีเดียวกับโปรแกรม)
 import { buildReport, addDays } from "../nyflow-insight/app/report.mjs";
+import { solveWards } from "./ward-chain.mjs";
 let seed = 7; const R = n => (seed = (seed * 48271) % 2147483647) % n, P = 1000003;
 const inv = a => { let r = 1, e = P - 2; a = ((a % P) + P) % P; while (e) { if (e & 1) r = r * a % P; a = a * a % P; e >>= 1; } return r; };
 const rank = A => { A = A.map(r => [...r]); let k = 0; const w = A[0]?.length ?? 0;
@@ -30,15 +31,15 @@ for (let t = 0; t < 120; t++) {
   H.forEach((h, j) => { if (V[h] === -1) { small++; if (A.some(x => x[j]) && rank(A.map(x => x.filter((_, i) => i !== j))) < k) throw Error(`round ${t} N ${N}: recoverable cell ${h}`); } });
   shown += V.filter(x => x > 0).length; extra += V.filter(x => x === -2).length;
 }
-// หอผู้ป่วย: ดูหน้า "วันนี้" กับ "7 วัน" พร้อมกันแล้วคำนวณย้อนกลับ
+// หอผู้ป่วย: ดูหน้า "วันนี้" กับ "7 วัน" พร้อมกันแล้วคำนวณย้อนกลับ (หน้าวันนี้รู้ว่าหน้า 7 วันแสดงอะไรไปแล้ว)
 let wardSmall = 0, census = 0;
 for (let t = 0; t < 3000; t++) {
   const W = [["02", "A", 40], ["03", "B", 40], ["01", "C", null]].map(([code, label, beds]) => ({ code, label, beds })), M = [3, 8, 30][t % 3];
   const s0 = W.map(() => R(M)), mv = [0, 1].map(v => W.map(() => [R(v ? 4 : M), 0])), s1 = [], s2 = [];
   W.forEach((_, i) => { mv[0][i][1] = R(s0[i] + mv[0][i][0] + 1); s1[i] = s0[i] + mv[0][i][0] - mv[0][i][1]; mv[1][i][1] = R(Math.min(4, s1[i] + mv[1][i][0] + 1)); s2[i] = s1[i] + mv[1][i][0] - mv[1][i][1]; });
   const at = { "2026-12-01": s0, "2026-12-08": s1, "2026-12-09": s2 }, rows = a => W.flatMap((w, i) => a[i] ? [{ w: w.code, n: a[i], old: 0 }] : []);
-  const view = (from, to, m) => buildReport(async (sql, p) => sql.includes("FROM ipt") ? rows(p.length === 3 ? at[p[0]] : m.map(x => x[sql.includes("dchdate>=? AND i.dchdate<?") ? 1 : 0])) : /HOUR|q4u_queue|optriage|oapp|ovstost/.test(sql) ? [] : [{ v: 0, r: 0, t: 0 }], from, to, W);
-  const [w, d] = [await view("2026-12-01", "2026-12-08", mv[0]), await view("2026-12-08", "2026-12-09", mv[1])].map(r => r.ward), V = [], L = [], v = x => V.push(x) - 1;
+  const view = (from, to, m, before) => buildReport(async (sql, p) => sql.includes("FROM ipt") ? rows(p.length === 3 ? at[p[0]] : m.map(x => x[sql.includes("dchdate>=? AND i.dchdate<?") ? 1 : 0])) : /HOUR|q4u_queue|optriage|oapp|ovstost/.test(sql) ? [] : [{ v: 0, r: 0, t: 0 }], from, to, W, () => {}, before);
+  const week = await view("2026-12-01", "2026-12-08", mv[0]), [w, d] = [week, await view("2026-12-08", "2026-12-09", mv[1], week)].map(r => r.ward), V = [], L = [], v = x => V.push(x) - 1;
   const g = [w, d].map(x => ({ u: v(x.used), r: x.rows.map(y => [v(y[1]), v(y[3]), v(y[4])]) }));
   [[w, s1, mv[0]], [d, s2, mv[1]]].forEach(([x, s, m]) => x.rows.forEach((y, i) => [[y[1], s[i]], [y[3], m[i][0]], [y[4], m[i][1]]].forEach(([got, real]) => { if (got >= 0 ? got !== real || (got > 0 && got < 5) : got === -1 && !(real > 0 && real < 5)) throw Error("ward value"); })));
   for (const x of g) L.push([[x.u, -1], [x.r[0][0], 1], [x.r[1][0], 1]]);
@@ -47,6 +48,22 @@ for (let t = 0; t < 3000; t++) {
   H.forEach((h, j) => { if (V[h] === -1) { wardSmall++; if (A.some(x => x[j]) && rank(A.map(x => x.filter((_, i) => i !== j))) < k) throw Error(`ward round ${t}: recoverable`); } });
   census += d.rows.filter((y, i) => s2[i] >= 5 && y[1] === s2[i]).length / Math.max(1, s2.filter(x => x >= 5).length) / 3000;
 }
+// รายงานรายเดือน: เก็บไว้สี่เดือนติดกันแล้วไล่ทุกจำนวนที่เป็นไปได้
+const MONTHS = ["2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01", "2026-12-01"];
+let monthSmall = 0;
+for (let t = 0; t < 3000; t++) {
+  const W = [["02", "A", 40], ["03", "B", 40], ["01", "C", null]].map(([code, label, beds]) => ({ code, label, beds })), M = [3, 8, 30][t % 3];
+  const n = MONTHS.map(() => W.map(() => R(M))), more = MONTHS.map(() => W.map(() => R(M))), flow = s => MONTHS.slice(1).map((_, m) => W.map((_, i) => Math.max(0, s * (n[m + 1][i] - n[m][i])) + more[m][i])), a = flow(1), d = flow(-1);
+  const rows = x => W.flatMap((w, i) => x[i] ? [{ w: w.code, n: x[i], old: 0 }] : []), seen = [[]], move = [];
+  for (let m = 0; m < 4; m++) {
+    const r = await buildReport(async (sql, p) => sql.includes("FROM ipt") ? rows(p.length === 3 ? n[MONTHS.indexOf(p[0])] : sql.includes("dchdate>=? AND i.dchdate<?") ? d[m] : a[m]) : /HOUR|q4u_queue|optriage|oapp|ovstost/.test(sql) ? [] : [{ v: 0, r: 0, t: 0 }], MONTHS[m], MONTHS[m + 1], W, () => {}, null, true);
+    seen.push([{ n: r.ward.rows.map(y => y[1]), used: r.ward.used }]); move.push({ a: r.ward.rows.map(y => y[3]), d: r.ward.rows.map(y => y[4]) });
+  }
+  const leaks = solveWards({ beds: W.map(w => Boolean(w.beds)), truth: { n, a, d }, seen, move });
+  if (leaks.length) throw Error(`month round ${t}: recoverable ${leaks}`);
+  monthSmall += [...n.slice(1), ...a, ...d].flat().filter(x => x > 0 && x < 5).length;
+}
+console.log(`month fuzz PASS 3000 chains of 4 months, small ${monthSmall}`);
 console.log(`ward fuzz PASS 3000 rounds, small ${wardSmall}, shown census rate ${census.toFixed(2)}`);
 function sum(a) { return a.reduce((x, y) => x + y, 0); }
 console.log(`fuzz PASS 120 rounds, small ${small}, extra hidden ${extra}, shown ${shown}, slowest ${slow.toFixed(0)} ms`);

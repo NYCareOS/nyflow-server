@@ -130,7 +130,7 @@ const periods = createPeriodStore({
   everyMinutes: every,
   maxConcurrent: 2,
   queryReport: period => withReadOnly(db, async q => {
-    const pair = await buildReportWithFull(q, period.from, period.to, wards, skipped);
+    const pair = await buildReportWithFull(q, period.from, period.to, wards, skipped, null, period.kind === "month");
     return { ...pair, fetchedAt: thai() };
   }),
   queryJourney: (period, reportMasked, merge) => withReadOnly(db, async q => {

@@ -1,5 +1,6 @@
 // นิยามทุกตัวเลขของ NYFlow: SELECT ยอดรวมเท่านั้น ช่วงเวลา [from, to)
 import { Suppressor } from "./suppress.mjs";
+import { monthWards } from "./ward-months.mjs";
 const HM = c => `(${c} REGEXP '^ *[0-9]{1,4} *$' AND CAST(${c} AS UNSIGNED) BETWEEN 1 AND 2359 AND MOD(CAST(${c} AS UNSIGNED),100)<60)`;
 const IN = "o.vstdttm>=? AND o.vstdttm<?";
 const V = `(SELECT DISTINCT o.vn FROM ovst o WHERE ${IN} AND o.vn IS NOT NULL AND TRIM(o.vn) NOT IN ('','0')) v`;
@@ -50,8 +51,9 @@ const sum = a => a.reduce((x, y) => x + y, 0);
 export const addDays = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 
 /** q(sql, params) ต้องโยน error ที่ fatal=true เมื่อการเชื่อมต่อหลุด ส่วนอื่นถือว่าขาดเฉพาะข้อนั้น
- *  before: รายงานของช่วงที่จบก่อน from พอดี ซึ่งแสดงอยู่อีกแท็บ (ผู้ป่วยในสิ้นช่วงนั้น = ต้นช่วงนี้ คนดูจึงรู้แล้ว) */
-export async function buildReportWithFull(q, from, to, wards, onSkip = () => {}, before = null) {
+ *  before: รายงานของช่วงที่จบก่อน from พอดี ซึ่งแสดงอยู่อีกแท็บ (ผู้ป่วยในสิ้นช่วงนั้น = ต้นช่วงนี้ คนดูจึงรู้แล้ว)
+ *  monthly: รายงานรายเดือน คนดูเปิดเดือนก่อนและเดือนหลังได้เสมอ ดู ward-months.mjs */
+export async function buildReportWithFull(q, from, to, wards, onSkip = () => {}, before = null, monthly = false) {
   const r = {}, missing = [];
   for (const [k, sql] of Object.entries(SQL)) {
     try {
@@ -137,19 +139,22 @@ export async function buildReportWithFull(q, from, to, wards, onSkip = () => {},
     if (n >= 0) line(total, part, S.cell(`${total}-${part}`, n, { free }));
     else { withinMismatch = true; onSkip("within_overflow", { code: "PART_GT_TOTAL" }); }
   };
-  let beds = [];
-  if (ward) {
+  const bed = (k, v, pri = 0) => S.cell(k, v, { any: true, pri });
+  const beds = ward ? ward.rows.flatMap((w, i) => w[2] ? [i] : []) : [];
+  const months = ward && monthly ? await monthWards({ start: ward.start, end: ward.rows.map(w => w[1]), admit: ward.rows.map(w => w[3]), disch: ward.rows.map(w => w[4]), beds }) : null;
+  if (ward && !months) {
     // ยอดต้นช่วง + รับใหม่ = ยอดปลายช่วง + จำหน่าย
     const old = before?.ward && before.until === addDays(from, -1) ? before.ward : null;
-    const seen = (k, v, code) => S.cell(k, v, code === undefined ? { any: true } : { any: true, known: code }), bed = (k, v, pri = 0) => S.cell(k, v, { any: true, pri });
+    const seen = (k, v, code) => S.cell(k, v, code === undefined ? { any: true } : { any: true, known: code });
     ward.rows.forEach(([, n, , a, d], i) => {
       const k = `w.${i}`;
       bed(`${k}.n`, n, 2); bed(`${k}.a`, a); bed(`${k}.d`, d); seen(`${k}.s`, ward.start[i], old?.rows.find(w => w[0] === ward.rows[i][0])?.[1]); seen(`${k}.t`, n + d);
       line(`${k}.t`, `${k}.s`, `${k}.a`); line(`${k}.t`, `${k}.n`, `${k}.d`);
     });
-    beds = ward.rows.flatMap((w, i) => w[2] ? [i] : []);
     line(bed("w.used", sum(beds.map(i => ward.rows[i][1])), 3), ...beds.map(i => `w.${i}.n`));
     if (old) line(seen("w.usedStart", sum(beds.map(i => ward.start[i])), old.used), ...beds.map(i => `w.${i}.s`));
+  }
+  if (ward) {
     bed("w.none", ward.none, 1); bed("w.noneOld", ward.noneOld); bed("w.other", ward.other); within("w.none", "w.noneOld");
   }
   const sharedRaw = {};
@@ -178,8 +183,8 @@ export async function buildReportWithFull(q, from, to, wards, onSkip = () => {},
     er: er && er.map(([k], i) => [k, safe(`er.${i}.n`), ...get(`er.${i}`, 4)]),
     appt: appt && appt.map((_, i) => [safe(`all.day.${i}`), ...get(`appt.${i}`, 2)]),
     lab: shared("lab"), xr: shared("xr"), img: shared("img"), rx: shared("rx"), cash: shared("cash"), dent: shared("dent"),
-    ward: ward && { used: safe("w.used"), none: safe("w.none"), noneOld: safe("w.noneOld"), other: safe("w.other"),
-      rows: ward.rows.map(([label, , beds], i) => [label, safe(`w.${i}.n`), beds, safe(`w.${i}.a`), safe(`w.${i}.d`)]) },
+    ward: ward && { used: months ? months.used : safe("w.used"), none: safe("w.none"), noneOld: safe("w.noneOld"), other: safe("w.other"),
+      rows: ward.rows.map(([label, , beds], i) => months ? [label, months.n[i], beds, months.admit[i], months.disch[i]] : [label, safe(`w.${i}.n`), beds, safe(`w.${i}.a`), safe(`w.${i}.d`)]) },
     missing, balanced, empty,
   };
   const full = {
@@ -198,8 +203,8 @@ export async function buildReportWithFull(q, from, to, wards, onSkip = () => {},
   return { masked, full };
 }
 
-export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null) {
-  return (await buildReportWithFull(q, from, to, wards, onSkip, before)).masked;
+export async function buildReport(q, from, to, wards, onSkip = () => {}, before = null, monthly = false) {
+  return (await buildReportWithFull(q, from, to, wards, onSkip, before, monthly)).masked;
 }
 
 /** ด่านสุดท้ายก่อนเก็บหรือส่งออก: ยอมเฉพาะจำนวนเต็มขนาดเล็ก วันเวลา และคำที่ระบบกำหนดเองเท่านั้น */

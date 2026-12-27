@@ -53,6 +53,7 @@ if D0>UN+timedelta(days=1): T['ovst'].append((999998,1,UN+timedelta(days=1),'101
 N=lambda n:ds((D0 if n==0 else UN+timedelta(days=1))+timedelta(days=n))
 # (หอ, รับ, จำหน่าย)
 T['ipt']=[('02',N(-3),None)]*5+[('02',N(-3),N(0))]*2+[('03',N(0),None)]*3+[('01',N(-20),N(-2))]+[('',N(-90),None)]*4+[(None,N(-2),None)]+[('09',N(-5),'0000-00-00')]
+YR=str(TH.year-1);T['ipt']+=[('01',YR+'-04-10',YR+'-04-20')]*17+[('01',YR+'-04-12',YR+'-05-03')]*3 # ห้องคลอดปีก่อน: สิ้น มี.ค. 0, เม.ย. รับ 20 จำหน่าย 17 เหลือ 3
 DDL="""CREATE DATABASE hisim CHARACTER SET tis620;USE hisim;SET sql_mode='';
 CREATE TABLE ovst(vn int primary key,hn int,vstdttm datetime,cln varchar(5),ovstost int,pname varchar(80),nrxtime int,drxtime int,key(vstdttm),key(hn));
 CREATE TABLE ovstdr(id int primary key auto_increment,vn int,dct varchar(5),srvdttm datetime,key(vn));CREATE TABLE optriage(vn int,triage varchar(1),key(vn));
@@ -134,6 +135,9 @@ try:
     ok(cli("UPDATE hisim.ovst SET cln='x'",'nyflow',ro,False).returncode!=0,'account cannot write')
     r=dc('run','--rm','--no-deps','nyflow','--check',d['week']['from'],d['week']['until']).stdout
     ok(f"รับบริการทั้งหมด: {exp['week']['all']}\n" in r and 'ยอดกระทบกัน: ตรง' in r,'check command',r)
+    # รายงานรายเดือน: เปิดสองเดือนติดกันแล้วต้องลบหากลุ่ม 1-4 ไม่ได้
+    mo=lambda x:[v[1:2]+v[3:] for v in get(f'/api/period/data?month={YR}-{x}')['data']['ward']['rows']][2]
+    ok(mo('03')==[0,0,0] and mo('04')==[-1,20,-2] and mo('05')==[0,-2,-1],'months do not reveal ward <5',(mo('03'),mo('04'),mo('05')))
     # ค่าเริ่มต้น (ปัดทีละ 5): เทียบกับเลขจริงที่นับอิสระ 0 กับ 1-4 ต้องได้ค่าเดียวกัน และสัปดาห์ที่จบแล้วต้องไม่ถูกคิดใหม่
     exact=d;ENV.clear();conf();d=up(lambda d:d['status']['fetchedAt'] and d['today'] and d['today']['rounded'] and not d['status']['error'])
     b5=lambda t:-3 if t<5 else 5*int(t/5+.5)
