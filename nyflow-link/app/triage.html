@@ -444,7 +444,13 @@ function render() {
     title = `เลือก ${levelName(S.esi)} แล้ว แตะบัตรได้เลย`;
     detail = S.note || 'ยังไม่บันทึกจนกว่าจะแตะบัตร หรือกดบันทึกโดยไม่ใช้บัตร';
     if (openCases.some(x => !x.card_label)) detail += '\nถ้าเป็นผู้ป่วยเดิมที่ยังไม่มีบัตร ให้กด «จัดการ» ที่รายนั้นใน «รอเชื่อมบัตร» จะไม่เกิดรายการซ้ำ';
-    a.push([S.esi === 1 ? 'บันทึกทันที ไม่รอบัตร' : 'บันทึกโดยไม่ใช้บัตร', saveNoCard, S.esi === 1 ? 'red' : '']);
+    if (S.ask) {
+      title = S.ask.length ? `ยังไม่บันทึก: เป็นคนเดียวกับ ${S.ask.map(x => x.temp_code).join(' หรือ ')} ไหม` : `ยังไม่บันทึก: ${levelName(S.esi)} ไม่ใช้บัตรใช่ไหม`;
+      detail = (S.note ? S.note + '\n' : '') + (readerOn() ? 'เครื่องอ่านพร้อม ถ้ามีบัตรให้แตะได้เลย' : 'เครื่องอ่านยังไม่เชื่อมต่อ') + S.ask.map(x =>
+        `\n${x.temp_code} · คัดกรอง ${dhm(x.triaged_at)}${x.bed_label ? ' · ' + x.bed_label : ''}`).join('') + (S.ask.length && $('bed').value.trim() ? '\nถ้าเป็นรายเดิม เตียงที่พิมพ์ไว้รอบนี้จะไม่ถูกใช้' : '');
+      for (const x of S.ask) a.push([`คนเดียวกัน เปิด ${x.temp_code}`, () => settled() && openCase(x.encounter_id)]);
+    }
+    a.push([S.esi === 1 ? 'บันทึกทันที ไม่รอบัตร' : !S.ask ? 'บันทึกโดยไม่ใช้บัตร' : S.ask.length ? `คนละคน บันทึก ESI ${S.esi} รายใหม่` : 'ยืนยัน บันทึกโดยไม่ใช้บัตร', askNoCard, S.esi === 1 ? 'red' : '']);
     if (!S.showTime) a.push(timeBtn);
     a.push(cancel);
   } else if (m === 'confirm') {
@@ -520,7 +526,7 @@ function render() {
     if (S.retry) a.push(['ลองบันทึกอีกครั้ง', S.retry, 'main']);
     a.push(['เริ่มใหม่', resetAll]);
   }
-  $('status').className = 'panel ' + (['link','switch'].includes(m) ? 'armed' : ['twin','dup'].includes(m) ? 'confirm' : m);
+  $('status').className = 'panel ' + (['link','switch'].includes(m) ? 'armed' : ['twin','dup'].includes(m) || S.ask ? 'confirm' : m);
   $('title').textContent = title;
   $('detail').textContent = detail;
   const picking = m === 'dup' && !S.pick && S.found.length > 0;
@@ -703,6 +709,14 @@ function saveCard(confirmed, thenSwitch) {
     expected_encounter_id: e ? e.id : null, expected_acuity: e ? e.current_acuity : null, expected_revision: e?.revision ?? null, card_level_ack, origin:pickedOrigin,
     reason: $('reason').value.trim() || null, triaged_at: backTime(), idempotency_key:S.key
   }, ctx);
+}
+// ESI 1 บันทึกทันทีเสมอ; ESI 2-5 ถามก่อนเมื่อเครื่องอ่านพร้อม หรือเพิ่งมีเคสไม่มีบัตรระดับเดียวกัน (กดเบิ้ลไม่นับเป็นยืนยัน)
+const settled = () => performance.now() - S.askedAt > 1000;
+function askNoCard() {
+  if (S.ask) return settled() && saveNoCard();
+  const found = S.esi === 1 ? [] : twins(S.esi);
+  if (S.esi === 1 || (!readerOn() && !found.length)) return saveNoCard();
+  show({...S, ask:found, askedAt:performance.now(), keepFields:true}, 60);
 }
 function saveNoCard() {
   save('/api/triage/record-no-card', {workstation_id:WS, esi:S.esi, bed_label:$('bed').value.trim() || null, triaged_at:backTime(), origin:pickedOrigin, idempotency_key:S.key},
@@ -919,8 +933,9 @@ $('waiting').onclick = $('openList').onclick = e => {
 };
 
 let live = false, bridge = null;
+const readerOn = () => !!(live && bridge && bridge.online);
 function drawReader() {
-  const on = live && bridge && bridge.online;
+  const on = readerOn();
   $('dot').className = 'dot ' + (on ? 'on' : 'off');
   $('reader').textContent = !live ? 'หน้าจอหลุดจากระบบ กำลังต่อใหม่' : on ? 'เครื่องอ่านพร้อม' : 'เครื่องอ่านยังไม่เชื่อมต่อ ใช้บันทึกโดยไม่ใช้บัตรได้';
 }
