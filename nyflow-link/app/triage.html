@@ -71,6 +71,11 @@
   .tag.ok { background:#dcfce7; color:#166534; }
   .tag.warn { background:#fef9c3; color:#854d0e; }
   .tag.err { background:#fee2e2; color:#991b1b; }
+  .tag.late { background:#9a3412; color:#fff; }
+  #dupBox summary { display:flex; align-items:center; gap:8px; min-height:44px; margin:-8px 0; cursor:pointer; font-size:15px; font-weight:700; }
+  #dupBox summary::before { content:'▸'; font-size:24px; line-height:1; } #dupBox[open] summary::before { content:'▾'; }
+  #dupBox summary::-webkit-details-marker { display:none; }
+  #dupes { margin-top:10px; }
   #departBox { margin-top:12px; padding-top:12px; border-top:1px solid #cbd5e1; }
   .depart-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:8px; }
   .depart-btn { border:1.5px solid #94a3b8; background:#fff; color:var(--ink); border-radius:9px; padding:10px 8px; min-height:48px; font-weight:700; font-size:15px; }
@@ -218,10 +223,10 @@
   </div>
   <div class="side">
     <section id="waitBox" class="panel" hidden><h2>รอเชื่อมบัตร</h2><div id="waiting"></div></section>
-    <section id="dupBox" class="panel" hidden><h2>เคสซ้ำที่ตัดออก (24 ชม.)</h2><div id="dupes"></div></section>
     <section id="openBox" class="panel" hidden><h2>อยู่ใน ER ตอนนี้</h2>
       <div class="muted" style="font-size:13px">บัตรหายหรือแตะไม่ได้ ให้กด «จัดการ» ที่รายนั้น</div><div id="openList"></div></section>
     <section class="panel"><h1>คัดกรองล่าสุด</h1><div id="recent" class="muted">กำลังโหลด</div></section>
+    <details id="dupBox" class="panel" hidden><summary>เคสซ้ำที่ตัดออก (24 ชม.) <span id="dupCount" class="tag"></span></summary><div id="dupes"></div></details>
   </div>
 </main>
 <script src="/auth.js"></script>
@@ -235,6 +240,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0)
 const hm = t => new Date(t).toLocaleTimeString('th-TH', {hour:'2-digit', minute:'2-digit'}) + ' น.';
 const dhm = t => new Date(t).toDateString() === new Date().toDateString() ? hm(t)
   : new Date(t).toLocaleDateString('th-TH', {day:'numeric', month:'short'}) + ' ' + hm(t);
+// เวลาที่อยู่ใน ER นับจากเวลามาถึงถึงเวลาของระบบ (ไม่ใช่นาฬิกาเครื่อง) รายการฝั่งขวากับจอจำหน่ายใช้ตัวเดียวกัน
+const LATE_MIN = 120, RECENT_ROWS = 3;
+const stayMin = t => Math.max(0, Math.round((Date.now() + clockSkew - new Date(t)) / 60000));
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const LEVELS = [[1,'วิกฤต','ช่วยชีวิตทันที'],[2,'ฉุกเฉิน','เสี่ยงสูง รอไม่ได้'],[3,'เร่งด่วน','ต้องตรวจหลายอย่าง'],[4,'ไม่เร่งด่วน','ตรวจเพิ่มหนึ่งอย่าง'],[5,'ไม่ฉุกเฉิน','ไม่ต้องตรวจเพิ่ม']];
 const levelName = n => `ESI ${n} ${LEVELS[n-1][1]}`;
@@ -592,8 +600,8 @@ function render() {
   const showDepart = m === 'card' && isTriaged && !S.showSwitch && ((isBound && !byCase) || !!S.showDepart || !!S.requireDelay);
   $('departBox').hidden = !showDepart;
   if (showDepart) {
-    const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
-    const over2h = losMin >= 120 || !!S.requireDelay;
+    const losMin = stayMin(enc.arrived_at);
+    const over2h = losMin >= LATE_MIN || !!S.requireDelay;
     $('delayBox').hidden = !over2h;
     if (over2h) $('delayMins').textContent = S.delayMins || losMin;
     $('departTitle').textContent = isBound
@@ -938,11 +946,20 @@ function listItem(x, link) {
   const reg = x.status === 'closed' && x.disposition
     ? `ออก ER (${DISP_LABEL[x.disposition] || x.disposition})`
     : x.card_label ? {temporary:'รอห้องบัตร', pending_vn:'รอ VN', bound:'ผูก VN แล้ว'}[x.registration_status] : 'ยังไม่มีบัตร';
-  return `<div class="item"><span class="chip e${x.esi || 5}" aria-label="${x.esi ? 'ESI ' + x.esi : 'ยังไม่คัดกรอง'}">${x.esi || '-'}</span><div><b>${esc(x.card_label || x.temp_code || 'ไม่มีบัตร')}</b> · ${dhm(x.triaged_at || x.arrived_at)}` +
+  return `<div class="item"><span class="chip e${x.esi || 5}" aria-label="${x.esi ? 'ESI ' + x.esi : 'ยังไม่คัดกรอง'}">${x.esi || '-'}</span><div><b>${esc(x.card_label || x.temp_code || 'ไม่มีบัตร')}</b> · ${link ? `มาถึง ${dhm(x.arrived_at)}<br><span class="tag" data-since="${esc(x.arrived_at)}"></span>` : dhm(x.triaged_at || x.arrived_at)}` +
     `<br><span class="muted">${esc([x.bed_label, reg].filter(Boolean).join(' · '))}${tags ? '<br>' + tags : ''}</span></div>` +
     (link ? `<div style="flex:none;display:grid;gap:6px">${x.card_label ? '' : `<button type="button" class="btn small" data-link="${esc(x.encounter_id)}">เชื่อมบัตร</button>`}` +
       `<button type="button" class="btn small" data-case="${esc(x.encounter_id)}">จัดการ</button></div>` : '') + '</div>';
 }
+// เขียนเฉพาะตัวเลข ไม่สร้างรายการใหม่ ปุ่มที่กำลังกดอยู่จึงไม่หาย
+function drawStay() {
+  for (const el of document.querySelectorAll('[data-since]')) {
+    const min = stayMin(el.dataset.since), h = Math.floor(min / 60), m = min % 60;
+    el.textContent = 'อยู่มาแล้ว ' + [h ? `${h} ชม.` : '', m || !h ? `${m} นาที` : ''].filter(Boolean).join(' ');
+    el.className = min >= LATE_MIN ? 'tag late' : 'tag';
+  }
+}
+const longestFirst = (a, b) => new Date(a.arrived_at) - new Date(b.arrived_at);
 let listNo = 0, listShown = 0;
 async function loadLists() {
   const no = ++listNo;
@@ -958,16 +975,19 @@ async function loadLists() {
     openCases = o.cases;
     if (o.now) clockSkew = new Date(o.now) - Date.now();
     $('dupBox').hidden = !o.duplicates?.length;
+    $('dupCount').textContent = `${o.duplicates?.length || 0} ราย`;
     $('dupes').innerHTML = (o.duplicates || []).map(x => `<div class="item"><span class="chip e${x.esi || 5}" aria-hidden="true">${x.esi || '-'}</span><div><b>${esc(x.label)}</b> ซ้ำกับ <b>${esc(x.duplicate_of_label)}</b>` +
       `<br><span class="muted">ตัดออก ${dhm(x.marked_at)}${x.marked_by ? ' โดย ' + esc(x.marked_by) : ''}</span></div>` +
       (STAFF.required ? `<button type="button" class="btn small" data-undup="${esc(x.encounter_id)}" aria-label="เอา ${esc(x.label)} กลับ">เอากลับ</button>` : '') + '</div>').join('');
-    const wait = openCases.filter(x => !x.card_label), carded = openCases.filter(x => x.card_label);
+    const wait = openCases.filter(x => !x.card_label).sort(longestFirst), carded = openCases.filter(x => x.card_label).sort(longestFirst);
     $('waitBox').hidden = !wait.length;
     $('waiting').innerHTML = wait.map(x => listItem(x, true)).join('');
     $('openBox').hidden = !carded.length;
     $('openList').innerHTML = carded.map(x => listItem({...x, reason:[x.card_active ? '' : 'บัตรถูกปิดใช้งาน', clash(x, x.esi) ? `บัตร${COLOURS[x.card_level]}ไม่ตรงกับ ESI` : '', x.is_old ? 'เปิดค้างเกิน 12 ชม.' : ''].filter(Boolean).join(' · ')}, true)).join('');
+    drawStay();
   }
-  $('recent').innerHTML = r.recent.map(x => listItem(x)).join('') || 'ยังไม่มีรายการคัดกรอง';
+  // ไว้เช็กว่ารายที่เพิ่งกดเข้าแล้ว รายที่ยังอยู่ดูได้จากสองกล่องบน
+  $('recent').innerHTML = r.recent.slice(0, RECENT_ROWS).map(x => listItem(x)).join('') || 'ยังไม่มีรายการคัดกรอง';
 }
 $('waiting').onclick = $('openList').onclick = e => {
   if (S.mode === 'saving' || (S.mode === 'error' && S.retry)) return;
@@ -1229,8 +1249,8 @@ $('departBox').onclick = e => {
   if (!btn || S.mode !== 'card' || !S.card || !S.card.encounter) return;
   const disp = btn.dataset.disp;
   const enc = S.card.encounter;
-  const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
-  const late = losMin >= 120 || !$('delayBox').hidden, wrong = late && delayProblem();
+  const losMin = stayMin(enc.arrived_at);
+  const late = losMin >= LATE_MIN || !$('delayBox').hidden, wrong = late && delayProblem();
   if (wrong) {
     if ($('delayBox').hidden) $('delayMins').textContent = losMin;
     clearDepartConfirm();
@@ -1273,6 +1293,7 @@ try {
     detail:`${levelName(p.body.esi)} ไม่ใช้บัตร${p.body.bed_label ? ' · ' + p.body.bed_label : ''} · กดไว้ ${dhm(p.at)}\nกดลองบันทึกอีกครั้ง ถ้าเคยบันทึกไปแล้วจะไม่เกิดรายการซ้ำ`});
 } catch {}
 health(); setInterval(health, 15000);
+setInterval(drawStay, 15000);
 </script>
 </body>
 </html>

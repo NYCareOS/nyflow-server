@@ -33,8 +33,9 @@ async function page(cut, path = '/triage') {
   return P;
 }
 const seen = async uid => { const c = await api('/api/demo/tap', {workstation_id:'WS-UI-LOOK', card_uid:uid, view:'triage'}); return c.encounter ? c.encounter.history.map(h => h.esi).reverse().join() : 'free'; };
-// ผู้ป่วยสมมติที่คัดกรองแล้วพร้อมบัตร
-async function patient(esi = 3) { const uid = await card(), r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:uid, esi, idempotency_key:'ui-pt-' + uid}); ok(r.ok, r.message); return {uid, enc:r.encounter_id}; }
+// ผู้ป่วยสมมติที่คัดกรองแล้วพร้อมบัตร มาถึงเมื่อ min นาทีก่อน
+const back = min => min ? {triaged_at:new Date(Date.now() - min * 60000).toISOString()} : {};
+async function patient(esi = 3, min = 0) { const uid = await card(), r = await api('/api/triage/record', {workstation_id:'WS-UI-LOOK', card_uid:uid, esi, ...back(min), idempotency_key:'ui-pt-' + uid}); ok(r.ok, r.message); return {uid, enc:r.encounter_id}; }
 const HN = '000012345', HN2 = '000099999';
 const regStatus = async p => (await api('/api/triage/case?id=' + p.enc)).encounter.registration_status;
 const typeIn = (P, id, v) => { P.$(id).value = v; P.$(id).dispatchEvent(new P.f.contentWindow.Event('input', {bubbles:true})); };
@@ -57,11 +58,11 @@ const bedCount = async bed => (await api('/api/triage/open-cases')).cases.filter
 
 // เคสไม่มีบัตรที่ค้างจากสถานการณ์ก่อนหน้า ทำให้จอถามเรื่องเคสซ้ำ จึงปิดให้หมดก่อนเริ่มแต่ละครั้ง
 async function clearNoCard() {
-  for (const x of (await api('/api/triage/open-cases')).cases.filter(x => !x.card_label))
-    await api('/api/triage/depart-case', {workstation_id:'WS-UI-LOOK', encounter_id:x.encounter_id, disposition:'discharge', expected_card_id:null, idempotency_key:'ui-clear-' + x.encounter_id});
+  for (const x of (await api('/api/triage/open-cases')).cases.filter(x => !x.card_label)) {
+    const r = await api('/api/triage/depart-case', {workstation_id:'WS-UI-LOOK', encounter_id:x.encounter_id, disposition:'discharge', expected_card_id:null, delay_reason:'wait_bed', idempotency_key:'ui-clear-' + x.encounter_id}); ok(r.ok, 'ปิดเคสค้างไม่ได้ ' + r.message); }
 }
-async function noCard(P, esi) {
-  const r = await api('/api/triage/record-no-card', {workstation_id:'WS-UI-LOOK', esi, idempotency_key:'ui-twin-' + newUid()}); ok(r.ok, r.message);
+async function noCard(P, esi, min = 0) {
+  const r = await api('/api/triage/record-no-card', {workstation_id:'WS-UI-LOOK', esi, ...back(min), idempotency_key:'ui-twin-' + newUid()}); ok(r.ok, r.message);
   await P.until(() => P.ev(`openCases.some(x => x.encounter_id === '${r.encounter_id}')`), 'not listed', 8000);
   return r.encounter_id;
 }
@@ -75,7 +76,41 @@ const cardOf = async enc => (await api('/api/triage/open-cases')).cases.find(x =
 // ทำให้เคสในรายการเก่า 11 นาที และไม่ให้การโหลดรายการรอบถัดไปมาทับ
 const AGED = 'listShown = Infinity; openCases.forEach(x => { x.triaged_at = new Date(Date.now() + clockSkew - 11 * 60000).toISOString(); })';
 
+// รายการฝั่งขวา: แถวของเคส, ป้ายเวลาที่อยู่ใน ER, ลำดับจากบนลงล่าง
+const rowOf = (P, enc) => P.f.contentDocument.querySelector(`.side [data-case="${enc}"]`).closest('.item');
+const stayOf = (P, enc) => rowOf(P, enc).querySelector('[data-since]');
+const orderIn = (P, box, encs) => [...P.$(box).querySelectorAll('[data-case]')].map(b => b.dataset.case).filter(id => encs.includes(id)).join();
+// เวลาของหน้าที่ทดสอบเดินต่างจากเวลาจริง (นาที)
+const moveClock = (P, min) => P.ev(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + ${min} * 60000; })()`);
+
 const CASES = [
+  ['side_longest_first', 'ฝั่งขวา: คนที่อยู่นานสุดต้องอยู่บนสุด ทั้งกล่องรอเชื่อมบัตรและกล่องอยู่ใน ER',
+   [["const longestFirst = (a, b) => new Date(a.arrived_at) - new Date(b.arrived_at);", "const longestFirst = () => 0;"]], async P => {
+    const w = [], c = []; for (const m of [20, 50, 5]) { w.push(await noCard(P, 4, m)); c.push((await patient(4, m)).enc); } await P.ev('loadLists()');
+    ok(orderIn(P, 'waiting', w) === [w[1], w[0], w[2]].join(), 'รอเชื่อมบัตรเรียงผิด'); ok(orderIn(P, 'openList', c) === [c[1], c[0], c[2]].join(), 'อยู่ใน ER เรียงผิด'); }],
+  ['side_late_mark', 'ฝั่งขวา: อยู่ครบ 120 นาทีขึ้นสีเตือน 119 นาทียังไม่ขึ้น',
+   [["min >= LATE_MIN ? 'tag late'", "min > LATE_MIN ? 'tag late'"]], async P => {
+    const a = await noCard(P, 3, 119), b = await noCard(P, 3, 120); await P.ev('loadLists()');
+    ok(stayOf(P, a).textContent === 'อยู่มาแล้ว 1 ชม. 59 นาที' && stayOf(P, a).className === 'tag', stayOf(P, a).outerHTML);
+    ok(stayOf(P, b).textContent === 'อยู่มาแล้ว 2 ชม.' && stayOf(P, b).className === 'tag late', stayOf(P, b).outerHTML); }],
+  ['side_stay_moves', 'ฝั่งขวา: เปิดหน้าทิ้งไว้ เวลาที่อยู่ต้องเดินเอง และปุ่มที่เลือกอยู่ไม่หลุด',
+   [["setInterval(drawStay, 15000);", ""]], async P => {
+    const a = await noCard(P, 3, 119); await P.ev('loadLists()'); const el = stayOf(P, a), b = rowOf(P, a).querySelector('[data-case]'); b.focus(); moveClock(P, 6);
+    await P.until(() => el.textContent === 'อยู่มาแล้ว 2 ชม. 5 นาที', 'เวลาไม่เดิน', 17000); ok(el.className === 'tag late' && P.f.contentDocument.activeElement === b, el.outerHTML); }],
+  ['side_wrong_clock', 'นาฬิกาเครื่องช้าไป 30 นาที: เวลาในรายการกับจอจำหน่ายต้องนับจากเวลาระบบ และเป็นเลขเดียวกัน',
+   [["Date.now() + clockSkew - new Date(t)", "Date.now() - new Date(t)"]], async P => {
+    const p = await patient(3, 130); moveClock(P, -30); await P.ev('loadLists()'); ok(stayOf(P, p.enc).textContent === 'อยู่มาแล้ว 2 ชม. 10 นาที', stayOf(P, p.enc).textContent);
+    await openBind(P, p); P.btn('จำหน่ายออกเลย'); ok(!P.$('delayBox').hidden && P.$('delayMins').textContent === '130', 'จอจำหน่ายนับได้ ' + P.$('delayMins').textContent); }],
+  ['side_recent_three', 'คัดกรองล่าสุด: แสดง 3 ราย รายที่เพิ่งบันทึกอยู่บนสุด',
+   [["r.recent.slice(0, RECENT_ROWS).map(", "r.recent.map("]], async P => {
+    let last; for (let i = 0; i < 4; i++) last = await patient(); await P.ev('loadLists()'); const rows = [...P.$('recent').querySelectorAll('.item')];
+    ok(rows.length === 3 && rows[0].textContent.includes('UI-' + last.uid), rows.length + ' แถว'); }],
+  ['side_duplicates_folded', 'เคสซ้ำที่ตัดออก 20 ราย: อยู่ล่างสุดและยุบไว้ กดแล้วกาง รายการโหลดใหม่ต้องไม่หุบเอง',
+   [[`<details id="dupBox" class="panel" hidden>`, `<details id="dupBox" class="panel" hidden open>`]], async P => {
+    const w = P.f.contentWindow, real = w.fetch, box = P.$('dupBox'); w.fetch = async (u, o) => { const r = await real.call(w, u, o); if (u !== '/api/triage/open-cases') return r;
+      return new w.Response(JSON.stringify({...await r.json(), duplicates:Array.from({length:20}, (_, i) => ({encounter_id:'x' + i, esi:3, label:'T-' + i, duplicate_of_label:'UI-' + i, marked_at:new Date().toISOString()}))})); };
+    await P.ev('loadLists()'); ok(!box.hidden && !P.$('dupes').checkVisibility() && box.offsetHeight < 80, 'กินที่ ' + box.offsetHeight + ' px'); ok(P.$('dupCount').textContent === '20 ราย', P.$('dupCount').textContent);
+    ok(box === box.parentElement.lastElementChild, 'ไม่ได้อยู่ล่างสุด'); box.querySelector('summary').click(); await P.ev('loadLists()'); ok(P.$('dupes').checkVisibility() && P.$('dupes').children.length === 20, 'หุบเอง'); }],
   ['twin_card_first', 'เพิ่งมี T- ที่ ESI เท่ากัน แตะบัตรว่างแล้วกด ESI: ต้องถามก่อน แล้วเชื่อมกับรายเดิมได้โดยไม่เกิดรายใหม่',
    [["  if (!found.length) return false;", "  return false;"]], async P => {
     const enc = await noCard(P, 3), u = await card(); await P.tap(u); await P.until(() => P.mode() === 'card', 'no card'); P.esi(3); await sleep(500);
