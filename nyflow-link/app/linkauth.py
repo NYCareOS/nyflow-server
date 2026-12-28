@@ -26,8 +26,8 @@ HOME = {"er": "/triage", "reg": "/"}
 PUBLIC = {"/login", "/logout", "/auth.js", "/presence.js", "/staff.js", "/hiwin.js", "/api/health", "/api/bridge/heartbeat", "/api/tap"}
 ER_PATHS = {"/triage", "/er-summary", "/staff"}
 ER_PREFIXES = ("/api/triage/", "/api/er/", "/api/staff/")
-ANY_POINT = {"/api/staff/me"}
-REG_PATHS = {"/", "/api/lookup", "/api/bind", "/api/correct"}
+ANY_POINT = {"/api/staff/me", "/api/lookup"}  # both the ER page and the registration page search HN
+REG_PATHS = {"/", "/api/bind", "/api/correct"}
 
 
 def bridge_token_ok(expected: str, given: str) -> bool:

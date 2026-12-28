@@ -1268,7 +1268,7 @@ class Handler(BaseHTTPRequestHandler):
                             self._json(503, {
                                 "ok": False,
                                 "error": "hiwin_unreachable",
-                                "message": "ติดต่อฐานสำรอง HiWin ไม่ได้ชั่วคราว กรุณาลองใหม่หรือกด «บันทึก HN ไว้ก่อน»",
+                                "message": "ติดต่อฐานสำรอง HiWin ไม่ได้ชั่วคราว กรุณาลองค้นหาใหม่",
                             })
                             return
                 res = db_rpc(

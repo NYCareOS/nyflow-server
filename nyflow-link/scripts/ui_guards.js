@@ -310,6 +310,10 @@ const CASES = [
    [["  if (S !== at || no !== inlineNo) return;\n", ""]], async P => {
     const a = await patient(), b = await patient(); await openBind(P, a); typeIn(P, 'bindHn', HN); await fault({path:'/api/lookup', mode:'delay', seconds:0.8, times:1});
     P.$('btnBindLookup').click(); await openBind(P, b); await sleep(1100); ok(!P.ev('bindState.hn') && !P.$('bindVisits').textContent && P.$('bindVerify').hidden, 'ผลของ ' + P.ev('bindState.hn') + ' ไปอยู่กับบัตรใหม่'); }],
+  ['bad_hn_in_thai', 'พิมพ์ HN ผิดรูปแบบ: ต้องบอกเป็นภาษาไทย ไม่ใช่รหัสของระบบ',
+   [["${esc(r.message || (r.error === 'invalid_hn' ?", "${esc(r.error || (r.error === 'invalid_hn' ?"]], async P => {
+    const a = await patient(); await openBind(P, a); typeIn(P, 'bindHn', 'abc'); P.$('btnBindLookup').click();
+    await P.until(() => P.$('bindMsg').querySelector('.err'), 'no answer'); ok(P.$('bindMsg').textContent === 'รูปแบบ HN ไม่ถูกต้อง' && P.$('bindVerify').hidden, P.$('bindMsg').textContent); }],
   ['edit_hn_clears', 'ค้น HN แล้วแก้เลข: ผลเดิมและเครื่องหมายยืนยันต้องหาย',
    [["$('bindHn').addEventListener('input', clearInlineLookup);", ""]], async P => {
     const a = await patient(); await openBind(P, a); await findHn(P, HN); P.$('bindChk').checked = true; typeIn(P, 'bindHn', HN2);
