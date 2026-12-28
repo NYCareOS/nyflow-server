@@ -299,6 +299,7 @@ small, .mut { font-size: 13.5px; color: var(--mut); }
 .kpi.navy b { font-size: 34px; }
 .kpi.navy small { color: #d6e6ef; }
 .kpis.lead { grid-template-columns: 1.5fr repeat(3, minmax(0, 1fr)); }
+.kpis.er-lead { grid-template-columns: 1.4fr repeat(4, minmax(0, 1fr)); }
 .kpis.pair { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
 .kpi.bad { background: #fff7f7; border-color: var(--red-line); }
 .kpi.bad b { color: var(--red); }
@@ -345,6 +346,17 @@ select {
 .bar-bg.goal { position: relative; }
 .bar-bg.goal::after { content: ""; position: absolute; left: 80%; top: 0; bottom: 0; width: 2px; background: var(--navy); }
 .bar-fill { display: block; height: 100%; border-radius: 99px; }
+
+/* สาเหตุที่อยู่ ER เกิน 2 ชม. และบรรทัดเทียบกับ HiWin */
+.why { margin: 4px 0 16px; }
+.why h3 { margin: 0 0 2px; font-size: 16px; }
+.why ul { list-style: none; margin: 8px 0 0; padding: 0; max-width: 760px; }
+.why li { display: grid; grid-template-columns: 190px minmax(0, 1fr) 84px; align-items: center; gap: 12px; padding: 5px 0; }
+.why li strong { text-align: right; white-space: nowrap; }
+.why-bar { display: block; height: 14px; border-radius: 4px; background: #edf2f5; }
+.why-bar i { display: block; height: 100%; border-radius: 4px; background: var(--brand); }
+.why .oth i { background: #6b8291; }
+.er-cmp { margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
 
 /* แกนเวลา 0-120 นาที (หน้า Journey) */
 .waits th[scope="row"] { font-size: 14px; color: var(--ink); background: none; text-align: left; }
@@ -528,7 +540,8 @@ body.tv-board .msg { font-size: max(16px, 1.3vw); }
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; transform: translateX(-100%); visibility: hidden; transition: transform .2s ease, visibility 0s .2s; }
   body.nav-open .sidebar { transform: translateX(0); visibility: visible; transition: transform .2s ease; }
   body.nav-open .backdrop { display: block; }
-  .kpis, .kpis.five, .kpis.lead { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpis, .kpis.five, .kpis.lead, .kpis.er-lead { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpis.er-lead .kpi.navy { grid-column: 1 / -1; }
   .two { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
@@ -539,7 +552,9 @@ body.tv-board .msg { font-size: max(16px, 1.3vw); }
   .hm-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
-  .kpis, .kpis.five, .kpis.lead, .kpis.pair { grid-template-columns: 1fr; }
+  .kpis, .kpis.five, .kpis.lead, .kpis.er-lead, .kpis.pair { grid-template-columns: 1fr; }
+  .why li { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+  .why-bar { grid-row: 2; grid-column: 1 / -1; }
 }
 /* ผังต้องกว้างพอให้ป้ายบนลูกศรอ่านออก */
 @media (max-width: 1240px) {

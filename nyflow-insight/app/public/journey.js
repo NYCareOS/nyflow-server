@@ -75,6 +75,7 @@ function bnFlags(c) {
 
 const ER_TAG = '<span class="pill warn">อาจรวมเวลาตรวจรักษา</span>';
 const ER_TIME_WARNING = "เวลา ER อ้างอิงจากเวลาที่บันทึกใน HiWin ซึ่งอาจรวมระยะเวลาตรวจรักษาและการบันทึกย้อนหลัง จึงไม่ควรใช้ประเมินระยะเวลารอพบแพทย์โดยตรง";
+const NOT_YET = '<span class="pill warn">ยังวัดไม่ได้</span>';
 const ER_NOTE = `<div class="msg warn">${ER_TIME_WARNING}</div>`;
 // เวลานี้ของ ER ยังไม่ยืนยันว่าใครเป็นผู้บันทึก จึงห้ามเรียกว่าเวลาของแพทย์
 const finName = c => c?.erRetrospective ? "บันทึกตรวจเสร็จ" : "แพทย์ตรวจเสร็จ";
@@ -106,9 +107,33 @@ function linkTimingSummary(st, isFull, rounded) {
   return { main: `${mins(st.med)}${isFull ? fewTag(st) : ""}`, sub: bits.join(" · ") };
 }
 
-function erLinkCard(el, isFull, span) {
+// Link เป็นยอดหลักของหน้า ER เมื่ออ่านได้และมีเคสพอให้ดู (-1, -3 = ไม่ถึง 5 ราย) นอกนั้นใช้ยอด HiWin เป็นหลักไปก่อน
+const linkMain = el => Boolean(el?.on && el.ok) && (el.counts?.total > 0 || el.counts?.total === -2);
+
+/**
+ * สาเหตุที่อยู่เกิน 2 ชม. เป็นแถบเรียงมากไปน้อย "อื่น ๆ" อยู่ท้ายเสมอเพราะไม่ใช่สาเหตุที่แก้ได้
+ * เรียงและวัดความยาวจากเลขที่แสดงเท่านั้น จำนวนที่ซ่อนหรือไม่ถึง 5 ไม่มีแถบ เพื่อไม่ให้ลำดับกับความยาวบอกใบ้
+ */
+function delayBars(el, rd) {
+  const over = el.los?.over2h, list = (el.delayReasons || []).filter(x => rd ? x.n > 0 || x.n === -2 : x.n !== 0);
+  if (over === 0) return "";
+  const shown = x => Math.max(0, rd ? by5(x.n) : x.n), max = Math.max(1, ...list.map(shown));
+  list.sort((a, b) => (a.id === "other") - (b.id === "other") || shown(b) - shown(a));
+  const none = rd ? "ยังไม่มีสาเหตุใดถึง 5 ราย" : "ยังไม่มีเคสที่บันทึกสาเหตุ";
+  return `<section class="why"><h3>สาเหตุที่อยู่เกิน 2 ชม.</h3>
+    <p class="mut">นับเฉพาะเคสที่จำหน่ายแล้ว (${linkCnt(over, rd)}) ${scope === "today" ? "เคสที่ยังค้างอยู่ไม่รวมในแถบนี้" : "บางเคสอาจไม่ได้บันทึกสาเหตุ"}${rd && list.length ? " · สาเหตุที่ไม่ถึง 5 รายไม่แสดง" : ""}</p>
+    ${list.length ? `<ul>${list.map(x => `<li${x.id === "other" ? ' class="oth"' : ""}><span>${DELAY_LABEL[x.id] || esc(x.id)}</span><span class="why-bar" aria-hidden="true">${shown(x) ? `<i style="width:${Math.round(100 * shown(x) / max)}%"></i>` : ""}</span><strong>${linkCnt(x.n, rd)}</strong></li>`).join("")}</ul>` : `<p>${none}</p>`}</section>`;
+}
+
+/** ยอด HiWin ย่อเป็นบรรทัดเทียบ พร้อมเหตุผลที่เลขไม่เท่ากับ Link */
+function hiwinLine(er) {
+  const out = er.flow.outcomes || {};
+  return `<p class="er-cmp"><strong>เทียบกับ HiWin:</strong> ลงทะเบียน ER ${cnt(er.n)} (กลับบ้าน ${cnt(out.home ?? 0)} · นอน รพ. ${cnt(out.admit ?? 0)} · ส่งต่อ ${cnt(out.refer ?? 0)})<br><span class="mut">เลขไม่เท่ากันได้ เพราะ HiWin นับการลงทะเบียน ส่วน Link นับเคสที่แตะบัตรหรือคัดกรอง รวมเคสที่ OPD ส่งเข้า ER หน้านี้ใช้ยอด Link เป็นหลัก ห้ามนำยอดมาบวกกัน</span></p>`;
+}
+
+function erLinkCard(el, isFull, span, er) {
   if (!el || !el.on) return "";
-  const head = '<div class="head"><h2>เวลาคัดกรองและอยู่ใน ER จาก NYFlow Link</h2><span class="pill plain">แตะบัตร / คัดกรองจริง · แยกจาก HiWin</span></div>';
+  const head = `<div class="head"><h2>เวลาคัดกรองและอยู่ใน ER จาก NYFlow Link</h2><span class="pill plain">${linkMain(el) ? "ยอดหลักของหน้านี้ · " : ""}แตะบัตร / คัดกรองจริง</span></div>`;
   if (!el.ok) {
     return `<div class="card">${head}<p class="mut">อ่านข้อมูลจาก NYFlow Link ไม่ได้ชั่วคราว ตัวเลขจาก HiWin ด้านล่างยังแสดงตามปกติ</p></div>`;
   }
@@ -117,6 +142,9 @@ function erLinkCard(el, isFull, span) {
   const atNote = el.at ? ` · อ่านเมื่อ ${esc(el.at.slice(11))} น.` : "";
   if (c.total === 0) {
     return `<div class="card">${head}<p class="mut">ยังไม่มีเคส ER ใน NYFlow Link สำหรับช่วงนี้ (${esc(span)})${atNote}</p>${el.purgedDays > 0 ? `<p class="mut">หมายเหตุ: มี ${f(el.purgedDays)} วันในช่วงนี้ที่พ้นระยะเก็บข้อมูลรายเคส จึงไม่มีข้อมูลเวลาคัดกรอง/LOS รายเคส</p>` : ""}</div>`;
+  }
+  if (!linkMain(el)) {
+    return `<div class="card">${head}<p class="mut">ช่วงนี้ NYFlow Link มีเคส ER ไม่ถึง 5 ราย หรือยังไม่มี (${esc(span)})${atNote} จึงใช้ยอด HiWin ด้านล่างเป็นหลักไปก่อน</p></div>`;
   }
   const tri = linkTimingSummary(tr, isFull, rd);
   const los = linkTimingSummary(lo, isFull, rd);
@@ -138,11 +166,7 @@ function erLinkCard(el, isFull, span) {
   const dispItems = Object.entries(el.byDisposition || {})
     .filter(([, v]) => showItem(v))
     .map(([k, v]) => `${DISP_LABEL[k] || esc(k)} <strong>${linkCnt(v, rd)}</strong>`);
-  const delayItems = (el.delayReasons || [])
-    .filter(x => showItem(x.n))
-    .map(x => `${DELAY_LABEL[x.id] || esc(x.id)} <strong>${linkCnt(x.n, rd)}</strong>`);
   const notes = [
-    "นับจากการแตะบัตร/คัดกรองใน NYFlow Link (รวมเคสที่ OPD ส่งเข้า ER) คนละฐานกับ HiWin ห้ามนำยอดมาบวกกัน",
     "เวลารอแพทย์จริง (ESI Time-to-Doctor) ยังไม่มีใน NYFlow Link ตอนนี้วัดได้เฉพาะ มาถึง → คัดกรอง และ มาถึง → จำหน่าย",
   ];
   if (rd ? tr.retro > 0 : tr.retro !== 0 && tr.retro != null) {
@@ -151,17 +175,23 @@ function erLinkCard(el, isFull, span) {
   if (el.purgedDays > 0) {
     notes.push(`ช่วงนี้มี ${f(el.purgedDays)} วันที่พ้นระยะเก็บข้อมูลรายเคส จึงไม่รวมในค่าเปอร์เซ็นไทล์`);
   }
+  // "ตอนนี้" มีเฉพาะวันนี้ และ Link นับจากเคสที่มาถึงในวันนั้น เคสค้างข้ามคืนจึงไม่อยู่ในเลขนี้ ต้องบอกบนการ์ด
+  const first = scope === "today"
+    ? `<span>ค้างเกิน 2 ชม. ตอนนี้</span><b>${linkCnt(lo.openOver2h, rd)}</b><small>จากที่ยังอยู่ใน ER ${linkCnt(c.open, rd)}<br>นับเฉพาะเคสที่มาถึงวันนี้${atNote}</small>`
+    : `<span>อยู่ใน ER เกิน 2 ชม.</span><b>${linkCnt(lo.over2h, rd)}</b><small>จากเคสที่จำหน่ายแล้วและมีเวลา ${linkCnt(lo.n, rd)}</small>`;
   return `<div class="card">
     ${head}
-    <div class="kpis">
-      <div class="kpi teal"><span>เคส ER (NYFlow Link)</span><b>${linkCnt(c.total, rd)}</b><small>จำหน่ายแล้ว ${linkCnt(c.closed, rd)} · ค้างอยู่ ${linkCnt(c.open, rd)} · ผูกบัตร/HN ${linkCnt(c.bound, rd)}</small></div>
+    <div class="kpis er-lead">
+      <div class="kpi navy">${first}</div>
+      <div class="kpi teal"><span>เคส ER ${scope === "today" ? "วันนี้" : scope === "week" ? "ทั้งสัปดาห์" : "ช่วงที่เลือก"} (NYFlow Link)</span><b>${linkCnt(c.total, rd)}</b><small>จำหน่ายแล้ว ${linkCnt(c.closed, rd)} · ค้างอยู่ ${linkCnt(c.open, rd)} · ผูกบัตร/HN ${linkCnt(c.bound, rd)}</small></div>
+      <div class="kpi"><span>อยู่ไม่เกิน 4 ชม. (เป้า ER)</span><b>${passTxt(lo.in4h)}</b><small>ของเคสที่จำหน่ายแล้วและมีเวลา ${linkCnt(lo.n, rd)} · เกิน 4 ชม. ${linkCnt(lo.over4h, rd)}</small></div>
+      <div class="kpi"><span>มาถึง → จำหน่าย (ED LOS)</span><b>${los.main}</b><small>${los.sub}</small></div>
       <div class="kpi"><span>มาถึง → คัดกรอง (Triage)</span><b>${tri.main}</b><small>${tri.sub}</small></div>
-      <div class="kpi"><span>มาถึง → จำหน่าย (ED LOS)</span><b>${los.main}</b><small>${los.sub}${lo.le240 != null ? ` · ≤4 ชม. ${linkCnt(lo.le240, rd)}` : ""}</small></div>
-      <div class="kpi"><span>อยู่ใน ER ≥ 2 ชม.</span><b>${linkCnt(lo.over2h, rd)}</b><small>เกิน 4 ชม. ${linkCnt(lo.over4h, rd)}${scope === "today" ? ` · ค้างอยู่ ≥2 ชม. ${linkCnt(lo.openOver2h, rd)}` : ""}</small></div>
     </div>
+    ${delayBars(el, rd)}
+    ${hiwinLine(er)}
     ${table(["ระดับ ESI", "เคสทั้งหมด", "จำหน่ายแล้ว (มีเวลา)", "ED LOS ค่ากลาง", "8 ใน 10 ไม่เกิน"], esiRows)}
     ${dispItems.length ? `<p class="mut"><strong>ผลจำหน่าย (Link):</strong> ${dispItems.join(" · ")}</p>` : ""}
-    ${delayItems.length ? `<p class="mut"><strong>สาเหตุที่อยู่ ≥ 2 ชม.:</strong> ${delayItems.join(" · ")}</p>` : ""}
     <p class="mut">${notes.join(" · ")}${atNote}</p>
   </div>`;
 }
@@ -197,10 +227,11 @@ function axis(st, max, { line = true, cls = "" } = {}) {
   if (st?.med == null) return `<span class="ax" aria-hidden="true">${t}</span>`;
   return `<span class="ax ${cls}" aria-hidden="true"><i class="p" style="width:${axPos(st.p80 ?? st.med, max)}%"></i><i class="m" style="width:${axPos(st.med, max)}%"></i>${t}</span>`;
 }
-const axHead = max => `<span class="ax-h"><span>0</span><span class="at" style="left:${axPos(120, max)}%">120</span><span>${max} นาที</span></span>`;
+// 120 นาทีเป็นเกณฑ์ OPD กับ NCD ตารางของ ER จึงไม่มีทั้งเส้น เลขบนหัวแกน และคำอธิบาย
+const axHead = (max, line = true) => `<span class="ax-h"><span>0</span>${line ? `<span class="at" style="left:${axPos(120, max)}%">120</span>` : ""}<span>${max} นาที</span></span>`;
 const axCls = c => calm(c) ? "grey" : (c.overall.regToRx.med ?? 0) > 120 ? "over" : "";
-const AX_KEY = '<p class="mut ax-key"><span><i class="m"></i>ค่ากลาง (ครึ่งหนึ่งไม่เกินนี้)</span><span><i class="p"></i>8 ใน 10 ไม่เกิน</span><span><i class="t"></i>เกณฑ์ 120 นาที</span></p>';
-const GREY_KEY = AX_KEY.replace("ax-key", "ax-key grey");
+const axKey = (cls = "", goal = "เกณฑ์ 120 นาที") => `<p class="mut ax-key${cls}"><span><i class="m"></i>ค่ากลาง (ครึ่งหนึ่งไม่เกินนี้)</span><span><i class="p"></i>8 ใน 10 ไม่เกิน</span>${goal ? `<span><i class="t"></i>${goal}</span>` : ""}</p>`;
+const AX_KEY = axKey(), GREY_KEY = axKey(" grey"), ER_KEY = axKey(" grey", "");
 
 const MO = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
 const dt = s => new Date(s.slice(0, 10) + "T00:00:00Z");
@@ -290,7 +321,7 @@ function stepsHTML(c, caps = null) {
   const cls = calm(c) ? "grey" : "";
   const S1 = "ลงทะเบียน → ซักประวัติ", S2 = `ซักประวัติ → ${finName(c)}`;
   const drSumLabel = caps && caps.hasTimeCols === false ? "ถึงบันทึกแรก (โหมดสิทธิ์พื้นฐาน)" : `ถึง${finName(c)}`;
-  return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอรายช่วง ${c.label}"><table class="waits"><thead><tr><th scope="col">ช่วง</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col" class="l">หมายเหตุ</th></tr></thead>
+  return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอรายช่วง ${c.label}"><table class="waits"><thead><tr><th scope="col">ช่วง</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max, !er)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col" class="l">หมายเหตุ</th></tr></thead>
     <tbody><tr class="grp"><th colspan="5" scope="rowgroup">รอแต่ละช่วง</th></tr>
     ${row(["hx"], S1, o.regToHx, { line: false, cls }, mark(S1, false, "", o.regToHx))}
     ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot, er ? "รวมเวลาตรวจรักษา ยังไม่ยืนยันว่าใครบันทึก" : "รวมเวลาที่แพทย์ตรวจ", o.hxToDr))}
@@ -300,10 +331,10 @@ function stepsHTML(c, caps = null) {
     ${row(["xr"], "สั่งเอกซเรย์ → ถ่ายภาพ", xr, { line: false, cls }, mark("", false, "รวมรอคิวเอกซเรย์", xr), noStat(c.xr.total))}
     ${er ? "" : row(["xr", "dr"], "ถ่ายภาพ → แพทย์ตรวจเสร็จ", postXr, { line: false, cls }, mark("", false, "คนสั่งเอกซเรย์อย่างเดียว", postXr), noStat(only("xr_only")?.n))}
     </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">นับรวมตั้งแต่ลงทะเบียน</th></tr>
-    ${row(["dr"], drSumLabel, o.regToDr, { cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot, caps && caps.hasTimeCols === false ? "ใช้เวลาบันทึกแรกใน ovstdr แทนเวลาตรวจเสร็จ" : "", o.regToDr))}
-    ${row(["rx"], "ถึงห้องยา", o.regToRx, { cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, mark("", false, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", o.regToRx), noStat(c.flow.rxTotal))}
-    ${c.part ? "" : row(["got"], "ถึงรับยาจริง", recv, {}, recv ? `ทั้ง รพ. จากสแกน ${cnt(recv.n)}` : `ทั้ง รพ. · ${recvWhy()}`, recv ? "ซ่อน" : recvTxt(null))}
-    </tbody></table></div>${cls ? GREY_KEY : AX_KEY}`;
+    ${row(["dr"], drSumLabel, o.regToDr, { line: !er, cls: cls || (sumHot ? "hot" : "") }, mark("", sumHot, caps && caps.hasTimeCols === false ? "ใช้เวลาบันทึกแรกใน ovstdr แทนเวลาตรวจเสร็จ" : "", o.regToDr))}
+    ${row(["rx"], "ถึงห้องยา", o.regToRx, { line: !er, cls: cls || ((o.regToRx.med ?? 0) > 120 ? "over" : "") }, mark("", false, c.erRetrospective ? "" : "ยังไม่รวมรอรับยา", o.regToRx), noStat(c.flow.rxTotal))}
+    ${c.part ? "" : row(["got"], "ถึงรับยาจริง", recv, { line: !er }, recv ? `ทั้ง รพ. จากสแกน ${cnt(recv.n)}` : `ทั้ง รพ. · ${recvWhy()}`, recv ? "ซ่อน" : recvTxt(null))}
+    </tbody></table></div>${er ? ER_KEY : cls ? GREY_KEY : AX_KEY}`;
 }
 
 function labNote(c) {
@@ -502,8 +533,8 @@ function unitTable(J) {
   const list = J.clinics.filter(x => x.id !== "all"), max = axMax(list.map(c => c.overall.regToRx));
   return `<div class="scroll" tabindex="0" role="region" aria-label="เวลาถึงห้องยาแยกหน่วย"><table class="waits"><thead><tr><th scope="col">จุดบริการ</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col">ถึงห้องยาใน 120 นาที</th><th scope="col" class="l">ช่วงที่รอนานสุด</th></tr></thead><tbody>${list.map(c => {
     const st = c.overall.regToRx, top = longestOf(c), v = { "10100": "opd", c0100: "ncd", "20100": "er", z0200: "flow/z0200", other: "flow/other" }[c.id];
-    return `<tr><th scope="row">${v ? `<a href="#${v}">${c.label}</a>` : c.label}${c.erRetrospective ? ` ${ER_TAG}` : ""}${J.full && c.few ? ' <span class="pill warn">ข้อมูลน้อย</span>' : ""}<small>${cnt(c.n)}</small></th><td>${st.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${noStat(c.flow.rxTotal)}</span>`}</td><td class="axc">${axis(st, max, { cls: axCls(c) })}</td><td data-l="8 ใน 10 ไม่เกิน">${st.p80 != null ? mins(st.p80) : "—"}</td><td data-l="ถึงห้องยาใน 120 นาที">${c.erRetrospective ? '<span class="mut">ใช้เกณฑ์ ER</span>' : calm(c) ? passTxt(c.overall.rx120) : passBar(c.overall.rx120)}</td><td class="l" data-l="ช่วงที่รอนานสุด">${c.id === "z0200" ? '<span class="mut">ไม่จัดอันดับ เวลารวมการรักษา</span>' : c.id === "other" ? '<a href="#flow/other">ดูแยกคลินิก</a>' : top ? `${top[0]} <strong>${mins(top[1])}</strong>` : "—"}</td></tr>`;
-  }).join("")}</tbody></table></div>${AX_KEY}`;
+    return `<tr><th scope="row">${v ? `<a href="#${v}">${c.label}</a>` : c.label}${c.erRetrospective ? ` ${ER_TAG}` : ""}${J.full && c.few ? ' <span class="pill warn">ข้อมูลน้อย</span>' : ""}<small>${cnt(c.n)}</small></th><td>${st.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${noStat(c.flow.rxTotal)}</span>`}</td><td class="axc">${axis(st, max, { line: !c.erRetrospective, cls: axCls(c) })}</td><td data-l="8 ใน 10 ไม่เกิน">${st.p80 != null ? mins(st.p80) : "—"}</td><td data-l="ถึงห้องยาใน 120 นาที">${c.erRetrospective ? '<span class="mut">ใช้เกณฑ์ ER</span>' : calm(c) ? passTxt(c.overall.rx120) : passBar(c.overall.rx120)}</td><td class="l" data-l="ช่วงที่รอนานสุด">${c.id === "z0200" ? '<span class="mut">ไม่จัดอันดับ เวลารวมการรักษา</span>' : c.id === "other" ? '<a href="#flow/other">ดูแยกคลินิก</a>' : top ? `${top[0]} <strong>${mins(top[1])}</strong>` : "—"}</td></tr>`;
+  }).join("")}</tbody></table></div>${axKey("", "เกณฑ์ 120 นาที (ไม่ใช้กับ ER)")}`;
 }
 
 // "หน่วยอื่นรวมกัน" แยกรายคลินิก: ค่ากลางของหลายหน่วยรวมกันบอกไม่ได้ว่าใครรอนาน
@@ -550,7 +581,7 @@ function tvBoard(J, span) {
     </div>
     <section class="tv-units"><div class="tv-row tv-h"><span>ค่ากลางถึงห้องยา</span><span></span>${axHead(max)}<span>ใน 120 นาที</span></div>${list.map(c => {
       const st = c.overall.regToRx, s = c.overall.rx120;
-      return `<div class="tv-row"><span class="n">${c.label}${c.erRetrospective ? "<small>เวลาอาจรวมเวลาตรวจรักษา</small>" : ""}</span><b>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</b>${axis(st, max, { cls: axCls(c) })}<b class="${c.erRetrospective ? "" : rxClsOf(s)}">${c.erRetrospective ? "—" : passTxt(s)}</b></div>`;
+      return `<div class="tv-row"><span class="n">${c.label}${c.erRetrospective ? "<small>เวลาอาจรวมเวลาตรวจรักษา</small>" : ""}</span><b>${st.med != null ? mins(st.med) : noStat(c.flow.rxTotal)}</b>${axis(st, max, { line: !c.erRetrospective, cls: axCls(c) })}<b class="${c.erRetrospective ? "" : rxClsOf(s)}">${c.erRetrospective ? "—" : passTxt(s)}</b></div>`;
     }).join("")}</section>
     <section class="tv-one ${one?.sev || ""}">${one ? one.title : waits.length ? `พบ ${waits.length} จุดที่รอเกินเกณฑ์` : "ยังไม่พบจุดที่รอเกินเกณฑ์ชัดเจน"}</section>
     <p class="tv-foot">${span} · รับบริการ ${cnt(J.clinics.find(x => x.id === "all")?.n ?? null)} · รอที่ห้องยา ${rx.txt} · แท่งอ่อน = 8 ใน 10 ไม่เกิน · เวลารายหน่วยยังไม่รวมรอรับยา</p>
@@ -659,6 +690,7 @@ function syncNav(J) {
   const [title, sub] = VIEWS[view] || VIEWS.hosp;
   $("pageTitle").textContent = title;
   $("pageSub").textContent = sub;
+  $("goalPill").textContent = view === "er" || (view === "flow" && flowClinic === "20100") ? "เป้า ER: อยู่ไม่เกิน 4 ชม." : "เกณฑ์ ≤120 นาที (ถึงรับยา)";
   document.querySelectorAll(".sidebar a[data-view]").forEach(a => {
     a.setAttribute("aria-current", a.dataset.view === view ? "page" : "false");
   });
@@ -857,16 +889,16 @@ function draw() {
   } else if (view === "ncd" && ncd) {
     html = capBanner + unitView(ncd, span, caps);
   } else if (view === "er" && er) {
-    const out = er.flow.outcomes || {};
+    const out = er.flow.outcomes || {}, link = erLinkOf(), main = linkMain(link);
     html = `
-      ${ER_NOTE}
-      ${erLinkCard(erLinkOf(), isFull, span)}
-      <div class="kpis">
+      ${main ? "" : ER_NOTE}
+      ${erLinkCard(link, isFull, span, er)}
+      ${main ? ER_NOTE : `<div class="kpis">
         <div class="kpi teal"><span>รับบริการ ER (${scope === "today" ? "วันนี้" : scope === "week" ? "ทั้งสัปดาห์" : "ช่วงที่เลือก"})</span><b>${cnt(er.n)}</b><small>${span}</small></div>
         <div class="kpi"><span>กลับบ้าน (ovstost=1)</span><b>${cnt(out.home ?? 0)}</b><small>${p(out.home ?? 0, er.n)}</small></div>
         <div class="kpi"><span>นอน รพ. (ovstost=4)</span><b>${cnt(out.admit ?? 0)}</b><small>${p(out.admit ?? 0, er.n)}</small></div>
         <div class="kpi"><span>ส่งต่อ (ovstost=3)</span><b>${cnt(out.refer ?? 0)}</b><small>${p(out.refer ?? 0, er.n)}</small></div>
-      </div>
+      </div>`}
       <div class="card">
         <div class="head"><h2>เวลาใน ER จาก HiWin</h2>${ER_TAG}</div>
         ${stepsHTML(er, caps)}
@@ -883,14 +915,15 @@ function draw() {
       <div class="card">
         <div class="head"><h2>แยกสูตรตัวชี้วัด ER (ห้ามนำมาปนกัน)</h2><span class="pill">ESI · ED LOS · 20-70-30</span></div>
         ${table(
-          ["สูตร ER", "จุดเริ่ม → จุดจบ", "แหล่งข้อมูล"],
+          ["สูตร ER", "จุดเริ่ม → จุดจบ", "สถานะตอนนี้"],
           [
-            ["<strong>ESI Time-to-Doctor</strong>", "มาถึง → คัดกรอง/พบแพทย์ (L1 ≤4, L2 ≤10, L3 ≤30 นาที)", "NYFlow Link / HiwinScan ER"],
-            ["<strong>ED LOS (ovstost)</strong>", "ลงทะเบียน → จำหน่าย (Admit / Refer / กลับบ้าน ≤240 นาที)", "HiWin <code>ovst</code> + <code>ovstost</code>"],
-            ["<strong>20-70-30 (K-Chart)</strong>", "มาถึง→เข้า ER (20) · เข้า ER→สั่งยา/Admit (70) · สั่งยา→ห้องยา/ส่งต่อ (30)", "แยกเฉพาะเทียบ K-Chart"],
-            ["<strong>20-70-30 (สธ. 2570)</strong>", "มาถึง→แพทย์ (20) · แพทย์→ผล Lab/XR ครบ (70) · ผลครบ→ออก ER (30)", "แยกเฉพาะนโยบาย สธ. 2570"],
+            ["<strong>ESI Time-to-Doctor</strong>", "มาถึง → คัดกรอง/พบแพทย์ (L1 ≤4, L2 ≤10, L3 ≤30 นาที)", `${NOT_YET} ไม่มีเวลาที่แพทย์เริ่มตรวจ${link?.on ? " Link วัดได้เฉพาะถึงคัดกรอง" : ""}`],
+            ["<strong>ED LOS</strong>", "มาถึง → จำหน่าย (Admit / Refer / กลับบ้าน ≤240 นาที)", link?.on ? '<span class="pill">วัดจาก NYFlow Link</span>' : `${NOT_YET} ต้องเปิดใช้ NYFlow Link ก่อน`],
+            ["<strong>20-70-30 (K-Chart)</strong>", "มาถึง→เข้า ER (20) · เข้า ER→สั่งยา/Admit (70) · สั่งยา→ห้องยา/ส่งต่อ (30)", '<span class="pill warn">ยังไม่ได้วัด</span> หน้านี้ยังไม่คำนวณ แยกไว้เทียบ K-Chart'],
+            ["<strong>20-70-30 (สธ. 2570)</strong>", "มาถึง→แพทย์ (20) · แพทย์→ผล Lab/XR ครบ (70) · ผลครบ→ออก ER (30)", `${NOT_YET} ไม่มีเวลาที่แพทย์เริ่มตรวจ แยกไว้ตามนโยบาย สธ. 2570`],
           ]
         )}
+        <p class="mut">ชื่อ จุดเริ่ม จุดจบ และเป้าในตารางนี้ยังรอเจ้าของตัวชี้วัดยืนยัน</p>
       </div>`;
   } else if (view === "support") {
     const rx = rxWait(J), recv = recvOf();

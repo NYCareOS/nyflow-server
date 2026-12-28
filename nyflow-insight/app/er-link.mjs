@@ -169,6 +169,8 @@ export async function maskErLink(raw, { round = false } = {}) {
   put("los.le240", raw.los.le240, { pri: 3 });
   put("los.over4h", raw.los.over4h, { pri: 2 });
   S.line("los.n", ["los.le240", "los.over4h"]);
+  S.share("los.in4h", "los.le240", "los.over4h", 4); // คิดจากยอดจริง แล้วซ่อนหรือบอกเป็นขอบเขตเหมือนสัดส่วนอื่น
+  S.merge = round;
   put("los.over2h", raw.los.over2h, { pri: 3 });
   hid("los.lt2h", raw.los.n - raw.los.over2h);
   hid("los.h2to4", raw.los.over2h - raw.los.over4h);
@@ -218,6 +220,7 @@ export async function maskErLink(raw, { round = false } = {}) {
       le240: out("los.le240"),
       over2h: out("los.over2h"),
       over4h: out("los.over4h"),
+      in4h: out("los.in4h"),
       openOver2h: out("los.openOver2h"),
     },
     byEsi: ESIS.map(k => ({
@@ -235,6 +238,12 @@ export async function maskErLink(raw, { round = false } = {}) {
   return { ...rounded, purgedDays: raw.purgedDays, rounded: true };
 }
 
+/** สัดส่วนจากยอดจริง ปัดแล้วต้องไม่กลายเป็น 0% หรือ 100% ทั้งที่มีทั้งสองฝั่ง */
+const shareFull = (yes, no) => {
+  const n = yes + no, pct = Math.round(100 * yes / n);
+  return { pct: !n ? null : yes && no ? Math.min(99, Math.max(1, pct)) : pct, bound: 0, hid: false };
+};
+
 /** เลขเต็มจาก Link สำหรับโหมดเลขเต็มในหน่วยความจำเท่านั้น (ห้ามเขียนลง latest.json หรือส่งออกไฟล์) */
 export function fullErLink(raw) {
   return {
@@ -244,7 +253,7 @@ export function fullErLink(raw) {
     rounded: false,
     counts: { ...raw.counts },
     triage: { ...raw.triage, ...statsOut(raw.triage, true), few: raw.triage.n > 0 && raw.triage.n < 10 },
-    los: { ...raw.los, ...statsOut(raw.los, true), few: raw.los.n > 0 && raw.los.n < 10 },
+    los: { ...raw.los, ...statsOut(raw.los, true), in4h: shareFull(raw.los.le240, raw.los.over4h), few: raw.los.n > 0 && raw.los.n < 10 },
     byEsi: ESIS.map(k => ({
       id: k,
       n: raw.byEsi[k].n,

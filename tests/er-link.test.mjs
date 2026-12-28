@@ -179,36 +179,39 @@ test("createErLink ปิดเมื่อไม่มีคีย์ คงแ
   assert.deepEqual(pFail.masked, { on: true, ok: false });
 });
 
-test("หน้า journey#er แสดงกล่อง NYFlow Link แยกจาก HiWin ทั้งโหมดปกติ โหมดเลขเต็ม และเมื่ออ่านไม่ได้", async () => {
-  const code = readFileSync(new URL("../nyflow-insight/app/public/journey.js", import.meta.url), "utf8");
-  const st = med => ({ med, p25: med, p75: med, iqr: 0, p80: med });
-  const pct = v => ({ pct: v, bound: 0, hid: false });
-  const erClin = {
-    id: "20100", label: "ฉุกเฉิน ER", n: 20, erRetrospective: true,
-    overall: { regToHx: st(10), hxToDr: st(50), regToDr: st(60), regToRx: st(70), dxAtToDr: st(5), hxCov: pct(99), drCov: pct(99), rx120: { ...pct(60), over: 8 } },
-    bottlenecks: { labDeltaHx: 0, postLabMed: 5, postLabP80: 9, peakHour: 10, peakN: 5 },
-    flow: { total: 20, rxTotal: 15, routes: { no_dx: 20, lab_only: 0, xr_only: 0, lab_xr: 0 }, rxByRoute: { no_dx: 15, lab_only: 0, xr_only: 0, lab_xr: 0 }, outcomes: { home: 16, admit: 2, refer: 2 } },
-    routes: [], bands: [], lab: { total: 5, cov: pct(99), zeroToFour: pct(10), geFive: st(20) }, xr: { total: 5, cov: pct(99), stats: st(20) },
-    heatmap: Array.from({ length: 24 }, (_, h) => ({ h, n: h === 10 ? 5 : 0, regToRx: st(70) })),
+const pageCode = readFileSync(new URL("../nyflow-insight/app/public/journey.js", import.meta.url), "utf8");
+const mt = med => ({ med, p25: med, p75: med, iqr: 0, p80: med });
+const pct = v => ({ pct: v, bound: 0, hid: false });
+const erClin = {
+  id: "20100", label: "ฉุกเฉิน ER", n: 20, erRetrospective: true,
+  overall: { regToHx: mt(10), hxToDr: mt(50), regToDr: mt(60), regToRx: mt(70), dxAtToDr: mt(5), hxCov: pct(99), drCov: pct(99), rx120: { ...pct(60), over: 8 } },
+  bottlenecks: { labDeltaHx: 0, postLabMed: 5, postLabP80: 9, peakHour: 10, peakN: 5 },
+  flow: { total: 20, rxTotal: 15, routes: { no_dx: 20, lab_only: 0, xr_only: 0, lab_xr: 0 }, rxByRoute: { no_dx: 15, lab_only: 0, xr_only: 0, lab_xr: 0 }, outcomes: { home: 16, admit: 2, refer: 2 } },
+  routes: [], bands: [], lab: { total: 5, cov: pct(99), zeroToFour: pct(10), geFive: mt(20) }, xr: { total: 5, cov: pct(99), stats: mt(20) },
+  heatmap: Array.from({ length: 24 }, (_, h) => ({ h, n: h === 10 ? 5 : 0, regToRx: mt(70) })),
+};
+const makeRep = (full, er) => ({ from: DAY, until: DAY, full, rounded: !full, capabilities: { hasTimeCols: true }, clinics: [{ id: "all", label: "ทุกหน่วย", n: 20 }, { ...erClin, id: "10100", label: "OPD", erRetrospective: false }, { ...erClin, ...er }] });
+
+/** เปิดหน้า Journey ด้วยข้อมูลสมมติ erLinkToday ใช้กับทุกช่วงเวลา */
+async function renderPage({ erLinkToday, full = false, hash = "#er", scope = "today", tv = false, er = {} }) {
+  const els = {};
+  const el = () => ({ innerHTML: "", textContent: "", className: "", on: {}, setAttribute() {}, addEventListener(k, f) { this.on[k] = f; }, querySelectorAll: () => [] });
+  const document = { getElementById: id => (els[id] ||= el()), querySelectorAll: () => [], body: { classList: { contains: c => tv && c === "tv", toggle() {} } } };
+  const nyflowFull = full ? { isActive: () => true, syncSession() {}, syncAvailable() {}, onChange() {}, ready: Promise.resolve() } : undefined;
+  const ok = v => ({ ok: true, json: async () => v });
+  const fetch = async u => {
+    if (u === "/api/full/journey") return ok({ status: {}, today: makeRep(true, er), week: makeRep(true, er), erLink: { today: erLinkToday, week: erLinkToday }, full: { user: "nyflow", via: "view_user" } });
+    if (u === "/api/journey") return ok({ status: {}, today: makeRep(false, er), week: makeRep(false, er), erLink: { today: erLinkToday, week: erLinkToday } });
+    return ok({ scan: { state: "off", rooms: [], receive: null, days: [] } });
   };
-  const makeRep = (full = false) => ({ from: DAY, until: DAY, full, rounded: !full, capabilities: { hasTimeCols: true }, clinics: [{ id: "all", label: "ทุกหน่วย", n: 20 }, erClin] });
+  vm.runInNewContext(pageCode, { document, fetch, location: { hash }, history: { replaceState() {} }, window: { addEventListener() {}, nyflowFull }, setInterval() {}, console });
+  await new Promise(r => setTimeout(r, 10));
+  if (scope === "week") els.tWeek.on.click();
+  return { view: els.view.innerHTML, goal: els.goalPill.textContent };
+}
+const renderEr = async opt => (await renderPage(opt)).view;
 
-  async function renderEr({ erLinkToday, full = false }) {
-    const els = {};
-    const el = () => ({ innerHTML: "", textContent: "", className: "", setAttribute() {}, addEventListener() {}, querySelectorAll: () => [] });
-    const document = { getElementById: id => (els[id] ||= el()), querySelectorAll: () => [], body: { classList: { contains: () => false, toggle() {} } } };
-    const nyflowFull = full ? { isActive: () => true, syncSession() {}, syncAvailable() {}, onChange() {}, ready: Promise.resolve() } : undefined;
-    const ok = v => ({ ok: true, json: async () => v });
-    const fetch = async u => {
-      if (u === "/api/full/journey") return ok({ status: {}, today: makeRep(true), week: makeRep(true), erLink: { today: erLinkToday, week: erLinkToday }, full: { user: "nyflow", via: "view_user" } });
-      if (u === "/api/journey") return ok({ status: {}, today: makeRep(false), week: makeRep(false), erLink: { today: erLinkToday, week: erLinkToday } });
-      return ok({ scan: { state: "off", rooms: [], receive: null, days: [] } });
-    };
-    vm.runInNewContext(code, { document, fetch, location: { hash: "#er" }, history: { replaceState() {} }, window: { addEventListener() {}, nyflowFull }, setInterval() {}, console });
-    await new Promise(r => setTimeout(r, 10));
-    return els.view.innerHTML;
-  }
-
+test("หน้า journey#er แสดงกล่อง NYFlow Link แยกจาก HiWin ทั้งโหมดปกติ โหมดเลขเต็ม และเมื่ออ่านไม่ได้", async () => {
   const raw = parseErLink(sampleBody({ purged_days: 2 }), DAY, DAY);
   const maskedToday = { on: true, ok: true, at: DAY + " 15:15", ...(await maskErLink(raw, { round: true })) };
   const fullToday = { on: true, ok: true, at: DAY + " 15:15", ...fullErLink(raw) };
@@ -235,4 +238,137 @@ test("หน้า journey#er แสดงกล่อง NYFlow Link แยก�
 
   const htmlOff = await renderEr({ erLinkToday: { on: false }, full: false });
   assert.doesNotMatch(htmlOff, /เวลาคัดกรองและอยู่ใน ER จาก NYFlow Link/);
+});
+
+const linkToday = async (over = {}, full = false) => {
+  const raw = parseErLink(sampleBody(over), DAY, DAY);
+  assert.ok(raw, "ข้อมูลตัวอย่างต้องผ่านการตรวจ");
+  return { on: true, ok: true, at: DAY + " 15:15", ...(full ? fullErLink(raw) : await maskErLink(raw, { round: true })) };
+};
+const reasons = over => ({ delay_reasons: { ...sampleBody().delay_reasons, wait_doctor: 0, wait_lab_xray: 0, wait_observe: 0, ...over } });
+const bigLos = { counts: { total: 60, closed: 50, open: 10, bound: 50, pending_bind: 10 }, los: { n: 50, med: 100, p25: 45, p75: 135, p80: 155, le240: 40, over2h: 40, over4h: 10, open_over2h: 7 },
+  by_esi: { ...sampleBody().by_esi, unassigned: { n: 38, los: { n: 32, med: 90, p25: 40, p75: 130, p80: 150 } } }, by_disposition: { ...sampleBody().by_disposition, discharge: 43, open: 10 }, by_origin: { ...sampleBody().by_origin, walk_in: 52 } };
+const kpis = html => [...html.matchAll(/<div class="kpi ?([^"]*)"><span>(.*?)<\/span><b>(.*?)<\/b>/g)].map(m => ({ cls: m[1], name: m[2], val: m[3] }));
+const whyRows = html => [...(html.match(/<section class="why">[\s\S]*?<\/section>/)?.[0] || "").matchAll(/<li(?: class="oth")?><span>(.*?)<\/span><span class="why-bar" aria-hidden="true">(.*?)<\/span><strong>(.*?)<\/strong><\/li>/g)].map(m => ({ name: m[1], bar: Number(m[2].match(/width:(\d+)%/)?.[1] ?? 0), val: m[3] }));
+
+test("หน้า ER ขึ้นต้นด้วยเคสที่ค้างเกิน 2 ชม. ตอนนี้ และบอกว่านับเฉพาะเคสที่มาถึงวันนี้", async () => {
+  const today = await renderEr({ erLinkToday: await linkToday(bigLos, true), full: true });
+  assert.deepEqual(kpis(today)[0], { cls: "navy", name: "ค้างเกิน 2 ชม. ตอนนี้", val: "7 ราย" });
+  assert.match(today, /จากที่ยังอยู่ใน ER 10 ราย<br>นับเฉพาะเคสที่มาถึงวันนี้/);
+
+  // สัปดาห์ที่จบแล้วไม่มีคำว่าตอนนี้ จึงใช้เคสที่จำหน่ายแล้ว
+  const week = await renderPage({ erLinkToday: await linkToday(bigLos, true), full: true, scope: "week" });
+  assert.deepEqual(kpis(week.view)[0], { cls: "navy", name: "อยู่ใน ER เกิน 2 ชม.", val: "40 ราย" });
+  assert.doesNotMatch(week.view, /ตอนนี้<\/span>|ยังค้างอยู่ไม่รวม/);
+  assert.match(week.view, /เคส ER ทั้งสัปดาห์ \(NYFlow Link\)/);
+
+  // โหมดปกติซ่อนจำนวนน้อย
+  assert.equal(kpis(await renderEr({ erLinkToday: await linkToday() }))[0].val, "0–4 ราย");
+});
+
+test("สาเหตุที่อยู่เกิน 2 ชม. เรียงมากไปน้อย อื่น ๆ อยู่ท้าย และจำนวนที่ไม่ถึง 5 ไม่มีแถบหรือลำดับให้เดา", async () => {
+  const over = { ...bigLos, ...reasons({ wait_doctor: 6, wait_bed: 11, wait_lab_xray: 3, other: 20 }) };
+  const full = whyRows(await renderEr({ erLinkToday: await linkToday(over, true), full: true }));
+  assert.deepEqual(full.map(x => x.val), ["11 ราย", "6 ราย", "3 ราย", "20 ราย"]);
+  assert.match(full.at(-1).name, /อื่น ๆ/);
+  assert.deepEqual(full.map(x => x.bar), [55, 30, 15, 100]);
+
+  const masked = whyRows(await renderEr({ erLinkToday: await linkToday(over) }));
+  assert.ok(masked.length >= 2 && masked.every(x => /^ราว \d+ ราย$/.test(x.val) || (x.val === "ซ่อน" && x.bar === 0)), JSON.stringify(masked));
+  assert.ok(!masked.some(x => /แล็บ/.test(x.name)), "กลุ่มที่ไม่ถึง 5 ต้องไม่โผล่ในโหมดปกติ");
+  assert.match(masked.at(-1).name, /อื่น ๆ/);
+
+  const none = await renderEr({ erLinkToday: await linkToday() });
+  assert.match(none, /ยังไม่มีสาเหตุใดถึง 5 ราย/);
+  assert.equal(whyRows(none).length, 0);
+  assert.doesNotMatch(await renderEr({ erLinkToday: await linkToday({ los: { ...sampleBody().los, over2h: 0, over4h: 0, le240: 18 }, ...reasons({}) }, true), full: true }), /class="why"/);
+});
+
+test("หน้า ER มีการ์ดเขียวใบเดียวทุกสถานะ ใช้ยอด Link เป็นหลัก และกลับไปใช้ HiWin เมื่อ Link ไม่มียอดให้ดู", async () => {
+  const teal = html => kpis(html).filter(x => x.cls === "teal").map(x => x.name);
+  for (const full of [false, true]) {
+    const html = await renderEr({ erLinkToday: await linkToday({}, full), full });
+    assert.deepEqual(teal(html), ["เคส ER วันนี้ (NYFlow Link)"]);
+    assert.match(html, /ยอดหลักของหน้านี้/);
+    assert.match(html, /เทียบกับ HiWin:<\/strong> ลงทะเบียน ER (ราว )?20 ครั้ง/);
+    assert.match(html, /เลขไม่เท่ากันได้ เพราะ HiWin นับการลงทะเบียน/);
+    assert.ok(!kpis(html).some(x => /ovstost|รับบริการ ER/.test(x.name)));
+    // คำเตือนเรื่องเวลา HiWin ต้องอยู่ติดกับตารางเวลา HiWin ไม่ใช่เหนือยอดของ Link
+    const at = [/ยอดหลักของหน้านี้/, /<div class="msg warn">เวลา ER อ้างอิง/, /เวลาใน ER จาก HiWin/].map(r => html.search(r));
+    assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], String(at));
+  }
+  const empty = { counts: { total: 0, closed: 0, open: 0, bound: 0, pending_bind: 0 } };
+  const few = { on: true, ok: true, rounded: true, purgedDays: 0, counts: { total: -3, closed: -3, open: -3, bound: -3 }, triage: {}, los: {}, byEsi: [], byDisposition: {}, delayReasons: [] };
+  const states = { off: { on: false }, down: { on: true, ok: false }, none: { ...few, ...empty }, few, few1: { ...few, counts: { ...few.counts, total: -1 } }, missing: undefined };
+  for (const [name, erLinkToday] of Object.entries(states)) {
+    const html = await renderEr({ erLinkToday });
+    assert.deepEqual(teal(html), ["รับบริการ ER (วันนี้)"], name);
+    assert.doesNotMatch(html, /ยอดหลักของหน้านี้|เทียบกับ HiWin:/, name);
+  }
+  assert.match(await renderEr({ erLinkToday: few }), /ไม่ถึง 5 ราย หรือยังไม่มี.*จึงใช้ยอด HiWin ด้านล่างเป็นหลักไปก่อน/);
+});
+
+test("อยู่ไม่เกิน 4 ชม. เป็นสัดส่วนที่คิดจากยอดจริง และซ่อนหรือบอกเป็นขอบเขตเมื่อฝั่งใดน้อยกว่า 5", async () => {
+  const los = (le240, over4h) => ({ ...bigLos.los, n: le240 + over4h, le240, over4h, over2h: over4h });
+  const at = async (le240, over4h, full = false) => {
+    const n = le240 + over4h, s = sampleBody(), time = n ? { med: 90, p25: 40, p75: 130, p80: 150 } : { med: null, p25: null, p75: null, p80: null };
+    const raw = parseErLink(sampleBody({ counts: { total: n, closed: n, open: 0, bound: n, pending_bind: 0 }, triage: { ...s.triage, n: 0, med: null, p25: null, p75: null, p80: null, le5: 0, le10: 0, retro: 0 }, los: { ...los(le240, over4h), ...time, open_over2h: 0 },
+      by_esi: { ...Object.fromEntries(Object.keys(s.by_esi).map(k => [k, s.by_esi["ESI-5"]])), unassigned: { n, los: { n, ...time } } },
+      by_disposition: { ...Object.fromEntries(Object.keys(s.by_disposition).map(k => [k, 0])), discharge: n }, by_origin: { ...Object.fromEntries(Object.keys(s.by_origin).map(k => [k, 0])), walk_in: n }, ...reasons({}) }), DAY, DAY);
+    assert.ok(raw, `${le240}/${over4h}`);
+    return (full ? fullErLink(raw) : await maskErLink(raw, { round: true })).los.in4h;
+  };
+  assert.deepEqual(await at(40, 10, true), { pct: 80, bound: 0, hid: false });
+  assert.deepEqual(await at(299, 1, true), { pct: 99, bound: 0, hid: false }, "ยังมีเคสที่เกิน ห้ามขึ้น 100%");
+  assert.deepEqual(await at(0, 0, true), { pct: null, bound: 0, hid: false });
+  assert.deepEqual(await at(40, 10), { pct: 80, bound: 2, hid: false });
+  assert.equal((await at(5, 2)).hid, true, "กลุ่มเล็กต้องซ่อน");
+  // เกิน 4 ชม. 0 ถึง 4 ราย ต้องตอบเหมือนกันทุกกรณี
+  const few = await Promise.all([0, 1, 4].map(k => at(60 - k, k)));
+  assert.ok(few.every(x => x.bound === 1 && x.pct < 100), JSON.stringify(few));
+  assert.deepEqual(few[1], few[0]);
+  assert.deepEqual(few[2], few[0]);
+
+  const tile = html => kpis(html).find(x => x.name === "อยู่ไม่เกิน 4 ชม. (เป้า ER)").val;
+  assert.equal(tile(await renderEr({ erLinkToday: await linkToday(bigLos, true), full: true })), "80%");
+  assert.equal(tile(await renderEr({ erLinkToday: await linkToday(bigLos) })), "ราว 80%");
+  const old = await linkToday(bigLos); delete old.los.in4h;
+  assert.equal(tile(await renderEr({ erLinkToday: old })), "—");
+});
+
+test("เกณฑ์ 120 นาทีไม่อยู่ในส่วนของ ER ทุกหน้า แต่หน่วยอื่นยังมี", async () => {
+  const erLinkToday = await linkToday();
+  const er = await renderPage({ erLinkToday });
+  assert.equal(er.goal, "เป้า ER: อยู่ไม่เกิน 4 ชม.");
+  assert.doesNotMatch(er.view, /120|<i class="t"/);
+  const flow = await renderPage({ erLinkToday, hash: "#flow/20100" });
+  assert.equal(flow.goal, er.goal);
+  assert.doesNotMatch(flow.view, /class="at"|<i class="t"/);
+  assert.match((await renderPage({ erLinkToday, hash: "#flow/10100" })).goal, /120/);
+
+  const opd = await renderPage({ erLinkToday, hash: "#opd" });
+  assert.equal(opd.goal, "เกณฑ์ ≤120 นาที (ถึงรับยา)");
+  assert.match(opd.view, /<i class="t"/);
+  assert.match(opd.view, /เกณฑ์ 120 นาที/);
+
+  const rowOf = (html, start, end) => { const i = html.indexOf(start); assert.ok(i >= 0, start); return html.slice(i, html.indexOf(end, i)); };
+  const home = (await renderPage({ erLinkToday, hash: "#hosp" })).view;
+  assert.doesNotMatch(rowOf(home, '<a href="#er">', "</tr>"), /<i class="t"/);
+  assert.match(rowOf(home, '<a href="#opd">', "</tr>"), /<i class="t"/);
+  assert.match(home, /เกณฑ์ 120 นาที \(ไม่ใช้กับ ER\)/);
+  const tv = (await renderPage({ erLinkToday, hash: "#hosp", tv: true })).view;
+  assert.doesNotMatch(rowOf(tv, '<span class="n">ฉุกเฉิน ER', "</div>"), /<i class="t"/);
+  assert.match(rowOf(tv, '<span class="n">OPD', "</div>"), /<i class="t"/);
+});
+
+test("ตารางสูตร ER บอกสถานะตรงกับที่วัดได้จริง", async () => {
+  const rows = html => Object.fromEntries([...html.slice(html.indexOf("แยกสูตรตัวชี้วัด ER")).matchAll(/<tr>.*?<strong>(.*?)<\/strong>.*?<\/tr>/gs)].map(m => [m[1], m[0]]));
+  const on = await renderEr({ erLinkToday: await linkToday() }), a = rows(on), b = rows(await renderEr({ erLinkToday: { on: false } }));
+  assert.match(a["ESI Time-to-Doctor"], /ยังวัดไม่ได้<\/span> ไม่มีเวลาที่แพทย์เริ่มตรวจ Link วัดได้เฉพาะถึงคัดกรอง/);
+  assert.match(a["ED LOS"], /วัดจาก NYFlow Link/);
+  assert.match(a["20-70-30 (K-Chart)"], /ยังไม่ได้วัด/);
+  assert.match(a["20-70-30 (สธ. 2570)"], /ยังวัดไม่ได้/);
+  assert.match(on, /ยังรอเจ้าของตัวชี้วัดยืนยัน/);
+  assert.match(b["ED LOS"], /ยังวัดไม่ได้<\/span> ต้องเปิดใช้ NYFlow Link ก่อน/);
+  assert.doesNotMatch(b["ESI Time-to-Doctor"], /Link/);
 });
