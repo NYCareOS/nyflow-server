@@ -39,6 +39,12 @@ const HN = '000012345', HN2 = '000099999';
 const regStatus = async p => (await api('/api/triage/case?id=' + p.enc)).encounter.registration_status;
 const typeIn = (P, id, v) => { P.$(id).value = v; P.$(id).dispatchEvent(new P.f.contentWindow.Event('input', {bubbles:true})); };
 async function openBind(P, p) { await P.tap(p.uid); await P.until(() => P.mode() === 'card' && P.ev('S.card.card_uid') === p.uid, 'no card'); }
+// เคสที่ถูกถามสาเหตุเกิน 2 ชม.
+async function late(P) {
+  P.reason = c => P.f.contentDocument.querySelector(`#delayChips [data-code="${c}"]`).click();
+  P.disp = d => P.f.contentDocument.querySelector(`[data-disp="${d}"]`).click();
+  const a = await patient(); await openBind(P, a); P.ev("show({...S, showDepart:true, requireDelay:true, delayMins:150}, 90)"); return a;
+}
 async function findHn(P, hn) { typeIn(P, 'bindHn', hn); P.$('btnBindLookup').click(); await P.until(() => P.ev('bindState.hn') === hn, 'lookup'); }
 async function regTap(P, p) { await api('/api/demo/tap', {workstation_id:P.ws, card_uid:p.uid, view:'registration'}); for (let t = 0; P.ev('sess && sess.card_label') !== 'UI-' + p.uid; t++) { ok(t < 160, 'no tap on registration'); await sleep(25); } }
 // ชื่อเตียงมาจาก LINK_ER_BEDS ของชุดทดสอบ (ชื่อสมมติอย่างน้อย 2 ชื่อ)
@@ -338,6 +344,27 @@ const CASES = [
    [["$(disp === 'dead' ? 'btnDepartNo' : 'btnDepartYes').focus();", "$('btnDepartYes').focus();"]], async P => {
     const a = await patient(); await openBind(P, a); P.ev("show({...S, showDepart:true}, 90)"); await sleep(50);
     P.f.contentDocument.querySelector('[data-disp="dead"]').click(); ok(P.f.contentDocument.activeElement.id === 'btnDepartNo', P.f.contentDocument.activeElement.id); }],
+  ['late_other_detail', 'อยู่เกิน 2 ชม. เลือก «อื่นๆ» แล้วไม่พิมพ์รายละเอียด: ต้องยังไม่ถึงขั้นยืนยัน และช่องพิมพ์พร้อมรับข้อความ',
+   [["if (selectedDelay === 'other' && ", "if (false && "]], async P => {
+    const a = await late(P); P.reason('other'); ok(P.f.contentDocument.activeElement.id === 'delayNote' && P.$('delayNote').placeholder.includes('จำเป็น'), P.$('delayNote').placeholder);
+    for (const v of ['', ' . ']) { typeIn(P, 'delayNote', v); P.disp('discharge'); ok(P.$('departConfirm').hidden && P.$('delayErr').textContent.includes('อื่นๆ'), 'ไม่เตือน ' + v); }
+    typeIn(P, 'delayNote', 'รอล่าม'); P.disp('discharge'); ok(!P.$('departConfirm').hidden && !P.$('delayErr').textContent, P.$('delayErr').textContent);
+    P.$('btnDepartYes').click(); await P.until(() => P.mode() === 'done', 'not saved'); ok((await P.mine()).find(x => x.encounter_id === a.enc)?.status === 'closed', 'ไม่บันทึก'); }],
+  ['late_note_number', 'รายละเอียดมีเลข HN หรือเบอร์โทร: เตือนก่อนส่ง',
+   [["if (/[0-9๐-๙]{5}/.test(note))", "if (false)"]], async P => {
+    await late(P); P.reason('wait_bed'); typeIn(P, 'delayNote', 'HN 000012345'); P.disp('admit'); ok(P.$('departConfirm').hidden && P.$('delayErr').textContent.includes('HN'), 'ไม่เตือน'); }],
+  ['late_changed_after_confirm', 'เปลี่ยนเป็น «อื่นๆ» หลังกล่องยืนยันขึ้นแล้ว: กดยืนยันต้องยังไม่ส่ง',
+   [["const wrong = !$('delayBox').hidden && delayProblem();", "const wrong = '';"]], async P => {
+    await late(P); P.reason('forgot_depart'); P.disp('discharge'); ok(!P.$('departConfirm').hidden, 'ลืมกดจำหน่าย ต้องไม่ถามรายละเอียด');
+    P.reason('other'); P.$('btnDepartYes').click(); ok(P.mode() === 'card' && P.$('delayErr').textContent.includes('อื่นๆ'), P.mode() + ' ' + P.$('delayErr').textContent); }],
+  ['late_server_refusal', 'เครื่องแม่ข่ายขอรายละเอียด: กลับมาที่เคสเดิม สาเหตุที่เลือกและข้อความที่พิมพ์ยังอยู่',
+   [["['DELAY_REASON_REQUIRED', 'DELAY_NOTE_REQUIRED', 'DELAY_NOTE_NUMBER'].includes(r.outcome)", "r.outcome === 'DELAY_REASON_REQUIRED'"]], async P => {
+    await late(P); P.reason('other'); typeIn(P, 'delayNote', '-'); await P.ev("submitDepart(S.card, 'discharge', 'other', '-', null, null)");
+    ok(P.mode() === 'card' && !P.$('delayBox').hidden && P.$('delayErr').textContent.includes('อื่นๆ') && P.$('delayNote').value === '-' && P.ev('selectedDelay') === 'other', P.mode() + ' ' + P.$('delayErr').textContent); }],
+  ['late_next_patient', 'ผู้ป่วยรายถัดไป: สาเหตุและรายละเอียดของรายก่อนต้องไม่ค้าง',
+   [["  pickDelay(null);\n", ""]], async P => {
+    await late(P); P.reason('other'); typeIn(P, 'delayNote', 'รอล่าม'); await late(P);
+    ok(!P.ev('selectedDelay') && !P.f.contentDocument.querySelector('#delayChips .sel') && !P.$('delayNote').value && P.$('delayNote').placeholder.includes('ไม่บังคับ'), 'ค้าง ' + P.ev('selectedDelay')); }],
   ['owner_warning', 'หน้าห้องบัตรชื่อจุดเดียวกันรับบัตรอยู่: หน้าคัดกรองต้องเตือน คลิกแล้วกลับมารับเอง',
    [["$('tapOwnerWarn').hidden = !r.owner || r.mine;", "$('tapOwnerWarn').hidden = true;"]], async P => {
     const g = document.createElement('iframe'); document.getElementById('f').append(g); g.src = '/?ws=' + P.ws; await new Promise(r => { g.onload = r; }); await sleep(400); g.contentWindow.dispatchEvent(new Event('focus')); await sleep(300);

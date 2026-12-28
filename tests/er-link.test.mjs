@@ -32,7 +32,7 @@ function sampleBody(overrides = {}) {
     by_origin: { walk_in: 14, opd: 6, other_unit: 2, other_hospital: 0, unspecified: 0 },
     delay_reasons: {
       wait_doctor: 1, wait_lab_xray: 3, wait_observe: 2, wait_bed: 0,
-      wait_refer: 0, wait_pharmacy: 0, wait_relative: 0, other: 0,
+      wait_refer_accept: 0, wait_refer: 0, wait_pharmacy: 0, wait_relative: 0, forgot_depart: 0, other: 0,
     },
     ...overrides,
   };
@@ -49,6 +49,25 @@ test("parseErLink ตรวจความถูกต้องของช่�
   assert.equal(parseErLink(sampleBody({ counts: { total: 22, closed: 10, open: 4, bound: 16, pending_bind: 6 } }), DAY, DAY), null);
   assert.equal(parseErLink(sampleBody({ triage: { n: 20, med: 2000, p25: 2, p75: 7, p80: 8, le5: 13, le10: 18, retro: 2 } }), DAY, DAY), null);
   assert.equal(parseErLink(null, DAY, DAY), null);
+});
+
+test("รหัสเหตุผลเกิน 2 ชม. ตรงกันทุกหน้า ถ้าขาดที่ใดที่หนึ่ง Insight จะไม่รับข้อมูล ER ทั้งก้อน", () => {
+  const read = p => readFileSync(new URL("../" + p, import.meta.url), "utf8");
+  const between = (text, start, end) => { const from = text.indexOf(start); assert.ok(from >= 0, start); return text.slice(from, text.indexOf(end, from)); };
+  const codes = text => [...new Set(text.match(/\b(?:wait_[a-z_]+|forgot_depart|other)\b/g))].sort();
+  const sql = read("nyflow-link/db/init/17_er_delay_reason.sql"), page = read("nyflow-link/app/triage.html"), server = read("nyflow-link/app/server.py");
+  const want = codes(between(page, "const DELAY_REASONS = [", "];"));
+  assert.equal(want.length, 10);
+  for (const [where, text] of Object.entries({
+    constraint: between(sql, "add constraint encounter_delay_reason_check", ");\n"),
+    helper: between(sql, "p_delay not in (", ") then"),
+    csv: between(server, "DELAY_LABELS = {", "}"),
+    metrics: between(server, "'delay_reasons', json", "'other')"),
+    origin: between(read("nyflow-link/app/origin_api.py"), "DELAY_REASONS = (", ")"),
+    summary: between(read("nyflow-link/app/summary.html"), "const DELAY_LABEL = {", "}"),
+    parser: between(read("nyflow-insight/app/er-link.mjs"), "DELAY_REASONS = [", "]"),
+    journey: between(read("nyflow-insight/app/public/journey.js"), "const DELAY_LABEL = {", "}"),
+  })) assert.deepEqual(codes(text), want, where);
 });
 
 test("maskErLink ซ่อนกลุ่ม 1-4 ทั้งชุด กันลบย้อนกลับ และไม่แสดงเปอร์เซ็นไทล์ของกลุ่ม <5", async () => {

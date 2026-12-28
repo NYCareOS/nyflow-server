@@ -19,7 +19,7 @@ ESIS = ("ESI-1", "ESI-2", "ESI-3", "ESI-4", "ESI-5", "unassigned")
 DISPOSITIONS = ("discharge", "admit", "refer", "opd", "lwbs", "dead", "other", "open")
 DELAY_REASONS = (
     "wait_doctor", "wait_lab_xray", "wait_observe", "wait_bed",
-    "wait_refer", "wait_pharmacy", "wait_relative", "other",
+    "wait_refer_accept", "wait_refer", "wait_pharmacy", "wait_relative", "forgot_depart", "other",
 )
 PORT = 8791
 MIN_DAY = date(2020, 1, 1)

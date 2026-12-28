@@ -141,7 +141,7 @@
     <section class="panel">
       <h2>สาเหตุที่อยู่ใน ER เกิน 2 ชม.</h2>
       <table>
-        <thead><tr><th>ขั้นตอนที่ล่าช้า</th><th class="num-col">จำนวน (ราย)</th></tr></thead>
+        <thead><tr><th>สาเหตุ</th><th class="num-col">จำนวน (ราย)</th></tr></thead>
         <tbody id="delayBody"></tbody>
       </table>
     </section>
@@ -184,13 +184,15 @@ const DISP_LABEL = {
   other: 'อื่นๆ'
 };
 const DELAY_LABEL = {
-  wait_doctor: 'รอแพทย์ตรวจ / ปรึกษาแพทย์',
+  wait_doctor: 'รอแพทย์ตรวจ',
   wait_lab_xray: 'รอผล Lab / X-ray / CT',
   wait_observe: 'สังเกตอาการ / ให้ยา-สารน้ำ',
   wait_bed: 'รอเตียง Admit',
+  wait_refer_accept: 'รอปรึกษาแพทย์รับ Refer',
   wait_refer: 'รอประสานงาน / รถ Refer',
   wait_pharmacy: 'รอรับยา / การเงิน',
   wait_relative: 'รอญาติ / รับกลับ',
+  forgot_depart: 'ลืมกดจำหน่าย',
   other: 'อื่นๆ'
 };
 const ORIGIN_LABEL = {walk_in:'มาเอง', opd:'OPD', other_unit:'หน่วยอื่น', other_hospital:'รพ.อื่น', unspecified:'ไม่ได้ระบุ'};

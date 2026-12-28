@@ -654,6 +654,33 @@ def dup_undo_day():
     ok(not uncut(a)["ok"] and not counted(a), "yesterday's totals changed")
 
 
+def late_depart(uid, **kw):
+    enc = tap(uid)["encounter"]["id"]
+    psql(f"update app.encounter set arrived_at=now() - interval '3 hours' where id='{enc}'")
+    return post("depart", card_uid=uid, expected_encounter_id=enc, disposition="discharge", **kw)
+
+
+def late_reason():
+    """Over 2 hours in ER: no discharge without a reason"""
+    uid, enc = patient(3)
+    ok(late_depart(uid)["outcome"] == "DELAY_REASON_REQUIRED" and cards_of(enc), "saved without a reason")
+
+
+def late_other_detail():
+    """'Other' without a detail tells the ward nothing: refused, a full stop is not a detail"""
+    uid, enc = patient(3)
+    for note in (None, ".", "-"):
+        r = late_depart(uid, delay_reason="other", note=note)
+        ok(r["outcome"] == "DELAY_NOTE_REQUIRED" and cards_of(enc), r)
+
+
+def late_note_number():
+    """An HN or phone number typed in the detail is never stored"""
+    uid, enc = patient(3)
+    r = late_depart(uid, delay_reason="other", note="รอญาติ HN 000012345")
+    ok(r["outcome"] == "DELAY_NOTE_NUMBER" and psql(f"select delay_note is null from app.encounter where id='{enc}'") == "t", r)
+
+
 def bed_listed_only():
     """A bed that is not in LINK_ER_BEDS (a name, an HN) is never stored"""
     r = post("record-no-card", esi=1, bed_label="นายสมมติ 000012345")
@@ -668,7 +695,7 @@ def bed_never_blocks():
 
 # ---------------------------------------------------------------- guard removal: scenario -> (file, [(old, new)...]) or raw SQL
 T, C, S, L, P = "03_triage_esi.sql", "10_er_case_without_tap.sql", "server.py", "12_card_colour.sql", "13_patient_safety.sql"
-O, D = "14_er_origin.sql", "15_er_duplicate.sql"
+O, D, R = "14_er_origin.sql", "15_er_duplicate.sql", "17_er_delay_reason.sql"
 F = "if false then"
 REPLAY = """    if (v_cached->>'ok')::boolean and exists (select 1 from app.encounter where id = p_encounter_id and status = 'closed') then
       return app_private.triage_fail('DUPLICATE_REQUEST', 'ยังไม่ได้เปิดเคส เพราะคำขอนี้เคยใช้ไปแล้วและเคสถูกจำหน่ายอีกครั้ง โหลดหน้าใหม่แล้วลองอีกครั้ง');
@@ -739,6 +766,9 @@ MUTANTS = [
     ("เอากลับแล้วคำขอเดิมต้องไม่ตอบว่าสำเร็จ", dup_replay, D, [("if (v_res->>'ok')::boolean and not exists (", "if false and not exists (")]),
     ("เอากลับได้เฉพาะเคสที่ตัดเป็นเคสซ้ำ", dup_undo_only_cut, D, [("if v_enc.id is null or v_enc.duplicate_marked_at is null then", "if v_enc.id is null then")]),
     ("เอากลับได้ภายใน 24 ชั่วโมง", dup_undo_day, D, [("if v_enc.duplicate_marked_at < clock_timestamp() - interval '24 hours' then", F)]),
+    ("อยู่เกิน 2 ชั่วโมงต้องมีสาเหตุ", late_reason, R, [("if p_delay is null and p_los_min >= 120 then", F)]),
+    ("เลือกอื่นๆ ต้องมีรายละเอียด", late_other_detail, R, [("if p_delay = 'other' and coalesce(p_note, '') !~ '[A-Za-zก-ฮ].*[A-Za-zก-ฮ]' then", F)]),
+    ("ไม่เก็บ HN หรือเบอร์โทรในรายละเอียด", late_note_number, R, [("if p_note ~ '[0-9๐-๙]{5}' then", F)]),
     ("เก็บเฉพาะเตียงที่อยู่ในรายชื่อ", bed_listed_only, S, [('bed = er_beds.pick(ER_BEDS, body.get("bed_label"))', 'bed = body.get("bed_label")')]),
     ("เตียงผิดต้องไม่หยุดการบันทึก", bed_never_blocks, S, [('(("reason", 200), ("note", 200))', '(("reason", 200), ("note", 200), ("bed_label", 40))')]),
 ]

@@ -87,6 +87,7 @@
   #delayBox { margin-bottom:10px; padding:10px 12px; border-radius:9px; border:2px solid #f59e0b; background:#fffbeb; }
   .delay-chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .delay-chip { border:1.5px solid #cbd5e1; background:#fff; color:var(--ink); border-radius:999px; padding:6px 11px; font-size:13px; font-weight:600; }
+  .delay-chip[data-code="forgot_depart"] { border-style:dashed; border-color:#94a3b8; }
   .delay-chip.sel { border-color:#b45309; background:#b45309; color:#fff; }
   @media (max-width:600px) { .depart-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
   #originBox, #bedField { margin-top:10px; font-size:14px; }
@@ -167,9 +168,9 @@
       </div>
       <div id="departBox" hidden>
         <div id="delayBox" hidden>
-          <div style="font-size:14px;font-weight:700;color:#92400e">อยู่ใน ER เกิน 2 ชม. (<span id="delayMins">0</span> นาที) · กรุณาเลือกขั้นตอนที่ล่าช้าก่อนจำหน่าย</div>
+          <div style="font-size:14px;font-weight:700;color:#92400e">อยู่ใน ER เกิน 2 ชม. (<span id="delayMins">0</span> นาที) · กรุณาเลือกสาเหตุก่อนจำหน่าย</div>
           <div id="delayChips" class="delay-chips"></div>
-          <input id="delayNote" maxlength="200" autocomplete="off" placeholder="รายละเอียดเพิ่มเติม (ไม่บังคับ ห้ามใส่ชื่อหรือ HN)" style="margin-top:8px;width:100%;max-width:460px;padding:8px 10px;border:1px solid #d97706;border-radius:8px;background:#fff;font-size:14px">
+          <input id="delayNote" maxlength="200" autocomplete="off" style="margin-top:8px;width:100%;max-width:460px;padding:8px 10px;border:1px solid #d97706;border-radius:8px;background:#fff;font-size:14px">
           <div id="delayErr" style="margin-top:6px;font-size:13px;font-weight:700;color:#b91c1c"></div>
         </div>
         <div id="departTitle" style="font-size:14px;font-weight:700">จำหน่ายออกจาก ER และคืนบัตรว่าง</div>
@@ -246,13 +247,15 @@ const QUALITY = {estimated:'เวลาประมาณการ', backfilled
 const LOCATIONS = {er:'ER', opd:'OPD', triage:'จุดคัดกรอง', registration:'ห้องบัตร', pharmacy:'ห้องยา'};
 const DISP_LABEL = {discharge:'กลับบ้าน (D/C)', admit:'Admit', refer:'Refer ส่งต่อ', opd:'OPD / อื่นๆ', lwbs:'กลับก่อนตรวจ', dead:'เสียชีวิต', other:'อื่นๆ'};
 const DELAY_REASONS = [
-  ['wait_doctor', 'รอแพทย์ตรวจ / ปรึกษาแพทย์'],
+  ['wait_doctor', 'รอแพทย์ตรวจ'],
   ['wait_lab_xray', 'รอผล Lab / X-ray / CT'],
   ['wait_observe', 'สังเกตอาการ / ให้ยา-สารน้ำ'],
   ['wait_bed', 'รอเตียง Admit'],
+  ['wait_refer_accept', 'รอปรึกษาแพทย์รับ Refer'],
   ['wait_refer', 'รอประสานงาน / รถ Refer'],
   ['wait_pharmacy', 'รอรับยา / การเงิน'],
   ['wait_relative', 'รอญาติ / รับกลับ'],
+  ['forgot_depart', 'ลืมกดจำหน่าย'],
   ['other', 'อื่นๆ']
 ];
 const ORIGINS = {walk_in:'มาเอง', opd:'OPD', other_unit:'หน่วยอื่น', other_hospital:'รพ.อื่น'};
@@ -267,13 +270,33 @@ $('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
 $('delayChips').append(...DELAY_REASONS.map(([code, lbl]) => {
   const b = document.createElement('button');
   b.type = 'button'; b.className = 'delay-chip'; b.dataset.code = code; b.textContent = lbl;
-  b.onclick = () => {
-    selectedDelay = code;
-    $('delayErr').textContent = '';
-    $('delayChips').querySelectorAll('.delay-chip').forEach(x => x.classList.toggle('sel', x.dataset.code === code));
-  };
+  b.onclick = () => { pickDelay(code); if (code === 'other') $('delayNote').focus(); };
   return b;
 }));
+
+function pickDelay(code) {
+  selectedDelay = code;
+  $('delayErr').textContent = '';
+  $('delayNote').placeholder = code === 'other' ? 'พิมพ์สั้นๆ ว่าติดอะไร (จำเป็น ห้ามใส่ชื่อหรือ HN)' : 'รายละเอียดเพิ่มเติม (ไม่บังคับ ห้ามใส่ชื่อหรือ HN)';
+  $('delayNote').required = code === 'other';
+  $('delayChips').querySelectorAll('.delay-chip').forEach(x => x.classList.toggle('sel', x.dataset.code === code));
+}
+
+// กติกาเดียวกับ er_delay_problem ในฐานข้อมูล ซึ่งเป็นตัวตัดสินจริง ตรงนี้ช่วยบอกก่อนส่ง
+function delayProblem() {
+  const note = $('delayNote').value;
+  if (!selectedDelay) return 'กรุณาเลือกสาเหตุด้านบนก่อนกดจำหน่าย';
+  if (selectedDelay === 'other' && !/[A-Za-zก-ฮ].*[A-Za-zก-ฮ]/.test(note)) return 'เลือก «อื่นๆ» ต้องพิมพ์รายละเอียดสั้นๆ ว่าติดอะไรก่อนกดจำหน่าย';
+  if (/[0-9๐-๙]{5}/.test(note)) return 'รายละเอียดมีเลขยาวคล้าย HN หรือเบอร์โทร กรุณาลบเลขออก';
+  return '';
+}
+
+function showDelayProblem(text) {
+  $('delayBox').hidden = false;
+  $('delayErr').textContent = text;
+  $('delayBox').scrollIntoView({block:'nearest'});
+  if (selectedDelay) $('delayNote').focus();
+}
 
 $('originChips').append(...Object.entries(ORIGINS).map(([code, lbl]) => {
   const b = document.createElement('button');
@@ -305,7 +328,7 @@ function clearDepartConfirm() {
 
 function clearBindBox() {
   bindState = {hn:null, vn:null};
-  selectedDelay = null;
+  pickDelay(null);
   pickedOrigin = null;
   $('originMsg').textContent = '';
   clearDepartConfirm();
@@ -316,8 +339,6 @@ function clearBindBox() {
   $('bindChk').checked = false;
   $('bindMsg').innerHTML = '';
   $('delayNote').value = '';
-  $('delayErr').textContent = '';
-  $('delayChips').querySelectorAll('.delay-chip').forEach(x => x.classList.remove('sel'));
 }
 
 function startTimer(seconds) {
@@ -1167,9 +1188,9 @@ async function submitDepart(card, disp, delayReason, delayNote, key, cardResult)
         key: 'er-undo-' + newKey()} // การจำหน่ายแต่ละครั้งมีรหัสยกเลิกของตัวเอง กดลองอีกครั้งใช้รหัสเดิม
     }, 15);
     loadLists();
-  } else if (r.outcome === 'DELAY_REASON_REQUIRED') {
+  } else if (['DELAY_REASON_REQUIRED', 'DELAY_NOTE_REQUIRED', 'DELAY_NOTE_NUMBER'].includes(r.outcome)) {
     show({mode:'card', card, showDepart:true, requireDelay:true, delayMins:r.er_los_minutes, keepFields:true}, 90);
-    $('delayErr').textContent = r.message || 'กรุณาเลือกสาเหตุที่อยู่ใน ER เกิน 2 ชม.';
+    showDelayProblem(r.message || 'กรุณาเลือกสาเหตุที่อยู่ใน ER เกิน 2 ชม.');
   } else {
     const retry = UNSURE.includes(r.outcome)
       ? () => submitDepart(card, disp, delayReason, delayNote, idem, cardResult)
@@ -1209,13 +1230,13 @@ $('departBox').onclick = e => {
   const disp = btn.dataset.disp;
   const enc = S.card.encounter;
   const losMin = Math.max(0, Math.round((Date.now() - new Date(enc.arrived_at).getTime()) / 60000));
-  if ((losMin >= 120 || !$('delayBox').hidden) && !selectedDelay) {
-    $('delayBox').hidden = false;
-    $('delayMins').textContent = losMin;
-    $('delayErr').textContent = 'กรุณาเลือกขั้นตอนที่ล่าช้าด้านบนก่อนกดจำหน่าย';
-    $('delayBox').scrollIntoView({block:'nearest'});
-    return;
+  const late = losMin >= 120 || !$('delayBox').hidden, wrong = late && delayProblem();
+  if (wrong) {
+    if ($('delayBox').hidden) $('delayMins').textContent = losMin;
+    clearDepartConfirm();
+    return showDelayProblem(wrong);
   }
+  $('delayErr').textContent = '';
   pendingDisp = disp;
   $('departBox').querySelectorAll('button[data-disp]').forEach(x => x.classList.toggle('sel', x === btn));
   $('departConfirmText').textContent = `ยืนยันจำหน่าย: ${DISP_LABEL[disp] || disp} ${S.card.by_case ? S.card.card_label : `และคืนบัตร ${S.card.card_label}`}?`;
@@ -1236,6 +1257,8 @@ $('btnDepartYes').onclick = () => {
   if (!pendingDisp || S.mode !== 'card' || !S.card || !S.card.encounter) return;
   const disp = pendingDisp;
   const card = S.card;
+  const wrong = !$('delayBox').hidden && delayProblem();   // เปลี่ยนสาเหตุหรือลบรายละเอียดหลังเปิดกล่องยืนยันแล้ว
+  if (wrong) return showDelayProblem(wrong);
   const delayReason = selectedDelay;
   const delayNote = $('delayNote').value.trim() || null;
   const cardResult = document.querySelector('[name=cardResult]:checked')?.value || null;
