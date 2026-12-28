@@ -102,6 +102,8 @@ export interface NotifyStore {
   appendNotificationLog(entry: NotificationLogEntry): Promise<void>;
   listNotificationLogs(): Promise<readonly NotificationLogEntry[]>;
 
+  /** Every acknowledgement of these incidents, oldest first. */
+  listAcknowledgements(incidentIds: readonly string[]): Promise<readonly Acknowledgement[]>;
   appendAcknowledgement(args: {
     readonly incidentId: string;
     readonly actorId: string;
@@ -132,6 +134,12 @@ const FINISHED_OUTBOX_STATES = ["ACCEPTED_BY_PROVIDER", "SIMULATED", "DEAD_LETTE
 
 const NOT_PAUSED: SendingControl = { paused: false, reason: null, changed_by: null, changed_at: null };
 const LOST_WORKER = "worker_lost_after_send_started";
+
+export interface Acknowledgement {
+  readonly incident_id: string;
+  readonly actor_id: string;
+  readonly created_at: string;
+}
 
 export interface PurgeCounts {
   readonly logs: number;
@@ -473,6 +481,13 @@ export class InMemoryNotifyStore implements NotifyStore {
 
   async listNotificationLogs(): Promise<readonly NotificationLogEntry[]> {
     return [...this.logs];
+  }
+
+  async listAcknowledgements(incidentIds: readonly string[]): Promise<readonly Acknowledgement[]> {
+    return this.acks
+      .filter((a) => incidentIds.includes(a.incidentId))
+      .map((a) => ({ incident_id: a.incidentId, actor_id: a.actorId, created_at: a.createdAt }))
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   }
 
   async appendAcknowledgement(args: {
@@ -1038,6 +1053,15 @@ export class PostgresNotifyStore implements NotifyStore {
   async listNotificationLogs(): Promise<readonly NotificationLogEntry[]> {
     const res = await this.q<NotificationLogEntry & QueryResultRow>(
       "SELECT outbox_id, attempt_no, outcome, provider_ref, error_category, attempted_at FROM notify.notification_logs ORDER BY attempted_at DESC LIMIT 200",
+    );
+    return res.rows;
+  }
+
+  async listAcknowledgements(incidentIds: readonly string[]): Promise<readonly Acknowledgement[]> {
+    if (incidentIds.length === 0) return [];
+    const res = await this.q<Acknowledgement & QueryResultRow>(
+      "SELECT incident_id, actor_id, created_at FROM notify.alert_acknowledgements WHERE incident_id = ANY($1::uuid[]) ORDER BY created_at, id",
+      [incidentIds],
     );
     return res.rows;
   }

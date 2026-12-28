@@ -11,6 +11,8 @@ export interface SandboxWebhookAdapterConfig {
   /** อนุญาต http:// ไปเครื่องช่วยส่ง (nyflow-relay) ในวง LAN ส่วนตัว 10/8, 172.16/12, 192.168/16 */
   readonly allowLanHttp?: boolean | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
+  /** Lets the relay add the "รับทราบ" button to alarms that are still open. */
+  readonly lineAck?: boolean | undefined;
 }
 
 export function isPrivateLanIPv4(hostname: string): boolean {
@@ -29,12 +31,12 @@ export function endpointAllowed(url: URL, allow: { readonly allowLocalHttp?: boo
   return Boolean((allow.allowLocalHttp && isLocal) || (allow.allowLanHttp && isPrivateLanIPv4(url.hostname)));
 }
 
-/** nyflow-relay takes messages at /send and signs of life at /heartbeat; any other address is not a relay. */
-export function relayHeartbeatUrl(sendUrl: string | undefined, allow: Parameters<typeof endpointAllowed>[1]): string | null {
+/** nyflow-relay takes messages at /send, signs of life at /heartbeat and hands over button presses at /acks; any other address is not a relay. */
+export function relayHeartbeatUrl(sendUrl: string | undefined, allow: Parameters<typeof endpointAllowed>[1], path = "/heartbeat"): string | null {
   if (!sendUrl || !URL.canParse(sendUrl)) return null;
   const url = new URL(sendUrl);
   if (!url.pathname.endsWith("/send") || !endpointAllowed(url, allow)) return null;
-  url.pathname = url.pathname.replace(/\/send$/, "/heartbeat");
+  url.pathname = url.pathname.replace(/\/send$/, path);
   url.search = "";
   return url.href;
 }
@@ -109,6 +111,7 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
       return { kind: "rejected", errorCategory: "sandbox_destination_mismatch" };
     }
 
+    const incident = this.config.lineAck ? await this.config.store.getIncidentById(args.payload.incident_id) : null;
     const headers: Record<string, string> = {
       "content-type": "application/json; charset=utf-8",
       "idempotency-key": args.idempotencyKey,
@@ -131,6 +134,7 @@ export class SandboxWebhookAdapter implements ProviderAdapter {
           event_type: args.payload.event_type,
           text: args.payload.text,
           ...(args.payload.flex ? { flex: args.payload.flex } : {}),
+          ...(incident && incident.state !== "RESOLVED" ? { ack_scope: incident.scope } : {}),
         }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
