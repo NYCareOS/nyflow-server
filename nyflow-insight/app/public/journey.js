@@ -81,7 +81,7 @@ const drRecordHTML = c => c.drRecord ? `<p><strong>บันทึกของ�
 const STAMP_COLS = [["dr", "ตรงกับแพทย์"], ["nr", "ตรงกับพยาบาล"], ["both", "ตรงทั้งคู่"], ["neither", "ไม่ตรงกับใคร"], ["noTime", "ไม่มีเวลาตรวจเสร็จ"]];
 const ESI_LABEL = { "ESI-1": "ESI 1 (แดง)", "ESI-2": "ESI 2 (ส้ม)", "ESI-3": "ESI 3 (เหลือง)", "ESI-4": "ESI 4 (เขียว)", "ESI-5": "ESI 5 (ขาว)", unassigned: "ยังไม่ระบุระดับ" };
 const DISP_LABEL = { discharge: "กลับบ้าน", admit: "นอน รพ.", refer: "ส่งต่อ", opd: "ส่งต่อ OPD", lwbs: "ออกก่อนตรวจ (LWBS)", dead: "เสียชีวิต", other: "อื่น ๆ", open: "ยังอยู่ใน ER" };
-const DELAY_LABEL = { wait_doctor: "รอแพทย์", wait_lab_xray: "รอผลแล็บ/เอกซเรย์", wait_observe: "รอสังเกตอาการ", wait_bed: "รอเตียง/หอผู้ป่วย", wait_refer: "รอส่งต่อ", wait_pharmacy: "รอรับยา", wait_relative: "รอญาติ/รับกลับ", other: "อื่น ๆ" };
+const DELAY_LABEL = { wait_doctor: "รอแพทย์ตรวจ", wait_lab_xray: "รอผลแล็บ/เอกซเรย์", wait_observe: "รอสังเกตอาการ", wait_bed: "รอเตียง/หอผู้ป่วย", wait_refer_accept: "รอปรึกษาแพทย์รับ Refer", wait_refer: "รอประสานงาน/รถ Refer", wait_pharmacy: "รอรับยา", wait_relative: "รอญาติ/รับกลับ", forgot_depart: "ลืมกดจำหน่าย", other: "อื่น ๆ" };
 
 function erLinkOf() {
   if (scope === "custom") return CUSTOM?.erLink || null;

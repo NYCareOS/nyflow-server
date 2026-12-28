@@ -267,6 +267,35 @@ check("zero PII in /api/er/summary", "000012345" not in sum_str and "VN691220001
 code, sum_csv = req("/api/er/summary.csv?shift=all")
 check("/api/er/summary.csv downloads with UTF-8 BOM and delay reason", code == 200 and sum_csv.startswith("\ufeff") and "รอเตียง Admit" in sum_csv)
 
+# 14a. ลืมกดจำหน่าย ต้องนับแยกจาก อื่นๆ ทั้งในสรุปและ CSV
+def delays():
+    return {x["code"]: x["count"] for x in req("/api/er/summary?shift=all")[1]["delay_reasons"]}
+
+
+uid_f = "F" + uuid.uuid4().hex[:7].upper()
+req("/api/cards/register", {"uid": uid_f, "label": "LATE-" + uid_f})
+rec_f = req("/api/triage/record", {"workstation_id": WS, "card_uid": uid_f, "esi": 3, "idempotency_key": uuid.uuid4().hex})[1]
+sql(f"update app.encounter set arrived_at = now() - interval '130 minutes' where id = '{rec_f['encounter_id']}'")
+late = {"workstation_id": WS, "card_uid": uid_f, "disposition": "discharge", "expected_encounter_id": rec_f["encounter_id"]}
+before = delays()
+r = req("/api/triage/depart", {**late, "delay_reason": "other", "idempotency_key": uuid.uuid4().hex})[1]
+check("other without a detail is refused", r["outcome"] == "DELAY_NOTE_REQUIRED" and delays() == before, r)
+r = req("/api/triage/depart", {**late, "delay_reason": "forgot_depart", "idempotency_key": uuid.uuid4().hex})[1]
+check("forgot to press is saved and counted on its own", r["ok"] and delays() == {**before, "forgot_depart": before.get("forgot_depart", 0) + 1}, (r, before, delays()))
+check("CSV shows forgot to press", "สาเหตุเกิน 2 ชม.: ลืมกดจำหน่าย" in req("/api/er/summary.csv?shift=all")[1])
+
+# รอแพทย์ตรวจ กับ รอปรึกษาแพทย์รับ Refer ต้องนับคนละบรรทัด
+for reason, label in (("wait_doctor", "รอแพทย์ตรวจ"), ("wait_refer_accept", "รอปรึกษาแพทย์รับ Refer")):
+    uid_w = "C" + uuid.uuid4().hex[:7].upper()
+    req("/api/cards/register", {"uid": uid_w, "label": "WAIT-" + uid_w})
+    rec_w = req("/api/triage/record", {"workstation_id": WS, "card_uid": uid_w, "esi": 3, "idempotency_key": uuid.uuid4().hex})[1]
+    sql(f"update app.encounter set arrived_at = now() - interval '130 minutes' where id = '{rec_w['encounter_id']}'")
+    before = delays()
+    r = req("/api/triage/depart", {"workstation_id": WS, "card_uid": uid_w, "disposition": "refer", "expected_encounter_id": rec_w["encounter_id"],
+                                   "delay_reason": reason, "idempotency_key": uuid.uuid4().hex})[1]
+    check(f"{reason} is counted on its own", r["ok"] and delays() == {**before, reason: before.get(reason, 0) + 1}, (r, before, delays()))
+    check(f"CSV shows {reason}", f'"สาเหตุเกิน 2 ชม.: {label}"' in req("/api/er/summary.csv?shift=all")[1])
+
 # 14b. กลับก่อนตรวจ และ เสียชีวิต ต้องนับแยกจาก OPD ทั้งในสรุปและ CSV
 def csv_value(text, label):
     return next((int(line.split('","')[1].strip('"')) for line in text.splitlines() if line.startswith(f'"{label}"')), None)

@@ -9,7 +9,7 @@ export const DISPOSITIONS = ["discharge", "admit", "refer", "opd", "lwbs", "dead
 export const ORIGINS = ["walk_in", "opd", "other_unit", "other_hospital", "unspecified"];
 export const DELAY_REASONS = [
   "wait_doctor", "wait_lab_xray", "wait_observe", "wait_bed",
-  "wait_refer", "wait_pharmacy", "wait_relative", "other",
+  "wait_refer_accept", "wait_refer", "wait_pharmacy", "wait_relative", "forgot_depart", "other",
 ];
 export const ER_LINK_WORDS = new Set([...ESIS, ...DISPOSITIONS, ...ORIGINS, ...DELAY_REASONS]);
 

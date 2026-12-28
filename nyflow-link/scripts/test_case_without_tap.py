@@ -202,6 +202,28 @@ check("unknown delay reason refused", depart(n4, delay_reason="nope")["outcome"]
 check("over 2 h asks for the delay reason", depart(n4)["outcome"] == "DELAY_REASON_REQUIRED" and depart(n4, delay_reason="wait_lab_xray")["ok"])
 sql(f"update app.encounter set departed_at=now()-interval '16 minutes' where id='{n4}'")
 check("undo after 15 min refused", undo(n4)["outcome"] == "UNDO_EXPIRED")
+# อยู่เกิน 2 ชั่วโมง: "อื่นๆ" ต้องมีรายละเอียด และ "ลืมกดจำหน่าย" เป็นเหตุผลของตัวเอง
+for kind, make, kw in (("no card", lambda: no_card(3)["encounter_id"], {}), ("card", lambda: new_case()[1], {"card_result": "returned"})):
+    a, b = make(), make()
+    sql(f"update app.encounter set arrived_at=now()-interval '3 hours' where id in ('{a}','{b}')")
+    for note in (None, "", " . ", "-", "ก"):
+        r = depart(a, delay_reason="other", note=note, **kw)
+        check(f"{kind}: other with note {note!r} refused, case stays open", r["outcome"] == "DELAY_NOTE_REQUIRED" and r["er_los_minutes"] >= 180 and a in open_ids(), r)
+    for note in ("HN 000012345", "โทร ๐๘๑๒๓๔๕"):
+        r = depart(a, delay_reason="wait_bed", note=note, **kw)
+        check(f"{kind}: long number in the note refused and not stored", r["outcome"] == "DELAY_NOTE_NUMBER" and a in open_ids()
+              and sql(f"select count(*) from app.encounter_event where encounter_id='{a}' and note like '%{note}%'") == "0", r)
+    ctx, k = case(a), key()
+    r = depart(a, ctx, delay_reason="other", note="รอล่าม 2 รอบ", idempotency_key=k, **kw)
+    check(f"{kind}: other with a detail is saved", r["ok"] and sql(f"select delay_reason||'|'||delay_note from app.encounter where id='{a}'") == "other|รอล่าม 2 รอบ"
+          and sql(f"select count(*) from app.encounter_event where encounter_id='{a}' and note like '%รอล่าม 2 รอบ%'") == "1", r)
+    check(f"{kind}: retry replays", depart(a, ctx, delay_reason="other", note="รอล่าม 2 รอบ", idempotency_key=k, **kw).get("replayed"))
+    c = make()
+    sql(f"update app.encounter set arrived_at=now()-interval '3 hours' where id='{c}'")
+    r = depart(c, delay_reason="wait_refer_accept", **kw)
+    check(f"{kind}: waiting for a doctor to accept the refer is its own reason", r["ok"] and sql(f"select delay_reason from app.encounter where id='{c}'") == "wait_refer_accept", r)
+    r = depart(b, delay_reason="forgot_depart", **kw)
+    check(f"{kind}: forgot to press needs no detail", r["ok"] and r["delay_reason"] == "forgot_depart", r)
 
 # 5 พร้อมกัน
 _, e5 = new_case()

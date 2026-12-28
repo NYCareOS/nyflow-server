@@ -678,13 +678,15 @@ STAFF_JS = (Path(__file__).parent / "staff.js").read_bytes()
 
 ORIGIN_LABELS = {"walk_in": "มาเอง", "opd": "OPD", "other_unit": "หน่วยอื่น", "other_hospital": "รพ.อื่น", "unspecified": "ไม่ได้ระบุ"}
 DELAY_LABELS = {
-    "wait_doctor": "รอแพทย์ตรวจ / ปรึกษาแพทย์",
+    "wait_doctor": "รอแพทย์ตรวจ",
     "wait_lab_xray": "รอผล Lab / X-ray / CT",
     "wait_observe": "สังเกตอาการ / ให้ยา-สารน้ำ",
     "wait_bed": "รอเตียง Admit",
+    "wait_refer_accept": "รอปรึกษาแพทย์รับ Refer",
     "wait_refer": "รอประสานงาน / รถ Refer",
     "wait_pharmacy": "รอรับยา / การเงิน",
     "wait_relative": "รอญาติ / รับกลับ",
+    "forgot_depart": "ลืมกดจำหน่าย",
     "other": "อื่นๆ",
 }
 
@@ -1633,9 +1635,11 @@ select jsonb_build_object(
     'wait_lab_xray', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_lab_xray'),
     'wait_observe', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_observe'),
     'wait_bed', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_bed'),
+    'wait_refer_accept', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_refer_accept'),
     'wait_refer', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_refer'),
     'wait_pharmacy', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_pharmacy'),
     'wait_relative', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'wait_relative'),
+    'forgot_depart', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'forgot_depart'),
     'other', (select count(*)::int from valid_los where raw_los_min >= 120 and delay_reason = 'other')
   )
 )
