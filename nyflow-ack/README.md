@@ -44,7 +44,7 @@ Notify <--LAN-- เครื่องช่วยส่ง <--มาดึงเ
    ```
    หลัง deploy อาจขึ้น `not_configured` อยู่ครู่หนึ่ง รอ 1 นาทีแล้วลองใหม่
 6. **เครื่องช่วยส่ง:** ใช้ nyflow-relay 0.4.0 ใส่ `ACK_URL`, `ACK_LIFF_ID` และ `ACK_SECRET` (ค่าเดียวกับข้อ 5) ใน `relay.env` แล้วเปิดโปรแกรมใหม่ เปิดไฟร์วอลล์ขาออก TCP 443 ไปที่อยู่จากข้อ 2
-7. **เครื่อง NYFlow:** ตั้ง `NOTIFY_LINE_ACK=true` ใน `.env` แล้วรัน `docker compose --profile notify up -d notify`
+7. **เครื่อง NYFlow:** `NOTIFY_LINE_ACK` เปิดเป็นค่าเริ่มต้น ถ้าใน `.env` เป็น `false` ให้แก้เป็น `true` แล้วรัน `docker compose --profile notify up -d notify`
 
 ทำข้อ 6 ก่อนข้อ 7
 

@@ -170,7 +170,7 @@ services:
       SANDBOX_WEBHOOK_URL: ${NOTIFY_RELAY_URL:-}
       SANDBOX_WEBHOOK_TOKEN: ${NOTIFY_RELAY_TOKEN:-}
       SANDBOX_ALLOW_LAN_HTTP: ${NOTIFY_RELAY_ALLOW_LAN_HTTP:-false}
-      NOTIFY_LINE_ACK: ${NOTIFY_LINE_ACK:-false}
+      NOTIFY_LINE_ACK: ${NOTIFY_LINE_ACK:-true}
     ports: ["127.0.0.1:${NOTIFY_PORT:-8095}:8095"]
     healthcheck:
       test: ["CMD","node","-e","fetch('http://127.0.0.1:8095/health').then(r=>process.exit(r.ok?0:1))"]
