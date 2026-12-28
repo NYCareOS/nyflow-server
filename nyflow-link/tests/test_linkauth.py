@@ -1,4 +1,5 @@
 """Run: python3 -I -m unittest discover -s nyflow-link/tests (from the repo root)."""
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -35,6 +36,23 @@ class LinkAuthTest(unittest.TestCase):
         self.assertEqual(linkauth.required_point("/api/bind"), "reg")
         self.assertEqual(linkauth.required_point("/api/cards/toggle"), "any")
         self.assertIsNone(linkauth.required_point("/api/tap"))
+
+    def test_er_searches_hn_but_cannot_use_the_registration_desk(self):
+        self.assertEqual(linkauth.required_point("/api/lookup"), "any", "both points search HN, never without a code")
+        for path in ("/", "/api/bind", "/api/correct"):
+            self.assertEqual(linkauth.required_point(path), "reg", path)
+
+    def test_every_request_of_a_page_is_open_to_its_point(self):
+        app = Path(linkauth.__file__).parent
+        calls = {"er": [re.findall(r"""['"`](/api/[\w/-]+)""", (app / f).read_text(encoding="utf-8"))
+                        for f in ("triage.html", "summary.html", "staff.html")],
+                 # the registration page is a string inside server.py: its own calls are the fetch() ones
+                 "reg": [re.findall(r"fetch\('(/api/[\w/-]+)", (app / "server.py").read_text(encoding="utf-8"))]}
+        for point, pages in calls.items():
+            for paths in pages:
+                self.assertTrue(paths, "no request found: the pattern no longer fits the page")
+                blocked = sorted({p for p in paths if linkauth.required_point(p) not in (None, "any", point)})
+                self.assertEqual(blocked, [], f"{point} page calls what its own code cannot open")
 
     def test_cookie_cannot_be_forged_or_reused_after_expiry(self):
         good = self.cookie("reg")

@@ -34,6 +34,8 @@ GUARDS = [
     ("PIN reset cuts off", "PIN reset ends the login", S, '            self._revoke(conn, row[0])\n            self._audit(conn, "pin_reset"', '            self._audit(conn, "pin_reset"'),
     ("refused writes are logged", "refused write is logged", V, 'STAFF.denied("write_denied", None, ws, ip, path)', "pass"),
     ("registration desk kept out of the ER login", "registration desk cannot use the ER login", L, '"/api/er/", "/api/staff/")', '"/api/er/")'),
+    ("ER can search HN", "ER point code searches HN", L, 'in ANY_POINT:\n        return "any"', 'in ANY_POINT:\n        return "reg" if path == "/api/lookup" else "any"'),
+    ("registration commands kept out of the ER code", "ER point code is still refused at /api/bind", L, 'REG_PATHS = {"/", "/api/bind", "/api/correct"}', 'REG_PATHS = {"/"}'),
     # The rest run in shift mode (LINK_STAFF_SHIFT=true).
     ("shift: none (all guards on)", None, V, "", ""),
     ("shift: ends with the shift", "the end of the shift ends the login", S, "and x.expires_at > clock_timestamp()", ""),

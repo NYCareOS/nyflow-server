@@ -1053,7 +1053,7 @@ async function doInlineLookup() {
   if (!r.ok) {
     $('bindVisits').innerHTML = '';
     $('bindVerify').hidden = true;
-    $('bindMsg').innerHTML = `<span class="tag err">${esc(r.error || r.message || 'รูปแบบ HN ไม่ถูกต้อง')}</span>`;
+    $('bindMsg').innerHTML = `<span class="tag err">${esc(r.message || (r.error === 'invalid_hn' ? 'รูปแบบ HN ไม่ถูกต้อง' : 'ค้นหาไม่สำเร็จ กรุณาลองใหม่'))}</span>`;
     return;
   }
   bindState = {hn: r.hn, vn: null};

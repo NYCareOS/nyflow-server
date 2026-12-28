@@ -163,6 +163,12 @@ forged = Browser(); forged.cookies["nys"] = "x" * 43; forged.id = A.id
 check("made-up token refused", forged.write(NOCARD, {"esi": 2})[0] == 401)
 check("no point code: refused before the person is checked", Browser(None).req("/api/staff/login", {"code": code_a, "pin": "482913"})[0] == 401)
 reg_desk = Browser("33334444")
+for who, desk in (("ER", nobody), ("registration", reg_desk)):
+    code, found = desk.req("/api/lookup", {"hn": "999999999999"})
+    check(f"{who} point code searches HN without a person", code == 200 and found["ok"] and found["count"] == 0, (code, found))
+check("no point code: no HN search", Browser(None).req("/api/lookup", {"hn": "999999999999"})[0] == 401)
+for path in ("/api/bind", "/api/correct"):
+    check(f"ER point code is still refused at {path}", nobody.req(path, {})[1].get("error") == "wrong_point")
 check("registration desk cannot use the ER login", reg_desk.req("/api/staff/login", {"code": code_a, "pin": "482913"})[0] == 403)
 check("registration desk still works on its point code", reg_desk.req("/api/staff/me")[1]["required"] is False
       and reg_desk.req("/api/cards/register", {"uid": "E" + uuid.uuid4().hex[:7].upper(), "label": "RG-" + uuid.uuid4().hex[:6]})[1]["ok"])
