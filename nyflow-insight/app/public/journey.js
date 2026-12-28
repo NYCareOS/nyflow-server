@@ -76,8 +76,10 @@ function bnFlags(c) {
 const ER_TAG = '<span class="pill warn">อาจรวมเวลาตรวจรักษา</span>';
 const ER_TIME_WARNING = "เวลา ER อ้างอิงจากเวลาที่บันทึกใน HiWin ซึ่งอาจรวมระยะเวลาตรวจรักษาและการบันทึกย้อนหลัง จึงไม่ควรใช้ประเมินระยะเวลารอพบแพทย์โดยตรง";
 const ER_NOTE = `<div class="msg warn">${ER_TIME_WARNING}</div>`;
+// เวลานี้ของ ER ยังไม่ยืนยันว่าใครเป็นผู้บันทึก จึงห้ามเรียกว่าเวลาของแพทย์
+const finName = c => c?.erRetrospective ? "บันทึกตรวจเสร็จ" : "แพทย์ตรวจเสร็จ";
 // ผลสัปดาห์ที่เผยแพร่ก่อนมีช่องนี้ไม่ถูกคิดใหม่ จึงไม่มีจำนวนให้แสดง
-const drRecordHTML = c => c.drRecord ? `<p><strong>บันทึกของแพทย์ใน HiWin:</strong> มี ${cnt(c.drRecord.yes)} · ไม่มี ${cnt(c.drRecord.no)}<br><span class="mut">นับเฉพาะบันทึกในวันที่ลงทะเบียน กลุ่มที่ไม่มีบันทึกยังไม่ทราบว่าใครเป็นผู้บันทึกเวลา "แพทย์ตรวจเสร็จ"</span></p>` : "";
+const drRecordHTML = c => c.drRecord ? `<p><strong>บันทึกของแพทย์ใน HiWin:</strong> มี ${cnt(c.drRecord.yes)} · ไม่มี ${cnt(c.drRecord.no)}<br><span class="mut">นับเฉพาะบันทึกในวันที่ลงทะเบียน กลุ่มที่ไม่มีบันทึกยังไม่ทราบว่าใครเป็นผู้บันทึกเวลา "ตรวจเสร็จ"</span></p>` : "";
 const STAMP_COLS = [["dr", "ตรงกับแพทย์"], ["nr", "ตรงกับพยาบาล"], ["both", "ตรงทั้งคู่"], ["neither", "ไม่ตรงกับใคร"], ["noTime", "ไม่มีเวลาตรวจเสร็จ"]];
 const ESI_LABEL = { "ESI-1": "ESI 1 (แดง)", "ESI-2": "ESI 2 (ส้ม)", "ESI-3": "ESI 3 (เหลือง)", "ESI-4": "ESI 4 (เขียว)", "ESI-5": "ESI 5 (ขาว)", unassigned: "ยังไม่ระบุระดับ" };
 const DISP_LABEL = { discharge: "กลับบ้าน", admit: "นอน รพ.", refer: "ส่งต่อ", opd: "ส่งต่อ OPD", lwbs: "ออกก่อนตรวจ (LWBS)", dead: "เสียชีวิต", other: "อื่น ๆ", open: "ยังอยู่ใน ER" };
@@ -177,7 +179,7 @@ function stampHTML(c, caps) {
 const unitName = c => `<strong>${c.label}</strong>${c.erRetrospective ? ` ${ER_TAG}` : ""}`;
 
 // ช่วงที่รอนานสุด เทียบเฉพาะช่วงที่วัดตรงได้ ไม่เอาค่ากลางสองตัวมาลบกัน
-const longestOf = c => [["ลงทะเบียน → ซักประวัติ", c?.overall?.regToHx?.med], ["ซักประวัติ → แพทย์ตรวจเสร็จ", c?.overall?.hxToDr?.med]]
+const longestOf = c => [["ลงทะเบียน → ซักประวัติ", c?.overall?.regToHx?.med], [`ซักประวัติ → ${finName(c)}`, c?.overall?.hxToDr?.med]]
   .filter(x => x[1] != null).sort((a, b) => b[1] - a[1])[0] || null;
 
 function worstOf(J) {
@@ -286,12 +288,12 @@ function stepsHTML(c, caps = null) {
   const mark = (name, hot, extra = "", st = null) => [top === name ? '<span class="pill navy">นานสุด</span>' : "", hot ? '<span class="pill bad">จุดติดตาม</span>' : "", fewTag(st).trim(), extra].filter(Boolean).join(" ");
   const row = (ic, name, st, opt, note, none = noStat(c.n)) => `<tr><th scope="row"><span class="step">${icons(ic)}<span>${name}</span></span></th><td>${st?.med != null ? `<strong>${mins(st.med)}</strong>` : `<span class="mut">${none}</span>`}</td><td class="axc">${axis(st, max, opt)}</td><td data-l="8 ใน 10 ไม่เกิน">${st?.p80 != null ? mins(st.p80) : "—"}</td><td class="l">${note}</td></tr>`;
   const cls = calm(c) ? "grey" : "";
-  const S1 = "ลงทะเบียน → ซักประวัติ", S2 = "ซักประวัติ → แพทย์ตรวจเสร็จ";
-  const drSumLabel = caps && caps.hasTimeCols === false ? "ถึงบันทึกแรก (โหมดสิทธิ์พื้นฐาน)" : "ถึงแพทย์ตรวจเสร็จ";
+  const S1 = "ลงทะเบียน → ซักประวัติ", S2 = `ซักประวัติ → ${finName(c)}`;
+  const drSumLabel = caps && caps.hasTimeCols === false ? "ถึงบันทึกแรก (โหมดสิทธิ์พื้นฐาน)" : `ถึง${finName(c)}`;
   return `<div class="scroll" tabindex="0" role="region" aria-label="เวลารอรายช่วง ${c.label}"><table class="waits"><thead><tr><th scope="col">ช่วง</th><th scope="col">ค่ากลาง</th><th scope="col" class="axc">${axHead(max)}</th><th scope="col">8 ใน 10 ไม่เกิน</th><th scope="col" class="l">หมายเหตุ</th></tr></thead>
     <tbody><tr class="grp"><th colspan="5" scope="rowgroup">รอแต่ละช่วง</th></tr>
     ${row(["hx"], S1, o.regToHx, { line: false, cls }, mark(S1, false, "", o.regToHx))}
-    ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot, "รวมเวลาที่แพทย์ตรวจ", o.hxToDr))}
+    ${row(["dr"], S2, o.hxToDr, { line: false, cls: cls || (stepHot ? "hot" : "") }, mark(S2, stepHot, er ? "รวมเวลาตรวจรักษา ยังไม่ยืนยันว่าใครบันทึก" : "รวมเวลาที่แพทย์ตรวจ", o.hxToDr))}
     </tbody><tbody><tr class="grp"><th colspan="5" scope="rowgroup">เฉพาะคนส่งตรวจ <small>ซ้อนกับช่วงด้านบนได้ จึงไม่ควรเอามาบวกกัน</small></th></tr>
     ${row(["lab"], "รับสิ่งส่งตรวจ → ผลแล็บออก", lab, { line: false, cls: cls || (labSlow ? "hot" : "") }, mark("", labSlow, fast?.pct ? `ไม่นับรายการที่ไม่ถึง 5 นาที (${passTxt(fast)})` : "นับเฉพาะ 5 นาทีขึ้นไป", lab), noStat(c.lab.total))}
     ${er ? "" : row(["lab", "dr"], "ผลแล็บออก → แพทย์ตรวจเสร็จ", post, { line: false, cls: cls || (postLabSlow ? "hot" : "") }, mark("", postLabSlow, "คนสั่งแล็บอย่างเดียว", only("lab_only")?.dxAtToDr), noStat(only("lab_only")?.n))}
@@ -333,7 +335,7 @@ function drawSankey(c) {
   nodes.push(`<text x="${leftX + 12}" y="94" fill="#9ad8d5" font-size="12.5" font-weight="700">ลงทะเบียน (vstdttm)</text>`);
   nodes.push(`<text x="${leftX + 12}" y="124" fill="#ffffff" font-size="${rough ? 18 : 22}" font-weight="700">${cnt(fl.total)}</text>`);
   nodes.push(`<text x="${leftX + 12}" y="150" fill="#cbd5e1" font-size="11.5">มีเวลาซักประวัติ: ${passTxt(c.overall.hxCov)}</text>`);
-  nodes.push(`<text x="${leftX + 12}" y="170" fill="#cbd5e1" font-size="11.5">มีเวลาแพทย์ตรวจเสร็จ: ${passTxt(c.overall.drCov)}</text>`);
+  nodes.push(`<text x="${leftX + 12}" y="170" fill="#cbd5e1" font-size="11.5">มีเวลา${finName(c)}: ${passTxt(c.overall.drCov)}</text>`);
 
   routes.forEach(([rid, label, color], i) => {
     const val = fl.routes[rid] ?? 0;
@@ -365,25 +367,25 @@ function drawSankey(c) {
 
   const rows = `<div class="route-rows"><p class="mut">ลงทะเบียน ${cnt(fl.total)} · ถึงห้องยา ${share(fl.rxTotal)}</p>
     <ul>${routes.map(([rid, label, color]) => { const n = fl.routes[rid] ?? 0; return `<li><span>${label}</span><b>${share(n)}</b><i class="route-bar" aria-hidden="true">${n > 0 && total ? `<i style="width:${Math.max(1, Math.round(100 * n / total))}%;background:${color}"></i>` : ""}</i><small>ถึงห้องยา ${cnt(fl.rxByRoute[rid] ?? 0)}</small></li>`; }).join("")}</ul>
-    <p class="mut">สถานะจำหน่าย: ${outRows.map(([k, lbl]) => `${lbl} ${cnt(fl.outcomes[k])}`).join(" · ") || "ยังไม่มีข้อมูล"}<br>มีเวลาซักประวัติ ${passTxt(c.overall.hxCov)} · มีเวลาแพทย์ตรวจเสร็จ ${passTxt(c.overall.drCov)}</p></div>`;
+    <p class="mut">สถานะจำหน่าย: ${outRows.map(([k, lbl]) => `${lbl} ${cnt(fl.outcomes[k])}`).join(" · ") || "ยังไม่มีข้อมูล"}<br>มีเวลาซักประวัติ ${passTxt(c.overall.hxCov)} · มีเวลา${finName(c)} ${passTxt(c.overall.drCov)}</p></div>`;
   return `<div class="sankey-wrap route-map"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="แผนภาพเส้นทางผู้ป่วย">${paths.join("")}${nodes.join("")}</svg></div>${rows}`;
 }
 
 // ช่องเป็นชื่อจุดบริการ เวลาอยู่บนลูกศร และทุกป้ายบอกว่านับจากไหนถึงไหน เพราะบางค่าเป็นของทุกคน บางค่าเฉพาะคนส่งตรวจ
 function stationLegs(c) {
   const { stepHot, sumHot, labSlow, postLabSlow } = bnFlags(c), o = c.overall, er = c.erRetrospective, recv = recvOf();
-  const only = id => c.routes?.find(r => r.id === id), xrOnly = only("xr_only");
+  const only = id => c.routes?.find(r => r.id === id), xrOnly = only("xr_only"), fin = er ? finName(c) : "ตรวจเสร็จ";
   const leg = (st, n, sub, hot = false) => ({ main: st?.med != null ? mins(st.med) : noStat(n), sub, p80: st?.p80 != null ? `8 ใน 10 ≤${mins(st.p80)}` : "", hot });
   const after = (st, n, sub, hot) => er ? { main: "ไม่แสดง", sub: "เวลา ER อาจรวมเวลาตรวจรักษา", p80: "", hot: false } : leg(st, n, sub, hot);
   return {
     hx: leg(o.regToHx, c.n, "ลงทะเบียนถึงซักประวัติ"),
-    dr: leg(o.hxToDr, c.n, "ซักประวัติถึงตรวจเสร็จ (ทุกคน)", stepHot),
+    dr: leg(o.hxToDr, c.n, `ซักประวัติถึง${fin} (ทุกคน)`, stepHot),
     lab: leg(c.lab.geFive, c.lab.total, "รับสิ่งส่งตรวจถึงผลออก", labSlow),
     labDr: after({ med: c.bottlenecks?.postLabMed, p80: c.bottlenecks?.postLabP80 }, only("lab_only")?.n, "ผลออกถึงตรวจเสร็จ", postLabSlow),
     xr: leg(c.xr.stats, c.xr.total, "สั่งเอกซเรย์ถึงถ่ายภาพ"),
     xrDr: after(xrOnly?.dxAtToDr, xrOnly?.n, "ถ่ายภาพถึงตรวจเสร็จ"),
     rx: { main: recvTxt(recv), sub: recv ? "รับยาใน 120 นาที" : "เวลารับยาจริง", p80: recv ? `ทั้ง รพ. ${cnt(recv.n)}` : "", hot: false },
-    sum: leg(o.regToDr, c.n, "นับรวม ลงทะเบียนถึงตรวจเสร็จ", sumHot),
+    sum: leg(o.regToDr, c.n, `นับรวม ลงทะเบียนถึง${fin}`, sumHot),
   };
 }
 
@@ -715,7 +717,7 @@ function hospRows(J) {
     add(unit, "รับบริการ", VAL.count(c.n), "ครั้ง", "จำนวนครั้งที่ลงทะเบียน");
     if (all) continue;
     const warn = c.erRetrospective ? NOTES[1] : c.id === "z0200" || c.id === "other" ? NOTES[2] : "";
-    for (const [k, st, n] of [["ลงทะเบียนถึงห้องยา", o.regToRx, c.flow.rxTotal], ["ลงทะเบียนถึงซักประวัติ", o.regToHx, c.n], ["ซักประวัติถึงแพทย์ตรวจเสร็จ", o.hxToDr, c.n]])
+    for (const [k, st, n] of [["ลงทะเบียนถึงห้องยา", o.regToRx, c.flow.rxTotal], ["ลงทะเบียนถึงซักประวัติ", o.regToHx, c.n], [`ซักประวัติถึง${finName(c)}`, o.hxToDr, c.n]])
       for (const [q, v, d] of [["ค่ากลาง", st.med, D1], ["8 ใน 10 ไม่เกิน", st.p80, D2]]) add(unit, `${k} (${q})`, VAL.time(v, n), "นาที", k === "ลงทะเบียนถึงห้องยา" ? `${D3} · ${d}` : d, [k === "ลงทะเบียนถึงห้องยา" ? late : "", warn].filter(Boolean).join(" · "));
     add(unit, "ถึงห้องยาใน 120 นาที", c.erRetrospective ? ["", "ไม่ใช้กับหน่วยนี้"] : VAL.share(o.rx120), "%", D3, [late, c.erRetrospective ? "ER ใช้เกณฑ์ของ ER" : warn].filter(Boolean).join(" · "));
   }
@@ -955,7 +957,7 @@ function draw() {
     const qualityCard = isFull ? `<div class="card">
         <div class="head"><h2>แยกสาเหตุที่ไม่มีเวลาตรวจ (โหมดเลขเต็ม)</h2><span class="pill plain">ครบ / ไม่บันทึก / ติดลบ / เกิน 8 ชม.</span></div>
         ${table(
-          ["กลุ่มคลินิก", "ซักประวัติ", "แพทย์ตรวจเสร็จ", "ถึงห้องยา (ที่มีใบยา)", "แล็บ", "เอกซเรย์", "เอกซเรย์ไม่ถึง 5 นาที"],
+          ["กลุ่มคลินิก", "ซักประวัติ", "ตรวจเสร็จ", "ถึงห้องยา (ที่มีใบยา)", "แล็บ", "เอกซเรย์", "เอกซเรย์ไม่ถึง 5 นาที"],
           J.clinics.filter(x => x.id !== "all").map(x => [
             unitName(x),
             qFmt(x.quality?.regToHx),
@@ -973,7 +975,7 @@ function draw() {
       <div class="card">
         <div class="head"><h2>ตรวจสอบคุณภาพข้อมูลทุกกลุ่มคลินิก (Data Audit)</h2><span class="pill plain">⚠ = ความครบต่ำกว่า 80%</span></div>
         ${table(
-          ["กลุ่มคลินิก", "ครั้ง", "ซักประวัติครบ", "แพทย์ตรวจเสร็จครบ", "มีเวลาแล็บครบ", "แล็บไม่ถึง 5 นาที", "เอกซเรย์ครบ"],
+          ["กลุ่มคลินิก", "ครั้ง", "ซักประวัติครบ", "ตรวจเสร็จครบ", "มีเวลาแล็บครบ", "แล็บไม่ถึง 5 นาที", "เอกซเรย์ครบ"],
           J.clinics.filter(x => x.id !== "all").map(x => [
             unitName(x),
             f(x.n),
@@ -988,7 +990,7 @@ function draw() {
       ${qualityCard}
       <div class="card">
         <div class="head"><h2>สถานะสิทธิ์ฐานข้อมูลและหลักความเป็นส่วนตัว</h2><span class="pill ${caps.hasTimeCols ? "good" : "warn"}">${caps.hasTimeCols ? "สิทธิ์ครบเต็มรูปแบบ" : "โหมดสิทธิ์พื้นฐาน v1.1.0"}</span></div>
-        <p class="mut">• คอลัมน์เวลาซักประวัติ/แพทย์ตรวจเสร็จ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 3 บรรทัด"}</strong><br>
+        <p class="mut">• คอลัมน์เวลาซักประวัติ/ตรวจเสร็จ (<code>ovst.nrxtime/drxtime</code>): <strong>${caps.hasTimeCols ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์ 3 บรรทัด"}</strong><br>
         • วันที่/เวลาห้องแล็บ (<code>lbbk</code>) และคำขอเอกซเรย์ (<code>xryrqt.rqttime</code>): <strong>${caps.hasLabDates && caps.hasXrReq ? "พร้อมใช้งาน" : "รอ IT เพิ่มสิทธิ์"}</strong><br>
         • มาตรฐานความปลอดภัย: Zero-PII (ไม่มี HN/VN/ชื่อบุคคล) · ${isFull ? "กำลังแสดงโหมดเลขเต็มรายบุคคล (บันทึกประวัติการเข้าดู) · จอรวมและไฟล์ส่งออกยังซ่อนกลุ่ม &lt;5 ตามกติกาเดิม" : 'ซ่อนกลุ่มเล็ก &lt;5 และซ่อนหรือปัดยอดอื่น ("ซ่อน", "ราว") ที่ใช้ลบย้อนหากลุ่มเล็กได้ · ช่องเวลาที่เป็น "—" หรือ "ไม่ถึง 5" อาจหมายถึงไม่มีข้อมูลหรือซ่อนกลุ่มเล็ก'} · ใช้เฉพาะค่ากลาง · P25–P75 · P80</p>
       </div>`;
