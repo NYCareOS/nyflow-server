@@ -222,6 +222,18 @@ test("4 เส้นทางบนจอแคบเป็นสี่แถว
   for (const r of rows.slice(1)) assert.doesNotMatch(r, /width:/);
 });
 
+test("ER เรียกเวลานี้ว่าบันทึกตรวจเสร็จ ส่วนหน่วยอื่นใช้ชื่อเดิม", async () => {
+  const at = async (hash, mode = null) => (await page({ scan: off, hash, mode })).view;
+  for (const v of [await at("#er"), await at("#flow/20100"), await at("#flow/20100", "sankey")]) {
+    assert.match(v, /บันทึกตรวจเสร็จ/);
+    assert.doesNotMatch(v, /แพทย์ตรวจเสร็จ|เวลาที่แพทย์ตรวจ/);
+  }
+  for (const v of [await at("#opd"), await at("#flow/10100", "sankey")]) {
+    assert.match(v, /แพทย์ตรวจเสร็จ/);
+    assert.doesNotMatch(v, /บันทึกตรวจเสร็จ/);
+  }
+});
+
 test("หน้า ER แสดงจำนวนที่มีและไม่มีบันทึกแพทย์ และเว้นว่างเมื่อผลชุดเก่าไม่มีช่องนี้", async () => {
   const withRec = r => ({ ...report, clinics: report.clinics.map(c => c.id === "20100" ? { ...c, drRecord: r } : c) });
   const er = async rep => (await page({ scan: off, hash: "#er", rep })).view;
