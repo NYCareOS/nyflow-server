@@ -765,6 +765,10 @@ function hospRows(J) {
 function spanLabel(J) {
   if (scope === "today") return `วันที่ ${dFull(J.from)}`;
   if (scope === "week") return `สัปดาห์ที่จบแล้ว ${dFull(J.from)} ถึง ${dFull(J.until)}`;
+  if (CUSTOM?.period?.kind === "week") {
+    const end = new Date(Date.parse(J.from + "T00:00:00Z") + 6 * 864e5).toISOString().slice(0, 10);
+    return `สัปดาห์ จ. ${dFull(J.from)} ถึง อา. ${dFull(end)}${CUSTOM.period.partial ? ` · ยังไม่ครบสัปดาห์ (ข้อมูลถึง ${dFull(J.until)})` : ""}`;
+  }
   if (CUSTOM?.period?.kind === "month") {
     return `เดือน ${MO[dt(J.from).getUTCMonth()]} ${dt(J.from).getUTCFullYear() + 543} (${dFull(J.from)} ถึง ${dFull(J.until)}${CUSTOM.period.partial ? " · ยังไม่จบเดือน" : ""})`;
   }
@@ -784,7 +788,7 @@ function hospReport() {
     rough = partial || J?.rounded === true; // รายงานของช่วงที่ยังไม่จบปัดเสมอ เพราะไฟล์ถูกส่งต่อได้
     const list = J.clinics.filter(c => c.id !== "all"), all = J.clinics.find(c => c.id === "all"), recv = recvOf(), rx = rxWait(J), worst = worstOf(J), { waits, quality } = buildRules(J);
     const kpi = (k, v, s) => `<div><dt>${k}</dt><dd>${v}</dd><small>${s}</small></div>`, chart = unitChart(list), item = r => `<li><strong>${r.title}</strong><br><small>${r.desc}</small></li>`;
-    const partialKind = isCustom && src.period?.kind === "month" ? "เดือน" : "วัน";
+    const partialKind = (isCustom && { week: "สัปดาห์", month: "เดือน" }[src.period?.kind]) || "วัน";
     return {
       file: `NYFlow-ภาพรวมเวลารอ-${J.from}${partial ? `-ยังไม่ครบ${partialKind}` : J.from === J.until ? "" : `_${J.until}`}`, title: "ภาพรวมเวลารอทั้ง รพ.", filter: "ทุกหน่วย ทุกประเภทการมา",
       range: J.from === J.until ? `วันที่ ${dFull(J.from)}` : `${dFull(J.from)} ถึง ${dFull(J.until)}`, dataAt: isCustom ? (src.fetchedAt || src.status?.fetchedAt) : scope === "today" ? src.status.fetchedAt : src.weekAt, partial,
@@ -834,7 +838,7 @@ function draw() {
   if (view === "cmp" && !tv) return window.nyflowCompare?.show($("view"));
   if (!J) {
     $("view").innerHTML = scope === "custom"
-      ? '<div class="card"><h2>เลือกวันที่หรือเดือนที่ต้องการดู</h2><p class="mut">เลือกวันที่หรือเดือนด้านบนแล้วกด «ดูข้อมูล» ระบบจะดึงข้อมูลจากฐานสำรองมาแสดง</p></div>'
+      ? '<div class="card"><h2>เลือกวันที่ สัปดาห์ หรือเดือนที่ต้องการดู</h2><p class="mut">เลือกวันที่ สัปดาห์ หรือเดือนด้านบนแล้วกด «ดูข้อมูล» ระบบจะดึงข้อมูลจากฐานสำรองมาแสดง</p></div>'
       : '<div class="card"><h2>ยังไม่มีข้อมูลเส้นทางผู้ป่วย</h2><p class="mut">ระบบจะแสดงผลอัตโนมัติเมื่อดึงยอดรวมรอบถัดไปสำเร็จ (หรือลองสลับดูช่วงอื่น)</p></div>';
     return;
   }
@@ -1029,7 +1033,7 @@ function draw() {
       </div>`;
   }
 
-  $("view").innerHTML = fullBanner + emptyBanner + (rough && !tv ? `<p class="mut">ยอด${scope === "today" ? "วันนี้" : "ช่วงนี้"}ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>` : "") + html;
+  $("view").innerHTML = fullBanner + emptyBanner + (J.countsHidden && !tv ? '<div class="msg warn"><strong>สัปดาห์นี้ยังไม่จบ</strong> หน้านี้แสดงเฉพาะเวลารอ จำนวนครั้งจะแสดงหลังจันทร์ 06:00 น. เพื่อกันการเอายอดหลายวันมาลบกันแล้วรู้กลุ่มเล็ก ดูจำนวนรายวันได้ที่หน้าภาพรวม</div>' : rough && !tv ? `<p class="mut">ยอด${scope === "today" ? "วันนี้" : "ช่วงนี้"}ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>` : "") + html;
 
   // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่ปุ่มเดิม และจำหน่วยไว้ในที่อยู่หน้าเว็บ เปิดใหม่จึงได้หน่วยเดิม
   const pick = (seg, attr, set) => $(seg)?.querySelectorAll(`button[data-${attr}]`).forEach(btn => {
