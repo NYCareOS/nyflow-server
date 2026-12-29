@@ -161,6 +161,19 @@ try:
     ok(p['rounded'] is True and Z([n])==[p['clin'][0]['n']] and p['clin'][0]['id']=='all' and '-1' not in re.findall(r'-?\d+',json.dumps([p['clin'],p['appt'],p['ward']])),'unfinished month rounded',(n,p['clin'][0]))
     p=get(f'/api/period/journey?month={ds(D0)[:7]}');ok(p['journey']['rounded'] is True,'unfinished month journey rounded')
     ok(mo('04')==[-1,20,-2] and not get(f'/api/period/data?month={YR}-04')['data'].get('rounded'),'finished month not rounded',mo('04'))
+    # สัปดาห์ที่เลือกเอง: วันใดก็ได้ได้สัปดาห์เดียวกัน จบแล้วปัดทั้งหน้าและซ่อนรับใหม่/จำหน่าย ยังไม่จบซ่อนจำนวน
+    wk=lambda x,k='data':get(f'/api/period/{k}?week={x}');e=exp['week'];a,z=wk(ds(WS)),wk(ds(UN));p=z['data'];c={x['id']:x for x in p['clin']}
+    ok(a['data']==p and a['period']['from']==ds(WS) and a['period']['until']==ds(UN) and not a['period']['partial'],'picked week same from any day',a['period'])
+    for k,i in[('all','all'),('10100','10100'),('20100','20100'),('Z0200','z0200'),('40100','40100'),('c0100','c0100'),('99999','other')]:
+        ok(Z([e[k]])==[c[i]['n']] and Z([e[f'{k}h{h}'] for h in range(24)])==c[i]['hr'] and Z([e[f'{k}d{y}'] for y in p['days']])==c[i]['day'],'picked week rounded '+i,c[i])
+    ok(all(Z([e[f'{g}{s}'] for s in(1,4,3,0,2)])==p['out'][g] for g in('OPD','ER','OTHER')) and [x[3:] for x in p['ward']['rows']]==[[-2,-2]]*3,'picked week outcome, ward moves hidden',p['ward'])
+    ok(wk(ds(WS),'journey')['journey']['rounded'] is True,'picked week journey rounded')
+    if TH.weekday() or TH.hour>=6:
+        a=wk(ds(D0));p=a['data'];ok(a['period']['partial'] and p['countsHidden'] and set(re.findall(r'-?\d+',json.dumps([p['out'],[x['hr'] for x in p['clin']],[x[3:] for x in p['ward']['rows']]])))=={'-2'},'unfinished week counts hidden',p['out'])
+    for x in(ds(D0+timedelta(days=7)),'2019-12-31','x'):
+        try: wk(x);n=200
+        except urllib.error.HTTPError as y: n=y.code
+        ok(n==400,'bad week '+x,n)
     if '--keep-for-browser' in sys.argv:
         (tmp/'b.json').write_text(json.dumps({'url':f'http://127.0.0.1:{web}/','pw':view,'all':[f"ราว {b5(exp['today']['all']):,}",f"{exp['week']['all']:,}"]}))
         pw=os.environ.get('PLAYWRIGHT_CORE','playwright-core')

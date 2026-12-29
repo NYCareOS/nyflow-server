@@ -1,7 +1,7 @@
-// เลือกช่วงเวลาแบบกำหนดเอง (รายวัน / รายเดือน) สำหรับหน้า /details และ /journey
+// เลือกช่วงเวลาแบบกำหนดเอง (รายวัน / รายสัปดาห์ / รายเดือน) สำหรับหน้า /details และ /journey
 // แคชในแรมเท่านั้น (ไม่เขียนเลขเต็มลงดิสก์), รวมคำขอซ้ำ (single-flight) และจำกัดคำขอพร้อมกันเพื่อไม่ให้ฐานสำรอง HiWin ทำงานหนัก
 import { addDays, assertAggregate } from "./report.mjs";
-import { roughPeriod, todayOut, weekOut } from "./publish.mjs";
+import { hideCounts, lastWeek, openWeek, openWeekOut, pickedWeekOut, roughPeriod, todayOut, weekOut } from "./publish.mjs";
 
 const MIN_DAY = "2020-01-01";
 const MIN_MONTH = "2020-01";
@@ -21,13 +21,14 @@ function nextMonthStart(ym) {
   return m === 12 ? `${String(y + 1).padStart(4, "0")}-01-01` : `${String(y).padStart(4, "0")}-${String(m + 1).padStart(2, "0")}-01`;
 }
 
-/** แปลงพารามิเตอร์ ?date=YYYY-MM-DD หรือ ?month=YYYY-MM เป็นช่วง [from, to) ที่ตรวจความถูกต้องแล้ว
+/** แปลงพารามิเตอร์ ?date=YYYY-MM-DD, ?week=YYYY-MM-DD (วันใดก็ได้ในสัปดาห์) หรือ ?month=YYYY-MM เป็นช่วง [from, to) ที่ตรวจความถูกต้องแล้ว
  *  open: วันแรกที่ข้อมูลยังไม่นิ่ง (คืนสิ้นเดือนนับว่าจบตอนเช้าเหมือนสัปดาห์ ดู PUBLISH_HOUR) */
 export function parsePeriod(searchParams, today, open = today) {
   const date = (searchParams.get("date") || "").trim();
   const month = (searchParams.get("month") || "").trim();
-  if ((date && month) || (!date && !month)) {
-    throw new PeriodError("ระบุ date (YYYY-MM-DD) หรือ month (YYYY-MM) อย่างใดอย่างหนึ่ง");
+  const week = (searchParams.get("week") || "").trim();
+  if ([date, week, month].filter(Boolean).length !== 1) {
+    throw new PeriodError("ระบุ date (YYYY-MM-DD), week (YYYY-MM-DD) หรือ month (YYYY-MM) อย่างใดอย่างหนึ่ง");
   }
   if (date) {
     if (!validDay(date)) throw new PeriodError("รูปแบบวันที่ไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)");
@@ -42,6 +43,23 @@ export function parsePeriod(searchParams, today, open = today) {
       until: date,
       includesToday: date === today,
       partial: date === today,
+    };
+  }
+  if (week) {
+    if (!validDay(week)) throw new PeriodError("รูปแบบวันที่ไม่ถูกต้อง (ต้องเป็น YYYY-MM-DD)");
+    if (week < MIN_DAY) throw new PeriodError("เลือกสัปดาห์ได้ตั้งแต่ปี 2563 (2020-01-01) เป็นต้นไป");
+    const from = addDays(lastWeek(week).until, 1), end = addDays(from, 6);
+    if (from > today) throw new PeriodError("ไม่สามารถเลือกสัปดาห์ในอนาคตได้");
+    const until = end < today ? end : today;
+    return {
+      kind: "week",
+      key: `week:${from}`,
+      label: `week ${from}`,
+      from,
+      to: addDays(until, 1),
+      until,
+      includesToday: until === today,
+      partial: end >= open,
     };
   }
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new PeriodError("รูปแบบเดือนไม่ถูกต้อง (ต้องเป็น YYYY-MM)");
@@ -131,7 +149,7 @@ export function createPeriodStore({
       if (again) return again;
       const raw = await queryReport(period);
       // คงกติกาปัดเลขเหมือนหน้าวันนี้/สัปดาห์สำหรับชุดปกปิด ส่วนชุดเต็มเก็บเลขตรงในแรมเท่านั้น
-      const masked = roughPeriod(period) ? todayOut(raw.masked, mode) : weekOut(raw.masked, mode);
+      const masked = openWeek(period) ? openWeekOut(raw.masked, mode) : period.kind === "week" ? pickedWeekOut(raw.masked, mode) : roughPeriod(period) ? todayOut(raw.masked, mode) : weekOut(raw.masked, mode);
       assertAggregate(masked, words);
       assertAggregate(raw.full, words);
       const val = { masked, rawMasked: raw.masked, full: raw.full, fetchedAt: raw.fetchedAt || null };
@@ -152,7 +170,7 @@ export function createPeriodStore({
         queryJourney(period, rep.rawMasked, merge),
         queryErLink ? queryErLink(period).catch(() => ({ masked: { on: true, ok: false }, full: { on: true, ok: false } })) : Promise.resolve(null),
       ]);
-      const masked = rough ? todayOut(raw.masked, mode) : raw.masked;
+      const masked = openWeek(period) ? openWeekOut(raw.masked, mode) : rough ? todayOut(raw.masked, mode) : raw.masked;
       if (masked) assertAggregate(masked, words);
       if (raw.full) assertAggregate(raw.full, words);
       if (erLink?.masked) assertAggregate(erLink.masked, words);
@@ -160,7 +178,7 @@ export function createPeriodStore({
       const val = {
         masked,
         full: raw.full,
-        erLinkMasked: erLink?.masked || { on: false },
+        erLinkMasked: (merge && openWeek(period) ? hideCounts(erLink?.masked) : erLink?.masked) || { on: false },
         erLinkFull: erLink?.full || { on: false },
         fetchedAt: raw.fetchedAt || rep.fetchedAt || null,
       };

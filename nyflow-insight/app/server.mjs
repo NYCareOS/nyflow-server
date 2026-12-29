@@ -12,7 +12,7 @@ import { createFullAuth } from "./full.mjs";
 import { createPeriodStore, parsePeriod, PeriodError } from "./period.mjs";
 import { CompareError, COMPARE_WORDS, compare, createCompare, parseCompare } from "./compare.mjs";
 import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scanPeriodView, scanWeekOf } from "./scan.mjs";
-import { MODES, PUBLISH_HOUR, keepState, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
+import { MODES, PUBLISH_HOUR, hideCounts, keepState, openWeek, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
 import { INTERNAL_PORT, bedsOf, createInternalServer, goodInternalKey } from "./internal.mjs";
@@ -130,7 +130,7 @@ const periods = createPeriodStore({
   everyMinutes: every,
   maxConcurrent: 2,
   queryReport: period => withReadOnly(db, async q => {
-    const pair = await buildReportWithFull(q, period.from, period.to, wards, skipped, null, period.kind === "month");
+    const pair = await buildReportWithFull(q, period.from, period.to, wards, skipped, null, period.kind !== "day");
     return { ...pair, fetchedAt: thai() };
   }),
   queryJourney: (period, reportMasked, merge) => withReadOnly(db, async q => {
@@ -269,7 +269,8 @@ http.createServer((req, res) => {
   if (path === "/alert-strip.js") return send(200, "text/javascript", fs.readFileSync(new URL("alert-strip.js", PUB)));
   const secureCookie = Boolean(req.headers["x-nyflow-overview"] || req.headers["x-forwarded-proto"] === "https");
   const fullScanPayload = () => scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek });
-  const periodScanPayload = (period, isFull) => scanPeriodView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), { from: period.from, until: period.until, unsure: scan?.store.unsure(), total: scan?.store.total(), round: !isFull && mode !== "exact" ? round5 : null });
+  const periodScanPayload = (period, isFull) => { const out = scanPeriodView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), { from: period.from, until: period.until, unsure: scan?.store.unsure(), total: scan?.store.total(), round: !isFull && mode !== "exact" ? round5 : null });
+    return !isFull && mode !== "exact" && openWeek(period) ? { ...out, receive: hideCounts(out.receive) } : out; };
   if (path === "/api/full/status") {
     const auth = fullAuth.authorize(req.headers.cookie);
     return json(200, { enabled: fullAuth.on, active: Boolean(auth), user: auth?.user || null, via: auth?.via || null, hasUsers: fullAuth.hasUsers, remainingMs: auth?.remainingMs || 0, ttlMinutes: fullAuth.ttlMinutes });

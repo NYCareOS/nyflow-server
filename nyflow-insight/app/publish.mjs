@@ -59,8 +59,43 @@ export function weekOut(week, mode) {
   return { ...week, clin: week.clin.map(c => ({ ...c, day: round5(c.day) })), appt: round5(week.appt), dayRounded: true };
 }
 
-/** ช่วงที่เลือกเองต้องปัดทั้งหน้าไหม: รายวัน, เดือนที่ยังไม่จบ (เปิดสองเวลาแล้วลบกันได้) และเดือนที่ลงตัวเป็นสัปดาห์ จ.-อา. พอดี (ลบกับสัปดาห์ที่เก็บไว้ได้) */
-export const roughPeriod = ({ kind, partial, from, until }) => kind === "day" || Boolean(partial) || (lastWeek(from).until === addDays(from, -1) && lastWeek(addDays(until, 1)).until === until);
+// ยอดของสัปดาห์ที่ยังไม่จบ รวมจากยอดรายวันที่ปัดแล้วบนหน้าเดียวกันเท่านั้น จึงไม่บอกอะไรเพิ่ม
+// วันที่เป็น 0–4 นับกลาง ๆ วันละ 2 ถ้าวันแบบนี้มีผลเกิน 1 ใน 10 ของยอด หรือมีวันที่ซ่อน ให้ซ่อนทั้งยอด
+function addDaysShown(days) {
+  const known = days.reduce((n, v) => n + Math.max(v, 0), 0), few = days.filter(v => v === FEW).length;
+  return days.includes(-2) || !known || 40 * few > known ? -2 : by5(known + 2 * few);
+}
+/** ซ่อนจำนวนครั้งทุกช่อง เหลือเวลารอ (KEEP) และร้อยละที่ปัดทีละ 5 */
+export function hideCounts(x, key = "") {
+  if (typeof x === "number") return KEEP.has(key) ? x : -2;
+  if (Array.isArray(x)) return x.map(v => hideCounts(v, key));
+  if (!x || typeof x !== "object") return key === "few" ? false : x;
+  const o = Object.fromEntries(Object.entries(x).map(([k, v]) => [k, k === "pct" || k === "bound" ? v : hideCounts(v, k)]));
+  return "pct" in x && "bound" in x ? share5(o) : o;
+}
+/** สัปดาห์ที่ยังไม่จบและต้องปกปิด: เปิดดูทุกวันแล้วเอายอดสะสมมาลบกันได้ แม้ปัดทีละ 5 หรือ 10 จึงแสดงจำนวนเฉพาะรายวัน */
+export const openWeek = ({ kind, partial }) => kind === "week" && Boolean(partial);
+export function openWeekOut(report, mode) {
+  if (!report || mode === "exact") return todayOut(report, mode);
+  const out = { ...hideCounts(report), rounded: true, dayRounded: true, countsHidden: true };
+  if (!report.clin) return out;
+  out.clin = report.clin.map(c => { const day = round5(c.day); return { ...c, day, n: addDaysShown(day), hr: hideCounts(c.hr) }; });
+  out.appt = round5(report.appt);
+  if (out.appt) out.total.appt = addDaysShown(out.appt.map(x => x[1]));
+  if (report.ward) out.ward.rows.forEach((row, i) => { row[2] = report.ward.rows[i][2]; });
+  return out;
+}
+
+/** สัปดาห์ที่เลือกเองและจบแล้ว: ปัดทั้งหน้าเหมือนรายวัน และซ่อนรับใหม่/จำหน่ายของหอ
+ *  เพราะผู้ป่วยต้นช่วง + รับใหม่ - จำหน่าย = ปลายช่วง เอาไปลบกับเดือนแล้วเหลือเศษ 1-2 วันได้ */
+export function pickedWeekOut(report, mode) {
+  const out = todayOut(report, mode);
+  if (mode !== "exact" && out?.ward) out.ward.rows = out.ward.rows.map(([label, n, beds]) => [label, n, beds, -2, -2]);
+  return out;
+}
+
+/** ช่วงที่เลือกเองต้องปัดทั้งหน้าไหม: รายวัน, รายสัปดาห์ (สัปดาห์ที่เลขตรงลบกับเดือนแล้วเหลือเศษแค่ 1-2 วัน), เดือนที่ยังไม่จบ (เปิดสองเวลาแล้วลบกันได้) และเดือนที่ลงตัวเป็นสัปดาห์ จ.-อา. พอดี (ลบกับสัปดาห์ที่เก็บไว้ได้) */
+export const roughPeriod = ({ kind, partial, from, until }) => kind === "day" || kind === "week" || Boolean(partial) || (lastWeek(from).until === addDays(from, -1) && lastWeek(addDays(until, 1)).until === until);
 
 /** ผลที่เก็บไว้จากค่าตั้งเดิม: ทิ้งเฉพาะของวันนี้ สัปดาห์ที่เผยแพร่แล้วต้องคงชุดเดิม */
 export const keepState = (old, mode) => (old.mode === mode ? old : { ...old, mode, fetchedAt: null, today: null, journeyToday: null });

@@ -535,7 +535,7 @@ body.tv-board .msg { font-size: max(16px, 1.3vw); }
 .backdrop { display: none; position: fixed; inset: 0; background: rgba(16, 46, 66, 0.45); z-index: 25; }
 @media (max-width: 960px) {
   .menu-btn { display: inline-flex; align-items: center; }
-  .sb-btn, .tb-tab, .tb-action, .menu-btn, .seg button { min-height: 44px; min-width: 44px; }
+  .sb-btn, .tb-tab, .tb-action, .menu-btn, .seg button, .p-step { min-height: 44px; min-width: 44px; }
   /* เมนูที่ปิดอยู่ต้องไม่รับปุ่ม Tab */
   .sidebar { position: fixed; left: 0; top: 0; bottom: 0; transform: translateX(-100%); visibility: hidden; transition: transform .2s ease, visibility 0s .2s; }
   body.nav-open .sidebar { transform: translateX(0); visibility: visible; transition: transform .2s ease; }
@@ -733,12 +733,16 @@ body.cmp :is(.tb-group, .tb-pill.target) { display: none; } /* หน้าน�
 body.tv .full-slot, body.tv .full-banner, body.tv .period-bar, body.cmp .period-bar { display: none; }
 @media print { .full-slot, .full-banner, .full-modal, .period-bar { display: none !important; } }
 
-/* แถบเลือกวันที่ / เดือน */
+/* แถบเลือกวันที่ / สัปดาห์ / เดือน */
 .period-bar { margin: 0 0 12px; padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .period-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.p-month-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.p-month-wrap[hidden], .p-fld[hidden] { display: none; }
+.p-month-wrap, .p-week-wrap { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.p-month-wrap[hidden], .p-week-wrap[hidden], .p-fld[hidden] { display: none; }
 .p-fld { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink); }
 .p-fld input, .p-fld select { font: inherit; font-weight: 500; padding: 5px 9px; min-height: 36px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); }
+.p-week-nav { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.p-week-nav strong { min-width: 15.5em; text-align: center; }
+.p-step { font: inherit; font-size: 18px; line-height: 1; width: 40px; min-height: 40px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; }
+.p-step:disabled { opacity: .4; cursor: default; }
 .p-status { font-size: 13px; }
 .p-status.p-err { color: var(--red); font-weight: 600; }

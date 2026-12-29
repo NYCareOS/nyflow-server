@@ -14,7 +14,7 @@ const dt = s => new Date(s.slice(0, 10) + "T00:00:00Z"), dShort = s => `${WD[dt(
 const dFull = s => `${dt(s).getUTCDate()} ${MO[dt(s).getUTCMonth()]} ${dt(s).getUTCFullYear() + 543}`, when = s => `${dFull(s)} ${s.slice(11)} น.`;
 // quiet: กราฟแท่งแคบ ช่อง 0–4 เว้นว่างแล้วบอกใต้กราฟแทน
 const bars = (a, l, quiet) => { const mx = Math.max(...a, 5), z = v => v === -2 ? 5 : Math.max(v, 2); return `<div class="bars">${a.map((v, i) => `<div><span>${quiet && v === -3 ? "" : f(v)}</span><i style="height:${v && v !== -3 ? Math.max(3, Math.round(72 * z(v) / mx)) : 0}%"></i><span>${l[i]}</span></div>`).join("")}</div>`; };
-const stack = (a, all, c = ["c0", "c1", "c2", "c3"], t = Math.max(all, sum(a.filter(v => v > 0)))) => `<div class="stack">${all > 0 ? a.map((v, i) => v <= 0 ? "" : `<i class="${c[i]}" style="width:${100 * v / t}%" title="${f(v)} ครั้ง">${v / t >= .09 ? p(v, t).replace("ราว ", "") : ""}</i>`).join("") : ""}${a.some(v => v < 0) ? `<i class="cx">${all === -3 ? "0–4" : "จำนวนน้อย"}</i>` : ""}</div>`;
+const stack = (a, all, c = ["c0", "c1", "c2", "c3"], t = Math.max(all, sum(a.filter(v => v > 0)))) => `<div class="stack">${all > 0 ? a.map((v, i) => v <= 0 ? "" : `<i class="${c[i]}" style="width:${100 * v / t}%" title="${f(v)} ครั้ง">${v / t >= .09 ? p(v, t).replace("ราว ", "") : ""}</i>`).join("") : ""}${a.some(v => v < 0) ? `<i class="cx">${all === -3 ? "0–4" : activeReport()?.countsHidden ? "ซ่อน" : "จำนวนน้อย"}</i>` : ""}</div>`;
 const leg = a => `<div class="leg">${a.map(([c, t]) => `<span><i class="${c}"></i>${t}</span>`).join("")}</div>`;
 const PART = { out: "หลังรับบริการไปไหน", wait: "คิว OPD", er: "ER", appt: "วันนัด", admit: "หอผู้ป่วย", disch: "หอผู้ป่วย", census: "หอผู้ป่วย", start: "หอผู้ป่วย", lab: "แล็บ", xr: "เอกซเรย์", img: "เอกซเรย์", rx: "ใบสั่งยา", cash: "ใบเสร็จ", dent: "ทันตกรรม" };
 const card = (title, ok, body) => `<div class="card"><h2>${title}</h2>${ok ? body() : '<p class="mut">ดึงข้อมูลส่วนนี้ไม่ได้ในรอบล่าสุด ส่วนอื่นใช้ได้ตามปกติ</p>'}</div>`;
@@ -60,6 +60,10 @@ function drawScan(force) {
 function spanTitle(R) {
   if (scope === "today") return `วันที่ ${dFull(R.from)}`;
   if (scope === "week") return `สัปดาห์ล่าสุดที่จบแล้ว: ${dFull(R.from)} ถึง ${dFull(R.until)}`;
+  if (CUSTOM?.period?.kind === "week") {
+    const end = new Date(Date.parse(R.from + "T00:00:00Z") + 6 * 864e5).toISOString().slice(0, 10);
+    return `สัปดาห์ จ. ${dFull(R.from)} ถึง อา. ${dFull(end)}${CUSTOM.period.partial ? ` · ยังไม่ครบสัปดาห์ (ข้อมูลถึง ${dFull(R.until)})` : ""}`;
+  }
   if (CUSTOM?.period?.kind === "month") {
     return `เดือน ${MO[dt(R.from).getUTCMonth()]} ${dt(R.from).getUTCFullYear() + 543} (${dFull(R.from)} ถึง ${dFull(R.until)}${CUSTOM.period.partial ? " · ยังไม่จบเดือน" : ""})`;
   }
@@ -69,7 +73,7 @@ function spanTitle(R) {
 function draw() {
   const R = activeReport();
   if (!R) {
-    if (scope === "custom") { $("view").innerHTML = '<p class="mut">เลือกวันที่หรือเดือนด้านบนแล้วกด «ดูข้อมูล»</p>'; return; }
+    if (scope === "custom") { $("view").innerHTML = '<p class="mut">เลือกวันที่ สัปดาห์ หรือเดือนด้านบนแล้วกด «ดูข้อมูล»</p>'; return; }
     $("view").innerHTML = `<p>${scope === "today" || !D?.today ? "ยังไม่มีข้อมูล ระบบจะแสดงเองเมื่อดึงสำเร็จ" : "ยังไม่มีข้อมูลของสัปดาห์ที่จบแล้ว ระบบจะแสดงเองเมื่อดึงครบ"}</p>${D ? '<div class="card" id="scan"></div>' : ""}`;
     drawScan(true);
     return;
@@ -81,7 +85,8 @@ function draw() {
   const erN = cl("20100").n, ap = R.total.appt, fullInfo = activeFull(), fullOn = R.full === true && Boolean(fullInfo?.user);
   const fullBar = fullOn ? `<div class="full-banner"><strong>โหมดเลขเต็ม (ผู้มีสิทธิ์: ${esc(fullInfo.user)})</strong> · แสดงจำนวนจริงทุกช่องโดยไม่ซ่อนกลุ่ม 1–4 และไม่ปัดเศษ · ยังไม่มีชื่อ, HN หรือ VN · ห้ามเผยแพร่หรือส่งต่อภาพหน้าจอ</div>` : "";
   const emptyBar = R.empty === true ? '<div class="msg warn"><strong>ช่วงนี้ไม่มีรายการลงทะเบียน (0 ครั้ง)</strong></div>' : "";
-  $("view").innerHTML = `${fullBar}${emptyBar}<h2>${span}</h2>${rough() ? '<p class="mut">ยอดช่วงนี้ปัดทีละ 5 ทั้งหน้า ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด</p>' : ""}
+  $("view").innerHTML = `${fullBar}${emptyBar}<h2>${span}</h2>${R.countsHidden ? '<div class="msg warn"><strong>สัปดาห์นี้ยังไม่จบ</strong> จำนวนครั้งดูได้เป็นรายวัน ยอดรวมที่เขียนว่า "ราว" บวกจากยอดรายวันที่ปัดแล้ว ช่องที่ซ่อนจะแสดงหลังจันทร์ 06:00 น. เพื่อกันการเอายอดหลายวันมาลบกันแล้วรู้กลุ่มเล็ก</div>'
+    : rough() ? `<p class="mut">ยอดช่วงนี้ปัดทีละ 5 ทั้งหน้า ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด${CUSTOM?.period?.kind === "week" && scope === "custom" ? ' ส่วนปุ่ม "สัปดาห์ล่าสุดที่จบแล้ว" แสดงยอดตรงของชุดที่เก็บไว้' : ""}</p>` : ""}
 <div class="kpis">
 <div class="kpi teal"><span>รับบริการทั้งหมด</span><b>${about(all)} ครั้ง</b><small>ทุกหน่วย</small></div>
 <div class="kpi"><span>OPD ทั่วไป</span><b>${about(cl("10100").n)} ครั้ง</b><small>${share(cl("10100").n)}</small></div>
@@ -100,7 +105,7 @@ ${leg([["c0", "0-5 นาที"], ["c1", "6-15 นาที"], ["c2", "เก�
 ${card("หลังรับบริการไปไหน", R.out, () => { const k = ["OPD", "ER", "OTHER"], n = ["OPD ทั่วไป", "ER", "หน่วยอื่น"];
   return table(["กลุ่ม", "กลับบ้าน", "นอน รพ.", "ส่งต่อ", "ยังไม่ระบุ", "อื่นๆ"], k.map((g, i) => [n[i], ...R.out[g].map(f)])); })}
 ${card("หอผู้ป่วย", R.ward, () => table(["หอ", "ผู้ป่วย", "เตียง", "ครองเตียง", "รับใหม่", "จำหน่าย"], R.ward.rows.map(w => [w[0], f(w[1]), w[2] || "รอยืนยัน", w[2] ? p(w[1], w[2], 999) : "—", f(w[3]), f(w[4])]))
-  + `<p class="mut" style="margin-top:8px">ผู้ป่วยนับ${isToday ? "ตามข้อมูลล่าสุด" : `สิ้นวันที่ ${dFull(R.until)}`}${R.ward.none ? ` อีก ${f(R.ward.none)} รายไม่ระบุหอ ในนี้ค้างเกิน 30 วัน ${f(R.ward.noneOld)} ราย ไม่รวมในตาราง` : ""}${R.ward.other ? ` และอยู่หออื่น ${f(R.ward.other)} ราย` : ""}</p>`)}
+  + `<p class="mut" style="margin-top:8px">${scope === "custom" && CUSTOM?.period?.kind === "week" && rough() ? "รับใหม่และจำหน่ายไม่แสดงในหน้ารายสัปดาห์แบบปกปิด · " : ""}ผู้ป่วยนับ${isToday ? "ตามข้อมูลล่าสุด" : `สิ้นวันที่ ${dFull(R.until)}`}${R.ward.none ? ` อีก ${f(R.ward.none)} รายไม่ระบุหอ ในนี้ค้างเกิน 30 วัน ${f(R.ward.noneOld)} ราย ไม่รวมในตาราง` : ""}${R.ward.other ? ` และอยู่หออื่น ${f(R.ward.other)} ราย` : ""}</p>`)}
 ${card("มาตรงกับวันนัด", R.appt, () => `<p class="mut">${about(ap)} จาก ${about(all)} ครั้ง${dayRough() ? " · รายวันปัดทีละ 5" : ""}</p><div${R.days.length > 10 ? ' style="max-height:360px;overflow-y:auto;padding-right:4px"' : ""}>${R.appt.map((x, i) => `<div class="row"><span>${dShort(R.days[i])} <small>(${f(x[1])}/${f(x[0])})</small></span>${stack(x.slice(1), x[0], ["c0", "c4"])}</div>`).join("")}</div><p class="mut">บอกได้แค่ว่ามาในวันนัด ไม่ใช่มาตรงเวลา และไม่ใช่อัตราผิดนัด</p>`)}
 ${card("บริการร่วม", true, () => table(["บริการ", "ครั้งที่มา", "รายการ", "ความคืบหน้าที่มีบันทึก"], [
   ["แล็บ", R.lab, x => `อนุมัติผล ${f(x.t)}`], ["เอกซเรย์ (ใบสั่ง)", R.xr, () => "—"], ["เอกซเรย์ (ถ่ายภาพ)", R.img, x => `มีเวลาถ่าย ${f(x.t)}`],
@@ -112,7 +117,7 @@ ${card("บริการร่วม", true, () => table(["บริการ"
   const hours = () => {
     const c = cl(clinic);
     const dayChart = singleDay ? "" : `<h3>รายวัน${dayRough() ? " (ปัดทีละ 5)" : ""}</h3>${R.days.length > 10 ? `<div class="scroll hours" tabindex="0" aria-label="กราฟรายวัน เลื่อนซ้ายขวาได้">${bars(c.day, R.days.map(dShort), true)}</div>` : bars(c.day, R.days.map(dShort))}`;
-    $("when").innerHTML = dayChart + `<h3>รายชั่วโมง${singleDay ? "" : " รวมทั้งช่วง"}</h3><div class="scroll hours" tabindex="0" aria-label="กราฟรายชั่วโมง เลื่อนซ้ายขวาได้">${bars(c.hr, c.hr.map((_, h) => String(h).padStart(2, "0")), true)}</div>${c.hr.includes(-3) ? '<p class="mut">ชั่วโมงที่ไม่มีตัวเลขคือ 0–4 ครั้ง</p>' : ""}`;
+    $("when").innerHTML = dayChart + `<h3>รายชั่วโมง${singleDay ? "" : " รวมทั้งช่วง"}</h3>${c.hr.every(v => v === -2) ? '<p class="mut">ยังไม่แสดงจนกว่าสัปดาห์จะจบ</p>' : `<div class="scroll hours" tabindex="0" aria-label="กราฟรายชั่วโมง เลื่อนซ้ายขวาได้">${bars(c.hr, c.hr.map((_, h) => String(h).padStart(2, "0")), true)}</div>${c.hr.includes(-3) ? '<p class="mut">ชั่วโมงที่ไม่มีตัวเลขคือ 0–4 ครั้ง</p>' : ""}`}`;
   };
   $("clin").value = clinic; $("clin").onchange = e => { clinic = e.target.value; hours(); }; hours();
 }
