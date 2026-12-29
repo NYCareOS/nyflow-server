@@ -8,8 +8,8 @@
 
 import { Suppressor } from "./suppress.mjs";
 
-const CLN_EXPR = "LOWER(TRIM(o.cln))";
-const IN_RANGE = "o.vstdttm>=? AND o.vstdttm<?";
+export const CLN_EXPR = "LOWER(TRIM(o.cln))";
+export const IN_RANGE = "o.vstdttm>=? AND o.vstdttm<?";
 
 export const JOURNEY_CLINICS = [
   ["all", "ทุกหน่วย"],
@@ -824,7 +824,7 @@ const sameTime = len => `IF(${CLN_EXPR}='${ER}',${staffRows(len, ` AND ABS(HOUR(
 // จัดรูปเวลา HHMM ให้เป็นเลข 4 หลักเติมศูนย์นำหน้า (เช่น '930' -> '0930') เพื่อให้ MIN/MAX เรียงตามเวลาจริงไม่ใช่ตัวอักษร
 const NORM_HHMM = c => `CASE WHEN TRIM(${c}) REGEXP '^[0-9]{1,2}:[0-9]{2}' AND CAST(REPLACE(SUBSTRING_INDEX(TRIM(${c}),':',2),':','') AS UNSIGNED) BETWEEN 1 AND 2359 AND MOD(CAST(REPLACE(SUBSTRING_INDEX(TRIM(${c}),':',2),':','') AS UNSIGNED),100)<60 THEN LPAD(REPLACE(SUBSTRING_INDEX(TRIM(${c}),':',2),':',''),4,'0') WHEN TRIM(${c}) REGEXP '^[0-9]{1,4}$' AND CAST(TRIM(${c}) AS UNSIGNED) BETWEEN 1 AND 2359 AND MOD(CAST(TRIM(${c}) AS UNSIGNED),100)<60 THEN LPAD(TRIM(${c}),4,'0') END`;
 // จับคู่วันกับเวลาจากใบแล็บเดียวกัน (YYYY-MM-DD HHMM) เพื่อไม่ให้ MIN/MAX หยิบวันจากใบหนึ่งและเวลาจากอีกใบหนึ่ง
-const LAB_STAMP = (d, t) => `CONCAT(COALESCE(IF(${d}>='1000-01-01',DATE_FORMAT(${d},'%Y-%m-%d'),NULL),DATE_FORMAT(o.vstdttm,'%Y-%m-%d')),' ',${NORM_HHMM(t)})`;
+export const LAB_STAMP = (d, t) => `CONCAT(COALESCE(IF(${d}>='1000-01-01',DATE_FORMAT(${d},'%Y-%m-%d'),NULL),DATE_FORMAT(o.vstdttm,'%Y-%m-%d')),' ',${NORM_HHMM(t)})`;
 
 // คิวรีแบบเต็ม (เมื่อบัญชี nyflow มีสิทธิ์คอลัมน์ Journey ครบ)
 const SQL_FULL = appt => `SELECT${appt}

@@ -83,11 +83,23 @@ export function parsePeriod(searchParams, today, open = today) {
   };
 }
 
+/** ช่วงของผังคอขวด: วัน สัปดาห์ เดือน แบบเดียวกับหน้าอื่น หรือ month=YYYY-MM&months=3 = 3 เดือนที่จบในเดือนนั้น ต้องเป็นช่วงที่จบแล้ว */
+export function parseBottleneckPeriod(searchParams, today, open = today) {
+  const months = (searchParams.get("months") || "").trim(), p = parsePeriod(searchParams, today, open);
+  if (months && (months !== "3" || p.kind !== "month")) throw new PeriodError("เลือก 3 เดือนได้เมื่อระบุ month และ months=3 เท่านั้น");
+  if (p.partial) throw new PeriodError("ช่วงนี้ยังไม่จบ ผังคอขวดดูได้เฉพาะช่วงที่จบแล้ว");
+  if (!months) return p;
+  const [y, m] = p.label.split("-").map(Number), from = new Date(Date.UTC(y, m - 3, 1)).toISOString().slice(0, 10);
+  if (from < MIN_DAY) throw new PeriodError("เลือก 3 เดือนได้ตั้งแต่ ม.ค.–มี.ค. 2563 เป็นต้นไป");
+  return { ...p, kind: "quarter", key: `quarter:${p.label}`, label: `3 months to ${p.label}`, from };
+}
+
 /** แคชและตัวคุมคำขอช่วงเวลาแบบกำหนดเอง (อยู่ในแรมเท่านั้น ไม่เขียนไฟล์) */
 export function createPeriodStore({
   queryReport,
   queryJourney,
   queryErLink = null,
+  queryBottleneck = null,
   mode = "round5",
   words,
   everyMinutes = 5,
@@ -97,6 +109,7 @@ export function createPeriodStore({
 } = {}) {
   const reportCache = new Map();
   const journeyCache = new Map();
+  const bottleneckCache = new Map();
   const inFlight = new Map();
   let running = 0;
 
@@ -187,9 +200,22 @@ export function createPeriodStore({
     });
   }
 
+  async function getBottleneckPair(period) {
+    const cached = readCache(bottleneckCache, period.key);
+    if (cached) return cached;
+    return runGuarded("b:" + period.key, async () => {
+      const val = await queryBottleneck(period);
+      assertAggregate(val.masked, words);
+      assertAggregate(val.full, words);
+      writeCache(bottleneckCache, period.key, val, period);
+      return val;
+    });
+  }
+
   return {
     getReportPair,
     getJourneyPair,
-    clear() { reportCache.clear(); journeyCache.clear(); },
+    getBottleneckPair,
+    clear() { reportCache.clear(); journeyCache.clear(); bottleneckCache.clear(); },
   };
 }
