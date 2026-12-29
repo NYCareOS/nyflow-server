@@ -244,7 +244,7 @@ const VIEWS = {
   ncd: ["คลินิก NCD / พิเศษ", "รอนานที่ช่วงไหน · 4 เส้นทาง"],
   er: ["ฉุกเฉิน ER (ESI & LOS)", "เวลาอาจรวมเวลาตรวจรักษา · ปลายทาง · สูตร ER"],
   support: ["แล็บ เอกซเรย์ และห้องยา", "รอรับยา · เวลาแล็บ · เอกซเรย์"],
-  flow: ["ผังการไหล & รายชั่วโมง", "ผังจุดบริการ · รายชั่วโมง"],
+  flow: ["ผังการไหล & รายชั่วโมง", "ผังจุดบริการ · รายชั่วโมง · คอขวด"],
   cmp: ["เปรียบเทียบสองช่วง", "ก่อน/หลัง หรือช่วง A กับช่วง B"],
   audit: ["คุณภาพข้อมูล (Data Audit)", "ความครอบคลุมทุกคลินิก · Zero-PII"],
 };
@@ -682,8 +682,24 @@ let D = null, SCAN = null, D_PUB = null, SCAN_PUB = null, CUSTOM = null, CUSTOM_
 
 function readHash() {
   const [h, clin, part] = (location.hash || "").replace(/^#/, "").split("/"); // เช่น #flow/other/40100
-  if (h === "flow" && clin) { flowClinic = clin; flowPart = part || ""; }
+  if (h === "flow" && clin) { flowClinic = clin; flowPart = part === "neck" ? "" : part || ""; if (part === "neck") flowMode = "neck"; } // #flow/10100/neck = คอขวดตามเวลา
   return Object.hasOwn(VIEWS, h) ? h : "hosp";
+}
+
+/** ช่วงที่ผังคอขวดใช้: เฉพาะช่วงที่จบแล้ว (unfinished = วันนี้หรือช่วงที่ยังไม่จบ) */
+function neckPeriod(J) {
+  const p = scope === "custom" ? CUSTOM?.period : null, hasWeek = Boolean(D?.week?.from);
+  const base = { full: Boolean(J.full === true && (scope === "custom" ? CUSTOM?.full?.user : D?.full?.user)), hasWeek, openWeek: () => setScope("week") };
+  if (scope === "today" || p?.partial) return { ...base, unfinished: true };
+  if (scope === "week") return { ...base, kind: "week", query: `week=${J.from}` };
+  return { ...base, kind: p.kind, query: p.kind === "month" ? `month=${p.from.slice(0, 7)}` : `${p.kind === "week" ? "week" : "date"}=${p.from}` };
+}
+const neckLine = caps => (window.nyflowNeck && caps.hasTimeCols ? '<div id="neckLine"></div>' : "");
+function openNeck(clinic) {
+  flowClinic = clinic; flowPart = ""; flowMode = "neck"; view = "flow";
+  history.pushState(null, "", `#flow/${clinic}/neck`);
+  if (scope === "today" && D?.week) setScope("week"); else draw();
+  window.scrollTo?.(0, 0);
 }
 
 function syncNav(J) {
@@ -889,9 +905,9 @@ function draw() {
         <div class="rules">${quality.map(ruleHTML).join("")}</div>
       </div>` : ""}`;
   } else if (view === "opd" && opd) {
-    html = capBanner + unitView(opd, span, caps);
+    html = capBanner + neckLine(caps) + unitView(opd, span, caps);
   } else if (view === "ncd" && ncd) {
-    html = capBanner + unitView(ncd, span, caps);
+    html = capBanner + neckLine(caps) + unitView(ncd, span, caps);
   } else if (view === "er" && er) {
     const out = er.flow.outcomes || {}, link = erLinkOf(), main = linkMain(link);
     html = `
@@ -972,10 +988,11 @@ function draw() {
         ${part ? "" : `<div class="seg" id="flowModeSeg" role="group" aria-label="เลือกแบบผัง">
           <button type="button" data-mode="stations" aria-pressed="${flowMode === "stations"}">ผังจุดบริการ รพ.</button>
           <button type="button" data-mode="sankey" aria-pressed="${flowMode === "sankey"}">4 เส้นทาง</button>
+          <button type="button" data-mode="neck" aria-pressed="${flowMode === "neck"}">คอขวดตามเวลา</button>
         </div>`}
       </div>
       ${fc.parts ? partSeg(fc) : ""}
-      ${part ? partView(part, isFull, caps) : `
+      ${part ? partView(part, isFull, caps) : flowMode === "neck" ? '<div id="neckView"></div>' : `
       ${fc.erRetrospective ? ER_NOTE : ""}
       ${fc.parts ? `<div class="card"><div class="head"><h2>${fc.label} แยกคลินิก</h2><span class="mut">ยังไม่รวมรอรับยา</span></div>${partsTable(fc, isFull)}</div>` : ""}
       <div class="card">
@@ -1035,11 +1052,17 @@ function draw() {
 
   $("view").innerHTML = fullBanner + emptyBanner + (J.countsHidden && !tv ? '<div class="msg warn"><strong>สัปดาห์นี้ยังไม่จบ</strong> หน้านี้แสดงเฉพาะเวลารอ จำนวนครั้งจะแสดงหลังจันทร์ 06:00 น. เพื่อกันการเอายอดหลายวันมาลบกันแล้วรู้กลุ่มเล็ก ดูจำนวนรายวันได้ที่หน้าภาพรวม</div>' : rough && !tv ? `<p class="mut">ยอด${scope === "today" ? "วันนี้" : "ช่วงนี้"}ปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน เวลารอไม่ได้ปัด · 0–4 คือไม่มีเลยหรือมี 1–4 ครั้ง</p>` : "") + html;
 
+  if (window.nyflowNeck && !tv && (view === "flow" || view === "opd" || view === "ncd")) {
+    const at = $("neckView"), line = $("neckLine");
+    if (at) window.nyflowNeck.show(at, { ...neckPeriod(J), clinic: flowClinic, noTime: !caps.hasTimeCols });
+    if (line) window.nyflowNeck.line(line, { ...neckPeriod(J), clinic: view === "opd" ? "10100" : "c0100", open: openNeck });
+  }
+
   // วาดใหม่แล้วแป้นพิมพ์ต้องอยู่ที่ปุ่มเดิม และจำหน่วยไว้ในที่อยู่หน้าเว็บ เปิดใหม่จึงได้หน่วยเดิม
   const pick = (seg, attr, set) => $(seg)?.querySelectorAll(`button[data-${attr}]`).forEach(btn => {
     btn.addEventListener("click", () => {
       set(btn.dataset[attr]);
-      history.replaceState(null, "", `#flow/${flowClinic}${flowPart ? `/${flowPart}` : ""}`);
+      history.replaceState(null, "", `#flow/${flowClinic}${flowPart ? `/${flowPart}` : flowMode === "neck" ? "/neck" : ""}`);
       draw();
       $(seg)?.querySelector('[aria-pressed="true"]')?.focus();
     });

@@ -9,7 +9,8 @@ import { withReadOnly } from "./db.mjs";
 import { buildReport, buildReportWithFull, assertAggregate, wordsFor, addDays, LATEST } from "./report.mjs";
 import { buildJourneyWithFull, JOURNEY_WORDS } from "./journey.mjs";
 import { createFullAuth } from "./full.mjs";
-import { createPeriodStore, parsePeriod, PeriodError } from "./period.mjs";
+import { createPeriodStore, parseBottleneckPeriod, parsePeriod, PeriodError } from "./period.mjs";
+import { buildBottleneck, BOTTLENECK_WORDS } from "./bottleneck.mjs";
 import { CompareError, COMPARE_WORDS, compare, createCompare, parseCompare } from "./compare.mjs";
 import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scanPeriodView, scanWeekOf } from "./scan.mjs";
 import { MODES, PUBLISH_HOUR, hideCounts, keepState, openWeek, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
@@ -49,7 +50,7 @@ const wards = (env.WARDS || "02:Ward1:40,03:Ward2:40,01:ห้องคลอด
 // ช่องภายในให้ Notify อ่านเลขเตียงตรงไปเทียบเกณฑ์ เว้นว่าง = ปิด แล้ว Notify ใช้เลขที่ปัดแทน
 const internalKey = env.INTERNAL_BEDS_KEY || "";
 if (internalKey && !goodInternalKey(internalKey)) stop("INTERNAL_BEDS_KEY ต้องเป็นตัวอักษรอังกฤษหรือตัวเลข 32-128 ตัว หรือเว้นว่างเพื่อปิด");
-const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...ER_LINK_WORDS, ...COMPARE_WORDS, ...ROOMS, ...MODES]);
+const words = new Set([...wordsFor(wards), ...JOURNEY_WORDS, ...ER_LINK_WORDS, ...COMPARE_WORDS, ...BOTTLENECK_WORDS, ...ROOMS, ...MODES]);
 
 // ตัวรับสแกน (เลือกใช้): เปิดเมื่อใส่ IP กล่องอย่างน้อย 1 ห้อง หรือตั้งผู้ดูแลกล่อง (ใช้บัญชีฐานเดียวกันหรือแยกบัญชีได้)
 const ips = k => (env[k] || "").split(",").map(s => s.trim()).filter(Boolean).map(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s) ? s : stop(`${k} ต้องเป็น IP คั่นด้วย ,`));
@@ -138,6 +139,7 @@ const periods = createPeriodStore({
     return { ...pair, fetchedAt: thai() };
   }),
   queryErLink: period => erLink.fetchPeriod(period),
+  queryBottleneck: period => withReadOnly(db, async q => ({ ...await buildBottleneck(q, period, skipped), fetchedAt: thai() })),
 });
 /** เติมสรุปรายสัปดาห์ของหน้าเปรียบเทียบ แยกจากรอบหลัก: พลาดแล้วหน้าอื่นต้องไม่กระทบ */
 async function fillCompare() {
@@ -219,7 +221,7 @@ const digest = s => createHash("sha256").update(s).digest();
 const want = digest("Basic " + Buffer.from("nyflow:" + env.VIEW_PASSWORD).toString("base64"));
 const permitted = overviewAccess(env);
 const readAlerts = createAlertStrip({ profiles: env.NYFLOW_PROFILES, key: env.INTERNAL_ALERTS_KEY, log });
-const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/full-ui.js": ["full-ui.js", "text/javascript"], "/period-ui.js": ["period-ui.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"], "/compare.js": ["compare.js", "text/javascript"], "/report.js": ["report.js", "text/javascript"] };
+const files = { "/details": ["index.html", "text/html"], "/": ["index.html", "text/html"], "/app.css": ["app.css", "text/css"], "/app.js": ["app.js", "text/javascript"], "/shell.js": ["shell.js", "text/javascript"], "/full-ui.js": ["full-ui.js", "text/javascript"], "/period-ui.js": ["period-ui.js", "text/javascript"], "/journey": ["journey.html", "text/html"], "/journey.js": ["journey.js", "text/javascript"], "/bottleneck.js": ["bottleneck.js", "text/javascript"], "/compare.js": ["compare.js", "text/javascript"], "/report.js": ["report.js", "text/javascript"] };
 const head = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" };
 
@@ -325,6 +327,22 @@ http.createServer((req, res) => {
         return json(200, { period, status: status(), journey: isFull ? pair.full : pair.masked, erLink: isFull ? pair.erLinkFull : pair.erLinkMasked, fetchedAt: pair.fetchedAt, report: { version, sample: db.host === "sample" }, ...fullInfo });
       }
       return json(200, { period, status: status(), data: isFull ? pair.full : pair.masked, fetchedAt: pair.fetchedAt, scan: periodScanPayload(period, isFull), ...fullInfo });
+    }).catch(e => {
+      if (e instanceof PeriodError) return json(e.status, { error: e.message });
+      log("period_failed", { path, problem: problem(e), code: e.code || "UNKNOWN" });
+      return json(503, { error: "ดึงข้อมูลช่วงที่เลือกไม่ได้ ลองใหม่อีกครั้ง" });
+    });
+  }
+  if (path === "/api/period/bottleneck" || path === "/api/full/period/bottleneck") {
+    const isFull = path.startsWith("/api/full/"), auth = isFull && fullAuth.on ? fullAuth.authorize(req.headers.cookie) : null;
+    if (isFull && !fullAuth.on) return json(404, { error: "ยังไม่ได้เปิดโหมดเลขเต็ม" });
+    if (isFull && !auth) return json(401, { error: "ต้องเข้าสู่ระบบโหมดเลขเต็มก่อน" });
+    let period;
+    try { period = parseBottleneckPeriod(new URL(req.url, "http://x").searchParams, thai().slice(0, 10), thai(Date.now() - PUBLISH_HOUR * 36e5).slice(0, 10)); }
+    catch (e) { return json(e instanceof PeriodError ? e.status : 400, { error: e.message }); }
+    return periods.getBottleneckPair(period).then(pair => {
+      if (isFull) fullAuth.auditView(auth, `period_bottleneck:${period.label}`);
+      return json(200, { period, bottleneck: isFull ? pair.full : pair.masked, fetchedAt: pair.fetchedAt, full: isFull });
     }).catch(e => {
       if (e instanceof PeriodError) return json(e.status, { error: e.message });
       log("period_failed", { path, problem: problem(e), code: e.code || "UNKNOWN" });

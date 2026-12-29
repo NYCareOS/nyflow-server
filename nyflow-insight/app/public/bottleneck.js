@@ -1,0 +1,188 @@
+// คอขวดตามเวลา: ตารางวัน × ช่วงเวลา แล้วแยกขั้นตอนของวันที่เลือก (อยู่ในหน้าผังการไหล) และบรรทัดสรุปในหน้า OPD/NCD
+(() => {
+  const DAYS = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์"], SHORT = ["จ.", "อ.", "พ.", "พฤ.", "ศ."];
+  const MO = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+  const STEPS = ["hx", "lab", "xr", "dr"], NAME = { hx: "ซักประวัติ", lab: "ผลแล็บ", xr: "เอกซเรย์", dr: "พบแพทย์" }, TINY = { hx: "ซักฯ", lab: "แล็บ", xr: "X-ray", dr: "แพทย์" };
+  const CLINICS = ["10100", "c0100"], KEEP = 12, RETRY_MS = 2000, RETRIES = 3;
+  const cache = new Map(), phone = window.matchMedia?.("(max-width: 760px)");
+  let pt = "all", stat = "mid", quarter = false, sel = null, mounted = null;
+
+  const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const dm = s => `${Number(s.slice(8, 10))} ${MO[Number(s.slice(5, 7)) - 1]}`, dmy = s => `${dm(s)} ${Number(s.slice(0, 4)) + 543}`;
+  const num = n => (n === -3 ? "&lt;5" : String(n)), aria = n => (n === -3 ? "น้อยกว่า 5" : String(n));
+  const level = n => (n < 5 ? 0 : n < 15 ? 1 : n < 30 ? 2 : n < 45 ? 3 : n < 60 ? 4 : 5);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+  /** ดึงครั้งเดียวต่อช่วง (ช่วงที่จบแล้วไม่เปลี่ยน) คืน {data} | {error} | {busy} แล้วเรียก done เมื่อเสร็จ */
+  function load(query, full, done) {
+    const key = `${full ? "f" : "m"}:${query}`, hit = cache.get(key);
+    if (hit) { if (hit.busy) hit.waiting.add(done); return hit; }
+    const job = { busy: true, waiting: new Set([done]) };
+    cache.set(key, job);
+    while (cache.size > KEEP) cache.delete(cache.keys().next().value);
+    (async () => {
+      let out;
+      try {
+        for (let n = 0; ; n++) {
+          const r = await fetch(`/api${full ? "/full" : ""}/period/bottleneck?${query}`, { cache: "no-store" }), body = await r.json().catch(() => ({}));
+          if (r.ok) { out = { data: body }; break; }
+          if (r.status === 401 && full) window.nyflowFull?.expire();
+          if (r.status !== 503 || n >= RETRIES) { out = { error: body.error || "ดึงข้อมูลคอขวดไม่ได้" }; break; }
+          await new Promise(ok => setTimeout(ok, RETRY_MS));
+        }
+      } catch { out = { error: "ติดต่อเซิร์ฟเวอร์ไม่ได้" }; }
+      if (cache.get(key) === job) cache.set(key, out); // ถูกล้างไประหว่างรอ (เช่น ออกจากโหมดเลขเต็ม) ไม่เก็บกลับ
+      job.waiting.forEach(fn => fn());
+    })();
+    return job;
+  }
+  // ออกจากโหมดเลขเต็มแล้วไม่เก็บเลขเต็มไว้ในหน้า
+  window.nyflowFull?.onChange?.(() => { for (const k of cache.keys()) if (k.startsWith("f:")) cache.delete(k); });
+
+  /** รวมช่องที่ติดขั้นตอนเดียวกันต่อเนื่อง */
+  function runsOf(v) {
+    const out = [];
+    v.neck.forEach((k, i) => {
+      const id = k && v.pre[i] ? "pre" : k, last = out.at(-1);
+      if (last?.id === id) { last.b = i + 1; last.sum += k ? v.wait[k][i] : 0; } else out.push({ id, a: i, b: i + 1, sum: k ? v.wait[k][i] : 0 });
+    });
+    return out.filter(r => r.id);
+  }
+
+  /** ช่วงที่หนักสุดของทั้งช่วงข้อมูล ไม่นับที่รอก่อนเปิด */
+  function worst(clinic) {
+    let best = null;
+    for (const d of clinic.days) for (const r of d.mid ? runsOf(d.mid) : []) if (r.id !== "pre" && (!best || r.sum > best.sum)) best = { ...r, d, peak: Math.max(...d.mid.wait[r.id].slice(r.a, r.b)) };
+    return best;
+  }
+
+  const nameOfDay = d => `${DAYS[d.wd]}${d.date ? ` ${dm(d.date)}` : ""}`;
+  const seg = (label, key, value, list) => `<div class="nk-pick"><span>${label}</span><div class="seg" role="group" aria-label="${label}">${list.map(([v, t]) => `<button type="button" data-nk="${key}" data-v="${v}" aria-pressed="${value === v}">${t}</button>`).join("")}</div></div>`;
+  const blank = (title, text, button = "") => `<div class="card"><h2>${title}</h2><p class="mut">${text}</p>${button}</div>`;
+
+  function show(el, ctx) {
+    mounted = { el, ctx };
+    const redraw = () => { if (mounted?.el === el && el.isConnected !== false) show(el, ctx); };
+    const say = (...a) => { el.innerHTML = blank(...a); };
+    if (!CLINICS.includes(ctx.clinic)) return say("คอขวดตามเวลา", "รอบแรกมีเฉพาะ OPD ทั่วไป และคลินิกพิเศษ NCD เลือกหน่วยด้านบนได้");
+    if (ctx.noTime) return say("คอขวดตามเวลา", "ยังแสดงไม่ได้ เพราะบัญชีฐานข้อมูลยังอ่านเวลาซักประวัติและเวลาตรวจเสร็จไม่ได้");
+    if (ctx.unfinished) {
+      say("คอขวดตามเวลาดูได้เฉพาะช่วงที่จบแล้ว", "วันนี้หรือช่วงที่ยังไม่จบมีคนที่ยังตรวจไม่เสร็จ จำนวนคนรอจึงยังนับไม่ครบ", ctx.hasWeek ? '<button type="button" class="cmp-btn cmp-go" id="nkWeek">ดูสัปดาห์ล่าสุดที่จบแล้ว</button>' : "");
+      el.querySelector("#nkWeek")?.addEventListener("click", ctx.openWeek);
+      return;
+    }
+    const query = ctx.query + (ctx.kind === "month" && quarter ? "&months=3" : ""), got = load(query, ctx.full, redraw);
+    const range = ctx.kind === "month" ? seg("ช่วงข้อมูล", "quarter", quarter ? "3" : "1", [["1", "เดือนเดียว"], ["3", "3 เดือนถึงเดือนนี้"]]) : "";
+    if (!got.data) {
+      el.innerHTML = `${range ? `<div class="nk-ctl">${range}</div>` : ""}${got.busy ? blank("คอขวดตามเวลา", "กำลังคำนวณจำนวนคนรอแต่ละช่วงเวลา...") : blank("ยังแสดงคอขวดไม่ได้", esc(got.error), '<button type="button" class="cmp-btn" id="nkRetry">ลองใหม่</button>')}`;
+      el.querySelector("#nkRetry")?.addEventListener("click", () => { cache.delete(`${ctx.full ? "f" : "m"}:${query}`); show(el, ctx); });
+      bind(el, ctx);
+      return;
+    }
+    const B = got.data.bottleneck, C = B.ok ? B.clinics.find(c => c.id === ctx.clinic) : null;
+    if (!C) return say("คอขวดตามเวลา", "ยังแสดงไม่ได้ เพราะบัญชีฐานข้อมูลยังอ่านเวลาของบางขั้นตอนไม่ได้");
+    if (!C.days.some(d => d.mid)) {
+      el.innerHTML = `${range ? `<div class="nk-ctl">${range}</div>` : ""}${blank("ช่วงนี้ไม่มีข้อมูลให้ดู", "ผังนี้ใช้เฉพาะวันจันทร์–ศุกร์ที่คลินิกมีคนมาอย่างน้อย 10 ครั้ง")}`;
+      bind(el, ctx);
+      return;
+    }
+    el.innerHTML = page(B, C, ctx, range);
+    bind(el, ctx);
+  }
+
+  function page(B, C, ctx, range) {
+    const many = ctx.kind === "month", mode = many ? stat : "mid", V = d => d.mid && (mode === "high" ? d.high : d.mid), small = Boolean(phone?.matches);
+    const T = i => hhmm(B.start + i * B.slot), N = C.days.find(d => d.mid).mid.all.length, slots = Array.from({ length: N }, (_, i) => i);
+    const row = d => (V(d) ? (pt === "all" ? V(d).all : V(d).wait[pt]) : null);
+    const top = C.days.reduce((b, d) => { row(d)?.forEach((n, i) => { if (!b || n > b.n) b = { d, i, n }; }); return b; }, null);
+    const key = `${ctx.query}|${quarter}|${C.id}`;
+    if (sel?.key !== key || !C.days.some(d => d.wd === sel.wd && d.mid)) sel = { key, wd: top.d.wd, i: top.i };
+    const day = C.days.find(d => d.wd === sel.wd), v = V(day), about = ctx.full ? "" : "ราว ";
+    const mark = (view, i) => (view.neck[i] ? (view.pre[i] ? "ก่อนเปิด" : TINY[view.neck[i]]) : "");
+    const cell = (d, i) => {
+      if (!V(d)) return `<span class="nk-na" aria-label="${DAYS[d.wd]} ไม่มีข้อมูล">–</span>`;
+      const n = row(d)[i], m = pt === "all" ? mark(V(d), i) : "", on = d.wd === sel.wd && i === sel.i;
+      return `<button type="button" class="nk-c q${level(n)}${on ? " on" : ""}" aria-pressed="${on}" data-wd="${d.wd}" data-i="${i}" aria-label="${DAYS[d.wd]} ${T(i)} รอ ${aria(n)} คน${m ? ` ${m === "ก่อนเปิด" ? m : `ติดที่${NAME[V(d).neck[i]]}`}` : ""}">${num(n)}${m ? `<small>${m}</small>` : ""}</button>`;
+    };
+    const dayNote = d => (d.date ? (d.mid ? dm(d.date) : "ไม่มีข้อมูล") : `${d.days} วัน${d.off ? ` (เว้น ${d.off})` : ""}`);
+    const heads = `<span></span>${slots.map(i => `<span class="nk-h">${T(i)}</span>`).join("")}`;
+    const map = small
+      ? `<div class="nk-g" style="grid-template-columns:44px repeat(${C.days.length},1fr)"><span></span>${C.days.map(d => `<span class="nk-h"><b>${SHORT[d.wd]}</b><br>${d.date ? Number(d.date.slice(8)) : `${d.days} วัน`}</span>`).join("")}${slots.map(i => `<span class="nk-h nk-t">${T(i)}</span>${C.days.map(d => cell(d, i)).join("")}`).join("")}</div>`
+      : `<div class="nk-g" style="grid-template-columns:104px repeat(${N},minmax(0,1fr))">${heads}${C.days.map(d => `<span class="nk-l">${DAYS[d.wd]}<small>${dayNote(d)}</small></span>${V(d) ? slots.map(i => cell(d, i)).join("") : `<span class="nk-na" style="grid-column:span ${N}">ไม่มีคนมาตรวจพอให้นับ (อาจเป็นวันหยุด)</span>`}`).join("")}</div>`;
+    const stepCell = (k, i) => {
+      const n = v.wait[k][i], m = v.neck[i] === k ? (v.pre[i] ? "ก่อนเปิด" : "คอขวด") : "", on = i === sel.i;
+      return `<button type="button" class="nk-c q${level(n)}${on ? " on" : ""}${m === "คอขวด" ? " neck" : ""}" aria-pressed="${on}" data-wd="${day.wd}" data-i="${i}" aria-label="${NAME[k]} ${T(i)} รอ ${aria(n)} คน${m ? ` ${m}` : ""}">${num(n)}${m ? `<small>${m}</small>` : ""}</button>`;
+    };
+    const share = k => (v.share[k] < 5 ? "&lt;5%" : `${about}${v.share[k]}%`);
+    const steps = small
+      ? `<div class="nk-g" style="grid-template-columns:44px repeat(4,1fr)${v.arr ? " 52px" : ""}"><span></span>${STEPS.map(k => `<span class="nk-h"><b>${NAME[k]}</b><br>${share(k)}</span>`).join("")}${v.arr ? '<span class="nk-h">คนมาถึง</span>' : ""}${slots.map(i => `<span class="nk-h nk-t">${T(i)}</span>${STEPS.map(k => stepCell(k, i)).join("")}${v.arr ? `<span class="nk-a">${num(v.arr[i])}</span>` : ""}`).join("")}</div>`
+      : `<div class="nk-g" style="grid-template-columns:104px repeat(${N},minmax(0,1fr))">${heads}${STEPS.map(k => `<span class="nk-l">${NAME[k]}<small>${share(k)} ของเวลารอ</small></span>${slots.map(i => stepCell(k, i)).join("")}`).join("")}${v.arr ? `<span class="nk-l">คนมาถึง<small>ต่อ 30 นาที</small></span>${v.arr.map(n => `<span class="nk-a">${num(n)}</span>`).join("")}` : ""}</div>`;
+    const topNeck = pt === "all" ? V(top.d).neck[top.i] : null, runs = runsOf(v), dn = nameOfDay(day), i = sel.i, nk = v.neck[i];
+    const usual = many ? (mode === "high" ? (quarter ? "วันที่แน่น (8 ใน 10 วันไม่เกินนี้)" : "วันที่แน่นสุดของเดือน") : "วันปกติ (ค่ากลางของวันเดียวกันทุกสัปดาห์)") : "ตัวเลขของแต่ละวันจริง";
+    const moves = k => {
+      const word = v.trend[k][i] > 0 ? "คิวกำลังยาวขึ้น" : v.trend[k][i] < 0 ? "คิวกำลังสั้นลง" : "คิวทรงตัว";
+      return v.in ? `เข้า ${num(v.in[k][i])} · ออก ${num(v.out[k][i])}<br>${word}` : word;
+    };
+    return `
+      <div class="nk-ctl">${range}${seg("รอที่", "pt", pt, [["all", "ทุกขั้นตอน"], ...STEPS.map(k => [k, NAME[k]])])}${many ? seg("ดูแบบ", "stat", stat, [["mid", "วันปกติ"], ["high", quarter ? "วันที่แน่น" : "วันที่แน่นสุด"]]) : ""}</div>
+      <div class="card">
+        <div class="head"><h2>${top.n < 5 ? `ไม่มีช่วงที่รอ${pt === "all" ? "" : NAME[pt]}ตั้งแต่ 5 คน` : `แน่นสุด วัน${nameOfDay(top.d)} ${T(top.i)}–${T(top.i + 1)} น. รอ${pt === "all" ? "" : NAME[pt]}${about || " "}${top.n} คน`}</h2><span class="pill plain">${C.label} · ${dmy(B.from)}${B.from === B.until ? "" : ` ถึง ${dmy(B.until)}`}</span></div>
+        <p class="mut">${topNeck ? `${V(top.d).pre[top.i] ? `ส่วนใหญ่รอ${NAME[topNeck]} ซึ่งยังไม่เปิด` : `ติดที่${NAME[topNeck]}มากสุด ${about}${V(top.d).wait[topNeck][top.i]} คน`} · ` : ""}${usual} · กดช่องเพื่อดูแยกขั้นตอน</p>
+        ${map}
+        <div class="nk-leg"><b>คนรอ</b>${["น้อยกว่า 5", "5–14", "15–29", "30–44", "45–59", "60 ขึ้นไป"].map((t, q) => `<span><i class="q${q}"></i>${t}</span>`).join("")}${pt === "all" ? "<span>คำใต้ตัวเลข = ขั้นตอนที่คนค้างมากสุด</span>" : ""}</div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>${v.main.length ? `วัน${dn} ติดที่${v.main.map(k => NAME[k]).join(" และ")}มากสุด` : `วัน${dn} แทบไม่มีคนรอ`}</h2>${v.main.length ? `<span class="pill plain">${v.main.length > 1 ? "เท่ากัน ขั้นตอนละ " : ""}${about}${v.share[v.main[0]]}% ของเวลารอทั้งวัน</span>` : ""}</div>
+        ${runs.length ? `<ul class="nk-runs">${runs.map(r => `<li><b>${T(r.a)}–${T(r.b)}</b> ${r.id === "pre" ? "รอก่อนเปิดบริการ" : `ติดที่${NAME[r.id]}`}</li>`).join("")}</ul>` : '<p class="mut">ไม่มีช่วงที่ขั้นตอนใดค้างถึง 10 คน</p>'}
+        ${steps}
+      </div>
+      <div class="card nk-det" aria-live="polite">
+        <div><small>ช่องที่เลือก</small><b>${dn}<br>${T(i)}–${T(i + 1)} น.</b></div>
+        ${STEPS.map(k => `<div${nk === k ? ' class="neck"' : ""}><small>${NAME[k]}${nk === k ? (v.pre[i] ? " · ยังไม่เปิด" : " · คอขวด") : ""}</small><b>${num(v.wait[k][i])} คน</b><small>${moves(k)}</small></div>`).join("")}
+      </div>
+      ${C.cov !== null && C.cov < 80 ? `<div class="msg warn">มีเวลาซักประวัติและตรวจเสร็จครบ${about || " "}${C.cov}% ของคนไข้ คนรอจริงอาจมากกว่าที่แสดง</div>` : ""}
+      <details class="nk-how"><summary>นับอย่างไร</summary><ul>
+        <li>ตัวเลข = คนที่รออยู่โดยเฉลี่ยในช่วง 30 นาทีนั้น คนหนึ่งนับขั้นตอนเดียว ถ้ารอทั้งแล็บและเอกซเรย์ นับที่อย่างที่เสร็จช้ากว่า</li>
+        <li>คอขวด = ขั้นตอนที่คนค้างมากสุด ตั้งแต่ 10 คนขึ้นไป · ก่อนเปิด = ช่วงที่ยังไม่มีคนเสร็จจากขั้นตอนนั้นครบ 3 คน</li>
+        <li>“พบแพทย์” รวมเวลาที่กำลังตรวจ เพราะ HiWin บันทึกเฉพาะเวลาตรวจเสร็จ</li>
+        <li>ยังไม่มีรอรับยา เพราะ HiWin ไม่มีเวลารับยาจริง และยังไม่มีจำนวนเจ้าหน้าที่ ต้องใช้ตารางเวร</li>
+        <li>${ctx.full ? "โหมดเลขเต็ม แสดงจำนวนจริงปัดเป็นคน" : "จำนวนคนปัดทีละ 5 ผลรวมจึงอาจไม่ตรงกัน"}${v.arr ? "" : " · จำนวนคนมาถึงแสดงเมื่อเลือกดูรายเดือนหรือ 3 เดือน"}</li>
+        <li>นับเฉพาะคนที่มีเวลาครบถึงขั้นตอนนั้น${C.cov === null ? "" : ` (ครบทั้งซักประวัติและตรวจเสร็จ ${about}${C.cov}%)`}</li>
+      </ul></details>`;
+  }
+
+  function bind(el, ctx) {
+    const again = (selector) => { show(el, ctx); el.querySelector(selector)?.focus({ preventScroll: true }); };
+    el.querySelectorAll("button[data-nk]").forEach(b => b.addEventListener("click", () => {
+      const { nk, v } = b.dataset;
+      if (nk === "pt") pt = v; else if (nk === "stat") stat = v; else quarter = v === "3";
+      again(`[data-nk="${nk}"][data-v="${v}"]`);
+    }));
+    el.querySelectorAll(".card").forEach((card, at) => {
+      const cells = [...card.querySelectorAll("button.nk-c")];
+      cells.forEach((b, n) => b.addEventListener("click", () => {
+        sel = { ...sel, wd: Number(b.dataset.wd), i: Number(b.dataset.i) };
+        show(el, ctx);
+        el.querySelectorAll(".card")[at]?.querySelectorAll("button.nk-c")[n]?.focus({ preventScroll: true });
+      }));
+    });
+  }
+
+  /** บรรทัดเดียวในหน้า OPD/NCD กดแล้วไปผังเต็ม */
+  function line(el, ctx) {
+    const put = (text, go) => {
+      el.innerHTML = `<div class="nk-line"><span><b>คอขวดตามเวลา</b> ${text}</span>${go ? `<button type="button" class="cmp-btn">${go}</button>` : ""}</div>`;
+      el.querySelector("button")?.addEventListener("click", () => ctx.open(ctx.clinic));
+    };
+    if (ctx.unfinished) { if (ctx.hasWeek) put("ดูได้เมื่อจบช่วงแล้ว", "ดูช่วงที่จบแล้ว"); return; }
+    const got = load(ctx.query, ctx.full, () => { if (el.isConnected !== false) line(el, ctx); });
+    if (got.busy) return put("กำลังคำนวณ...");
+    const C = got.data?.bottleneck?.ok ? got.data.bottleneck.clinics.find(c => c.id === ctx.clinic) : null;
+    if (!C) return put("ยังดึงข้อมูลไม่ได้", "เปิดผัง");
+    const w = worst(C), B = got.data.bottleneck, T = i => hhmm(B.start + i * B.slot);
+    put(w ? `${nameOfDay(w.d)} ${T(w.a)}–${T(w.b)} น. ติดที่${NAME[w.id]} สูงสุด${ctx.full ? " " : "ราว "}${w.peak} คน` : C.days.some(d => d.mid) ? "ไม่มีช่วงที่ขั้นตอนใดค้างถึง 10 คน" : "ช่วงนี้ไม่มีวันทำการให้นับ", "ดูผังเต็ม");
+  }
+
+  phone?.addEventListener?.("change", () => { if (mounted?.el.isConnected) show(mounted.el, mounted.ctx); });
+  window.nyflowNeck = { show, line };
+})();

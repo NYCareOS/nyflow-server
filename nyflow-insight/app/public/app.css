@@ -746,3 +746,44 @@ body.tv .full-slot, body.tv .full-banner, body.tv .period-bar, body.cmp .period-
 .p-step:disabled { opacity: .4; cursor: default; }
 .p-status { font-size: 13px; }
 .p-status.p-err { color: var(--red); font-weight: 600; }
+
+/* คอขวดตามเวลา */
+.nk-ctl { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-bottom: 12px; }
+.nk-pick { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 13.5px; color: var(--mut); }
+.nk-pick .seg { background: #dde6eb; }
+.nk-g { display: grid; gap: 3px; margin-top: 10px; }
+.nk-h { font-size: 11.5px; color: var(--mut); text-align: center; align-self: end; line-height: 1.3; }
+.nk-t { align-self: center; }
+.nk-l { align-self: center; font-weight: 700; font-size: 14px; line-height: 1.25; }
+.nk-l small { display: block; font-weight: 400; font-size: 12px; }
+.nk-c { border: 0; border-radius: 4px; min-height: 44px; padding: 0; min-width: 0; font: inherit; font-weight: 700; line-height: 1.15; cursor: pointer; }
+.nk-c small { display: block; font-size: 11px; font-weight: 400; color: inherit; white-space: nowrap; }
+.nk-c.on { outline: 3px solid var(--navy); outline-offset: 1px; z-index: 1; }
+.nk-c.neck { box-shadow: inset 0 -4px 0 var(--navy); }
+.q0 { background: #f1f4f5; color: #51656f; }
+.nk-c.q0 { font-weight: 400; font-size: 13px; }
+.q1 { background: #fdeccb; color: var(--ink); }
+.q2 { background: #f8c987; color: #2b2010; }
+.q3 { background: #ee9a55; color: #2b1705; }
+.q4 { background: #b8481f; color: #fff; }
+.q5 { background: #8c1d18; color: #fff; }
+.nk-na { display: grid; place-items: center; min-height: 44px; border-radius: 4px; font-size: 13px; color: var(--mut); background: repeating-linear-gradient(135deg, #f1f4f5 0 6px, #e3eaed 6px 12px); }
+.nk-a { align-self: center; text-align: center; font-size: 13px; color: var(--mut); }
+.nk-leg { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 14px; font-size: 13px; }
+.nk-leg span { display: inline-flex; align-items: center; gap: 6px; }
+.nk-leg i { width: 22px; height: 16px; border-radius: 3px; }
+.nk-runs { list-style: none; display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 0; }
+.nk-runs li { background: var(--brand-soft); border-radius: 6px; padding: 3px 10px; font-size: 14px; }
+.nk-det { display: grid; grid-template-columns: 1.2fr repeat(4, 1fr); gap: 12px; }
+.nk-det > div { padding: 8px 10px; border-radius: 8px; }
+.nk-det .neck { background: #fdeccb; }
+.nk-det b { display: block; font-size: 19px; line-height: 1.35; }
+.nk-how { font-size: 13.5px; color: var(--mut); }
+.nk-how summary { cursor: pointer; font-weight: 600; min-height: 32px; }
+.nk-how ul { margin: 4px 0 0; padding-left: 20px; }
+.nk-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 14px; padding: 9px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+@media (max-width: 760px) {
+  .nk-c small { font-size: 10.5px; }
+  .nk-det { grid-template-columns: 1fr 1fr; }
+  .nk-det > :first-child { grid-column: 1 / -1; }
+}
