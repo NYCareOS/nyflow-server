@@ -137,8 +137,8 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
     writeSafe(QUEUE, next);
     state = next;
   }
-  function publish() {
-    const days = { ...report.days }, oldest = dayOf(now() - KEEP_DAYS * 24 * HOUR);
+  function publish(base = report.days) {
+    const days = { ...base }, oldest = dayOf(now() - KEEP_DAYS * 24 * HOUR);
     for (const [d, rooms] of Object.entries(state.days)) days[d] = Object.fromEntries(Object.entries(rooms).map(([r, x]) => [r, summarize(x)]));
     for (const d of Object.keys(days)) if (d < oldest) delete days[d];
     const next = { updatedAt: thaiSec(now()).slice(0, 16), days };
@@ -154,6 +154,30 @@ export function createStore({ dir, pendingHours = 24, now = Date.now }) {
     unsure: () => state.unsure || {},
     total: () => state.total || {},
     isUsed: (...v) => used.has(mark(...v)),
+    /** นำเข้าไฟล์เก่า: "" = เพิ่มยอดของวันนี้ได้ รับเฉพาะวันที่ปิดยอดแล้วและห้องยายังไม่มียอด ระบบสดจึงไม่เขียนทับกัน */
+    whyNot(day, room = "pharmacy") {
+      if (day >= openDays() || state.days[day] || state.pending.some(x => dayOf(x.at) === day)) return "new";
+      return day < dayOf(now() - KEEP_DAYS * 24 * HOUR) ? "old" : report.days[day]?.[room] ? "have" : "";
+    },
+    /** days: {วัน: {sum: ยอดจาก summarize, unsure, total: นาทีแบบไม่มีตัวตน}} */
+    addDays(room, days) {
+      const next = structuredClone(state), base = { ...report.days };
+      for (const [d, x] of Object.entries(days)) {
+        ((next.unsure ??= {})[d] ??= {})[room] = x.unsure;
+        if (x.total.length) (next.total ??= {})[d] = x.total;
+        base[d] = { ...base[d], [room]: x.sum };
+      }
+      commit(next); publish(base);
+    },
+    dropDays(room, days) {
+      const next = structuredClone(state), base = { ...report.days };
+      for (const d of days) {
+        const { [room]: _, ...rest } = base[d] ?? {};
+        if (Object.keys(rest).length) base[d] = rest; else delete base[d];
+        delete next.unsure?.[d]?.[room]; delete next.total?.[d];
+      }
+      publish(base); commit(next);
+    },
     check() { fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK); },
 
     record(room, body) {
@@ -217,9 +241,9 @@ function createFeed(room, now) {
 
 export const goodKey = k => /^[\x21-\x7e]{16,128}$/.test(k || "");
 const digest = s => createHash("sha256").update(String(s || "")).digest();
-export const readBody = req => new Promise((ok, fail) => {
+export const readBody = (req, max = 16384) => new Promise((ok, fail) => {
   const parts = []; let size = 0;
-  req.on("data", c => { size += c.length; if (size > 16384) { fail(new Error("too large")); req.pause(); } else parts.push(c); });
+  req.on("data", c => { size += c.length; if (size > max) { fail(new Error("too large")); req.pause(); } else parts.push(c); });
   req.on("end", () => { try { ok(JSON.parse(Buffer.concat(parts).toString("utf8"))); } catch { ok(null); } });
   req.on("error", fail); req.on("aborted", () => fail(new Error("aborted")));
 });

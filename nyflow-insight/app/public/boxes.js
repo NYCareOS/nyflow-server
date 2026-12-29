@@ -16,8 +16,8 @@ function stateOf(b) {
   return b.up ? ["warn", "กล่องเปิดอยู่ ยังไม่เห็นสแกน", "ลองสแกน 1 ครั้งเพื่อตรวจรหัส"] : ["warn", "กำลังตรวจ", ""];
 }
 
-async function call(body) {
-  const r = await fetch("/api/boxes", body ? { method: "POST", headers: { "Content-Type": "application/json", "X-NYFlow-Boxes": "1" }, body: JSON.stringify(body) } : undefined);
+async function call(body, url = "/api/boxes") {
+  const r = await fetch(url, body ? { method: "POST", headers: { "Content-Type": "application/json", "X-NYFlow-Boxes": "1" }, body: JSON.stringify(body) } : undefined);
   const x = await r.json().catch(() => ({ error: "ระบบตอบไม่ถูกต้อง ลองโหลดหน้าใหม่" }));
   if (r.status === 401) clearInterval(timer); // รหัสถูกเปลี่ยน ไม่ถามซ้ำทุก 5 วินาที
   if (!r.ok) throw Error(x.error);
@@ -43,7 +43,7 @@ async function load() {
 const btn = (text, onclick, className = "") => el("button", text, { type: "button", onclick, className });
 function draw() {
   $("who").textContent = data.admin ? "ผู้ดูแล: " + data.who : data.who + " (ดูอย่างเดียว)";
-  $("add").hidden = $("past").hidden = !data.admin;
+  $("add").hidden = $("imp").hidden = $("past").hidden = !data.admin;
   const bad = data.boxes.filter(b => b.clash || stateOf(b)[0] === "bad").length;
   $("sum").textContent = !data.boxes.length ? "ยังไม่มีกล่อง" : bad ? `ต้องดู ${bad} จาก ${data.boxes.length} กล่อง` : `${data.boxes.length} กล่อง`;
   const on = data.boxes.filter(b => b.on), quiet = on.filter(b => b.silent);
@@ -54,6 +54,7 @@ function draw() {
   $("list").replaceChildren(...(data.boxes.length ? data.boxes.map(card) : [el("p", data.admin ? "กด “เพิ่มกล่อง” แล้วใส่ชื่อจุดและ IP ของกล่อง ระบบจะให้รหัสไปใส่ในกล่อง" : "เมื่อ IT เพิ่มกล่องแล้ว สถานะจะขึ้นที่นี่")]));
   if (!data.admin) return;
   $("log").replaceChildren(...data.audit.map(a => { const tr = el("tr"); tr.append(el("td", when(a.at)), el("td", a.who), el("td", a.what), el("td", a.box)); return tr; }));
+  drawSets();
   const more = [];
   if (data.strangers.length) more.push(el("h2", "IP ที่พยายามต่อแต่ยังไม่อยู่ในรายการ"), ...data.strangers.map(s => el("p", `${s.ip} เมื่อ ${when(s.at)}`)));
   if (data.envIps.length) more.push(el("h2", "กล่องที่ยังตั้งค่าในไฟล์ .env"), el("p", data.envIps.join(", ") + " ยังใช้ได้ตามเดิม แต่แก้หรือปิดจากหน้านี้ไม่ได้"));
@@ -81,7 +82,8 @@ function card(b) {
   return box;
 }
 
-function open(title, parts, buttons) { $("dt").textContent = title; $("db").replaceChildren(...parts); $("de").textContent = ""; $("dend").replaceChildren(...buttons); $("form").onsubmit = null; $("dlg").showModal(); }
+let turn = 0; // เลขหน้าต่าง: คำตอบที่มาช้าต้องไม่วาดทับหน้าต่างอื่น
+function open(title, parts, buttons, wide = false) { turn++; $("dlg").classList.toggle("wide", wide); $("dt").textContent = title; $("db").replaceChildren(...parts); $("de").textContent = ""; $("dend").replaceChildren(...buttons); $("form").onsubmit = null; if (!$("dlg").open) $("dlg").showModal(); }
 const close = () => $("dlg").close();
 async function send(body, name) {
   for (const b of $("dend").children) b.disabled = true;
@@ -113,6 +115,69 @@ function showKey(key, name) {
   for (const t of ["กดปุ่ม BOOT ที่กล่องค้าง 3 วินาที แล้วต่อมือถือกับ Wi-Fi ของกล่อง", "เปิด 192.168.4.1 ใส่รหัสนี้ในช่อง “รหัสกล่อง” แล้วกดบันทึก", "กด “ทดสอบการเชื่อมต่อ” แล้วสแกน 1 ครั้ง"]) steps.append(el("li", t));
   open("รหัสของ " + name, [el("p", "จดหรือคัดลอกตอนนี้ ปิดหน้าต่างแล้วเปิดดูอีกไม่ได้"), el("code", key, { className: "key" }), steps], [btn("ใส่รหัสในกล่องแล้ว", close, "main")]);
 }
+// ---- นำเข้าไฟล์สแกนเก่า: ไฟล์มี HN จึงส่งเฉพาะเมื่อเปิดผ่าน https และไม่เก็บไว้ในหน้านี้ ----
+const IMPORT = "/api/boxes/import", MAX_MB = 2.5, WHY = { have: "มียอดในระบบแล้ว", new: "ใหม่เกินไป ระบบยังรอสแกนที่ส่งช้า", old: "เก่ากว่า 366 วัน" };
+const date = d => new Date(d + "T00:00:00").toLocaleDateString("th-TH", { day: "numeric", month: "short", year: "2-digit" });
+const span = days => days.length === 1 ? date(days[0]) : `${date(days[0])} ถึง ${date(days.at(-1))} (${days.length} วัน)`;
+const shown = (v, unit = "") => v === null ? "–" : v < 0 ? "1–4" : v.toLocaleString("th-TH") + unit;
+
+function drawSets() {
+  $("sets").hidden = !data.imports.length;
+  $("sets").replaceChildren(el("h2", "ไฟล์สแกนเก่าที่นำเข้าแล้ว"), ...data.imports.map(x => {
+    const row = el("div", undefined, { className: "set" }), left = el("div");
+    left.append(el("div", span(x.days)), el("small", `${x.who} นำเข้าเมื่อ ${when(x.at)}` + (x.undone ? ` · ${x.undone.who} ยกเลิกเมื่อ ${when(x.undone.at)}` : "")));
+    row.append(left);
+    if (!x.undone) { const b = btn("ยกเลิกชุดนี้", () => undoSet(x), "risk"); b.dataset.at = x.id; row.append(b); }
+    return row;
+  }));
+}
+/** ส่งคำสั่งแล้วไปหน้าถัดไป ถ้าผู้ใช้ปิดหน้าต่างไปก่อนจะไม่เปิดขึ้นมาใหม่ */
+async function step(work, next) {
+  const mine = turn, live = () => mine === turn && $("dlg").open, all = [...$("dend").children, ...$("db").querySelectorAll("input")];
+  $("de").textContent = ""; for (const b of all) b.disabled = true;
+  try { const r = await work(); if (live()) next(r); }
+  catch (e) { if (live()) { $("de").textContent = e instanceof TypeError ? "ส่งไม่ได้ ตรวจเครือข่ายแล้วลองใหม่" : e.message; for (const b of all) b.disabled = false; } }
+}
+function pick() {
+  if (!isSecureContext) return open("นำเข้าไฟล์สแกนเก่า", [el("p", "ไฟล์มี HN จึงต้องเปิดหน้านี้ผ่านที่อยู่ที่ขึ้นต้นด้วย https:// ก่อน ถ้าไม่ทราบที่อยู่ให้ถาม IT")], [btn("ปิด", close)]);
+  const input = el("input", undefined, { type: "file", id: "ffiles", accept: ".csv,text/csv", multiple: true }), wait = el("p", "", { role: "status" });
+  open("นำเข้าไฟล์สแกนเก่า", [el("p", "เลือกไฟล์ scan-….csv จากคอมห้องยา เลือกพร้อมกันได้หลายไฟล์ ขั้นนี้ยังไม่บันทึก"), el("label", "ไฟล์สแกน", { htmlFor: "ffiles" }), input,
+    el("small", "ระบบใช้ HN เพื่อจับคู่กับใบยาเท่านั้น แล้วลบทิ้ง เก็บไว้เฉพาะยอดรวมรายวัน"), wait], [btn("ยกเลิก", close), el("button", "ตรวจไฟล์", { className: "main" })]);
+  $("form").onsubmit = e => {
+    e.preventDefault();
+    const files = [...input.files], size = files.reduce((s, f) => s + f.size, 0);
+    if (!files.length) return void ($("de").textContent = "เลือกไฟล์ก่อน");
+    if (size > MAX_MB * 1048576) return void ($("de").textContent = `ไฟล์รวมกันเกิน ${MAX_MB} MB เลือกให้น้อยลงแล้วนำเข้าหลายรอบ`);
+    wait.textContent = "กำลังตรวจและจับคู่ อย่าเพิ่งปิดหน้านี้";
+    step(async () => call({ action: "preview", files: await Promise.all(files.map(async f => ({ name: f.name, text: await f.text() }))) }, IMPORT).finally(() => { wait.textContent = ""; }), review);
+  };
+}
+function review({ id, rows, skipped, broken }) {
+  const parts = [];
+  if (rows.length) {
+    const t = el("table"), head = el("tr"), body = el("tbody"), thead = el("thead"), box = el("div", undefined, { className: "rows", tabIndex: 0 });
+    head.append(...["วันที่", "จับคู่ได้", "รอยา (ค่ากลาง)", "ไม่ได้ใช้"].map(x => el("th", x, { scope: "col" }))); thead.append(head);
+    for (const r of rows) { const tr = el("tr"); tr.append(el("td", date(r.day)), el("td", shown(r.n)), el("td", shown(r.med, " นาที")), el("td", shown(r.left))); body.append(tr); }
+    t.append(thead, body); box.append(t);
+    parts.push(el("p", "ยังไม่ได้บันทึก ตรวจตัวเลขก่อน"), box, el("small", "ไม่ได้ใช้ = หาใบยาไม่พบ สแกนใบยาเดิมซ้ำ หรือบอกไม่ได้ว่าเป็นการมาครั้งไหน จำนวน 1–4 ไม่แสดงเลขจริง"));
+    const low = rows.filter(r => r.low);
+    if (low.length) parts.push(el("div", `จับคู่ได้ไม่ถึงครึ่ง: ${low.map(r => date(r.day)).join(", ")} ตรวจว่าเลือกไฟล์ถูกและนาฬิกาของกล่องตรงก่อนบันทึก`, { className: "msg warn" }));
+  } else parts.push(el("p", "ไม่มีวันใหม่ให้นำเข้า"));
+  for (const [why, word] of Object.entries(WHY)) {
+    const d = skipped.filter(x => x.why === why).map(x => date(x.day));
+    if (d.length) parts.push(el("p", `ข้าม ${d.length} วัน (${word}): ${d.join(", ")}`));
+  }
+  if (broken) parts.push(el("p", `ข้าม ${broken.toLocaleString("th-TH")} แถวที่อ่านไม่ได้ เช่น QR ทดลอง`));
+  open(rows.length ? `ผลตรวจ ${rows.length} วัน` : "ผลตรวจ", parts, [btn("เลือกไฟล์ใหม่", pick), rows.length ? btn(`บันทึก ${rows.length} วัน`, () => step(() => call({ action: "save", id }, IMPORT), saved), "main") : btn("ปิด", close)], true);
+}
+function saved(r) {
+  open(`บันทึกแล้ว ${r.saved} วัน`, [el("p", "ดูได้ที่ Dashboard โดยเลือกวันที่หรือเดือน ส่วนการ์ดรายสัปดาห์ที่สรุปไปแล้วจะไม่เปลี่ยน"), el("p", "ไฟล์ต้นฉบับยังอยู่ในคอมห้องยาและมี HN ให้ลบเมื่อไม่ต้องใช้แล้ว")], [btn("เสร็จ", close, "main")]);
+  load();
+}
+const undoSet = x => open("ยกเลิกชุดนี้", [el("p", `ยอดห้องยาที่นำเข้า ${span(x.days)} จะหายจาก Dashboard ถ้ามีไฟล์เดิมนำเข้าใหม่ได้ ยอดจากการสแกนสดไม่กระทบ`)],
+  [btn("ไม่ทำ", close), btn("ยกเลิกยอดชุดนี้", () => step(() => call({ action: "undo", id: x.id }, IMPORT), () => { close(); load(); }), "main")]);
+$("imp").onclick = pick;
+
 $("dlg").addEventListener("close", () => { if (!$("dlg").open) $("db").replaceChildren(); }); // ไม่ทิ้งรหัสไว้ในหน้า และไม่ล้างหน้าต่างที่เพิ่งเปิดใหม่
 $("add").onclick = () => details("เพิ่มกล่อง", { name: "", room: "pharmacy", ip: "", screens: [] }, "เพิ่มและออกรหัส", "add");
 const timer = setInterval(load, 5000); load(); // แท็บที่อยู่ข้างหลังก็ต้องอัปเดต เพื่อให้ชื่อแท็บเตือนได้

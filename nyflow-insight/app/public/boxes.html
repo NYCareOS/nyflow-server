@@ -26,6 +26,11 @@ input,dialog select{font:inherit;width:100%;min-height:44px;padding:6px 10px;bor
 input:focus-visible{outline:3px solid #07514d;outline-offset:1px}
 .end{display:flex;gap:8px;justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
 .key{display:block;font:700 22px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--brand-bg);border-radius:8px;padding:12px;text-align:center;user-select:all;overflow-wrap:anywhere}
+#dlg.wide{width:min(640px,calc(100vw - 32px))}
+#dlg input[type=file]{padding:8px}
+#dlg table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}#dlg td,#dlg th{padding:7px 8px;border-bottom:1px solid var(--line)}#dlg td+td,#dlg th+th{text-align:right}
+#dlg .rows{max-height:44vh;overflow:auto;margin:12px 0}
+.set{display:flex;justify-content:space-between;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}.set:last-child{border:0}
 .err{color:#922218;font-weight:600;min-height:1.5em;margin:10px 0 0}
 ol{padding-left:22px;margin:12px 0}td,th{text-align:left}
 @media(max-width:640px){.box{grid-template-columns:1fr}.box .do{justify-content:flex-start}}
@@ -80,9 +85,10 @@ ol{padding-left:22px;margin:12px 0}td,th{text-align:left}
     <main>
       <div id="msg" role="status"></div>
       <div id="alert" role="alert"></div>
-      <div class="bar"><h1 class="page-h1" id="sum">กำลังโหลด</h1><button class="main" id="add" hidden>เพิ่มกล่อง</button></div>
+      <div class="bar"><h1 class="page-h1" id="sum">กำลังโหลด</h1><div class="do"><button id="imp" hidden>นำเข้าไฟล์สแกนเก่า</button> <button class="main" id="add" hidden>เพิ่มกล่อง</button></div></div>
       <section class="card" id="list"></section>
       <section class="card" id="extra" hidden></section>
+      <section class="card" id="sets" hidden></section>
       <section class="card" id="past" hidden><h2>ประวัติการแก้ไข</h2><div class="scroll"><table><thead><tr><th>เวลา</th><th>ใคร</th><th>ทำอะไร</th><th>กล่อง</th></tr></thead><tbody id="log"></tbody></table></div></section>
     </main>
   </div>

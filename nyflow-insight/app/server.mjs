@@ -15,6 +15,7 @@ import { CompareError, COMPARE_WORDS, compare, createCompare, parseCompare } fro
 import { ROOMS, goodKey, readBody, createStore, createScanServer, scanView, scanPeriodView, scanWeekOf } from "./scan.mjs";
 import { MODES, PUBLISH_HOUR, hideCounts, keepState, openWeek, round5, scanWeekDue, todayOut, weekOut, weekDue, weekReady } from "./publish.mjs";
 import { createBoxes, createPeople, BoxError } from "./boxes.mjs";
+import { createImports, ImportError, MAX_BODY } from "./import.mjs";
 import { SQL as SCAN_SQL, startMatching } from "./match.mjs";
 import { INTERNAL_PORT, bedsOf, createInternalServer, goodInternalKey } from "./internal.mjs";
 import { thai, minsSince, replicaLag, statusOf, healthWord, hiwinBadge } from "./health.mjs";
@@ -210,7 +211,7 @@ if (scanOn) try { // ตัวรับสแกนมีปัญหาต้�
   if (people.on) { const look = () => boxes.probe().catch(() => {}).finally(() => setTimeout(look, 3e4)); look(); }
   createScanServer({ rooms: scanRooms, boxes, store, log, degraded: matching.failing })
     .on("error", e => { scanFailed = true; log("scan_listen_failed", { code: e.code || "UNKNOWN" }); }).listen(8090, () => log("scan_started", { rooms: Object.keys(scanRooms) }));
-  scan = { store, matching, boxes };
+  scan = { store, matching, boxes, imports: createImports({ dir: "/data", store, withDb: work => withReadOnly(scanDb, work) }) };
 } catch (e) { scanFailed = true; log("scan_start_failed", { code: e.code || "UNKNOWN" }); }
 const scanHealth = () => !scanOn ? "off" : scanFailed ? "error" : scan.matching.failing() ? "degraded" : "ok";
 
@@ -236,10 +237,11 @@ function boxPages(req, path, send) {
   if (!who) return send(401, "text/plain", "หน้านี้ใช้ชื่อและรหัสของหน้าจัดการกล่อง", { "WWW-Authenticate": 'Basic realm="NYFlow boxes", charset="UTF-8"' });
   if (!scan) return json(503, { error: "ตัวรับสแกนยังไม่ทำงาน ดู log ของระบบ" });
   if (boxFiles[path]) return req.method === "GET" ? send(200, boxFiles[path][1], fs.readFileSync(new URL(boxFiles[path][0], PUB))) : send(405, "text/plain", "GET only");
-  if (req.method === "GET") return json(200, { who: who.name, admin: who.admin, now: Date.now(), ...scan.boxes.view(who.admin) });
+  if (req.method === "GET") return json(200, { who: who.name, admin: who.admin, now: Date.now(), ...scan.boxes.view(who.admin), ...(who.admin && { imports: scan.imports.view() }) });
   if (!who.admin) return json(403, { error: "บัญชีนี้ดูได้อย่างเดียว ถ้าต้องแก้ให้แจ้ง IT" });
   // หัวนี้เว็บอื่นส่งแทนผู้ดูแลไม่ได้ (เบราว์เซอร์ต้องขออนุญาตก่อน และระบบไม่อนุญาต)
   if (req.method !== "POST" || req.headers["x-nyflow-boxes"] !== "1") return json(405, { error: "คำขอไม่ถูกต้อง" });
+  if (path === "/api/boxes/import") return importScans(req, who.name, json);
   readBody(req).then(body => {
     const r = scan.boxes.change(who.name, body);
     log("box_changed", { who: who.name, action: body.action, id: r.id });
@@ -247,11 +249,30 @@ function boxPages(req, path, send) {
   }).catch(e => { if (!(e instanceof BoxError)) log("box_change_failed", { code: e.code || "UNKNOWN" }); json(e instanceof BoxError ? 400 : 503, { error: e instanceof BoxError ? e.message : "บันทึกไม่ได้ ยังไม่มีอะไรเปลี่ยน" }); });
 }
 
+/** ไฟล์มี HN จึงรับเฉพาะ HTTPS (Caddy ใส่หัวนี้เองเสมอ) หรือเปิดบนเครื่องกลางเอง ไม่เขียนไฟล์ลงดิสก์และไม่ใส่ข้อความผิดพลาดลง log */
+async function importScans(req, who, json) {
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(req.headers.host || "");
+  if (req.headers["x-forwarded-proto"] !== "https" && !local) return json(403, { error: "ไฟล์มี HN ต้องเปิดหน้านี้ผ่าน https ก่อน" });
+  try {
+    if (Number(req.headers["content-length"]) > MAX_BODY) throw new ImportError("ไฟล์รวมกันใหญ่เกินไป เลือกให้น้อยลง", 413);
+    const body = await readBody(req, MAX_BODY), { action, id } = body ?? {};
+    if (action === "preview") return json(200, await scan.imports.preview(who, body.files));
+    if (action !== "save" && action !== "undo") throw new ImportError("ไม่รู้จักคำสั่งนี้");
+    const r = scan.imports[action](who, id);
+    log(action === "save" ? "scan_import_saved" : "scan_import_undone", { who, days: r.saved ?? r.removed });
+    json(200, r);
+  } catch (e) {
+    if (e instanceof ImportError) return json(e.status, { error: e.message });
+    log("scan_import_failed", { code: e.code || "UNKNOWN" });
+    json(503, { error: "ทำไม่สำเร็จ ฐานสำรองหรือดิสก์มีปัญหา ลองใหม่ ถ้ายังไม่ได้ให้ดู log ของระบบ" });
+  }
+}
+
 http.createServer((req, res) => {
   const send = (code, type, body, extra) => { res.writeHead(code, { ...head, "Content-Type": type + "; charset=utf-8", ...extra }); res.end(body); };
   const json = (code, x, extra) => send(code, "application/json", JSON.stringify(x), extra);
   const path = req.url.split("?")[0];
-  if (boxFiles[path] || path === "/api/boxes") return boxPages(req, path, send);
+  if (boxFiles[path] || path === "/api/boxes" || path === "/api/boxes/import") return boxPages(req, path, send);
   const fullPost = req.method === "POST" && (path === "/api/full/login" || path === "/api/full/logout");
   if (req.method !== "GET" && !fullPost) return send(405, "text/plain", "GET only");
   if (path === "/health") { const s = status(); return send(200, "application/json", JSON.stringify({ web: "ok", data: healthWord(s, state.today), fetchedAt: s.fetchedAt, scan: scanHealth(), hiwin: hiwinBadge(s, state.today, { demo: db.host === "sample", tried }) })); }
@@ -271,7 +292,7 @@ http.createServer((req, res) => {
   if (path === "/alert-strip.js") return send(200, "text/javascript", fs.readFileSync(new URL("alert-strip.js", PUB)));
   const secureCookie = Boolean(req.headers["x-nyflow-overview"] || req.headers["x-forwarded-proto"] === "https");
   const fullScanPayload = () => scanView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), thai().slice(0, 10), { unsure: scan?.store.unsure(), total: scan?.store.total(), week: state.scanWeek });
-  const periodScanPayload = (period, isFull) => { const out = scanPeriodView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r)), scan && scan.store.report(), { from: period.from, until: period.until, unsure: scan?.store.unsure(), total: scan?.store.total(), round: !isFull && mode !== "exact" ? round5 : null });
+  const periodScanPayload = (period, isFull) => { const out = scanPeriodView(scanHealth(), ROOMS.filter(r => scanRooms[r] || scan?.boxes.rooms().includes(r) || (r === "pharmacy" && scan?.imports.any())), scan && scan.store.report(), { from: period.from, until: period.until, unsure: scan?.store.unsure(), total: scan?.store.total(), round: !isFull && mode !== "exact" ? round5 : null });
     return !isFull && mode !== "exact" && openWeek(period) ? { ...out, receive: hideCounts(out.receive) } : out; };
   if (path === "/api/full/status") {
     const auth = fullAuth.authorize(req.headers.cookie);
