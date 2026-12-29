@@ -704,6 +704,12 @@ body.cmp :is(.tb-group, .tb-pill.target) { display: none; } /* หน้าน�
   #report .rep-key .p { opacity: .28; }
   #report .rep-key .t { width: 0; height: 12px; background: none; border-left: 2px dashed var(--navy); vertical-align: -2px; }
   #report .scroll { overflow: visible; }
+  #report .rep-map { break-inside: avoid; }
+  #report .rep-heat span { white-space: nowrap; margin-right: 10px; font-size: 9pt; }
+  #report .rep-heat i { display: inline-block; width: 13px; height: 10px; margin: 0 4px 0 2px; border: 1px solid var(--line); }
+  #report .rep-days :is(th, td):nth-child(3), #report .rep-steps :is(th, td):last-child { text-align: left; }
+  #report section p { padding-top: 3px; break-inside: avoid; }
+  #report .rep-steps tbody th { padding-top: 7px; }
   #report table { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
   #report :is(th, td) { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: right; vertical-align: top; white-space: normal; background: none; color: inherit; }
   #report :is(th, td):first-child { text-align: left; }

@@ -112,3 +112,66 @@ test("หน้าเว็บ: ผังเต็ม บรรทัดสร�
   win.nyflowNeck.show(a, { ...ctx, clinic: "20100" }); assert.match(a.innerHTML, /รอบแรกมีเฉพาะ/);
   assert.equal(calls, 1);
 });
+
+/** หน้าเว็บจริงกับ report.js จริง: reply(url) ให้คำตอบของ server ตามที่แต่ละข้อทดสอบต้องการ */
+function screen(reply) {
+  const win = {}, asked = [], read = f => readFileSync(new URL(`../nyflow-insight/app/public/${f}`, import.meta.url), "utf8"), el = { innerHTML: "", on: {}, querySelectorAll: () => [], querySelector: q => ({ addEventListener: (_, f) => { el.on[q] = f; } }) };
+  const box = vm.createContext({ window: win, document: {}, Intl, setTimeout, fetch: async u => { asked.push(u); const b = reply(u, asked); return { ok: !b.error, status: b.error ? 500 : 200, json: async () => b }; } });
+  for (const f of ["report.js", "bottleneck.js"]) vm.runInContext(read(f), box);
+  const R = win.nyflowReport; let make = null;
+  R.info = { version: "9.9.9-test", sample: true };
+  const bar = R.bar; R.bar = (f, ...a) => { make = f; return bar(f, ...a); };
+  return { el, asked, R, wait: () => new Promise(r => setTimeout(r, 5)), show: c => win.nyflowNeck.show(el, { clinic: "10100", kind: "week", query: "week=2026-12-14", full: false, hasWeek: true, ...c }), get make() { return make; }, csv: () => R.csv(R.finish(make())) };
+}
+const kinds = h => [...h.matchAll(/data-rep="(\w+)"/g)].map(m => m[1]);
+const WEEK = foldRows([...many(42, i => row(MON, 540, 600, 603 + 3 * i)), ...many(3, () => row(MON, 840, 855, 900))]);
+const answer = full => ({ full, fetchedAt: "2026-12-29 11:05", bottleneck: summarize(WEEK, week, full) });
+
+test("ออกรายงานคอขวด: PDF มีครบทุกส่วน CSV มีทุกช่วง และไม่ส่งรหัสภายใน", async () => {
+  const s = screen(() => answer(false));
+  s.show(); await s.wait();
+  assert.deepEqual(kinds(s.el.innerHTML), ["pdf", "csv", "png"]);
+  const d = s.make(), t = s.R.plain(s.R.paper(s.R.finish(d)));
+  for (const w of ["แน่นสุดวันจันทร์ 14 ธ.ค. 09:00–09:30 น. รอราว 40 คน", "ส่วนใหญ่รอซักประวัติ ซึ่งยังไม่เปิด", "คอขวดรายวัน", "10:00–11:30 พบแพทย์", "แยกขั้นตอนของวันที่แน่นสุด: วันจันทร์ 14 ธ.ค.", "อาจเป็นวันหยุด", "ยังไม่มีรอรับยา", "รวมเวลาที่กำลังตรวจ", "ตั้งแต่ 10 คนขึ้นไป", "ข้อมูลสมมติ"]) assert.ok(t.includes(w), w);
+  assert.doesNotMatch(d.body + d.chart, /undefined|NaN|null|>-3|Infinity/);
+  assert.equal(d.file, "NYFlow-คอขวดตามเวลา-OPD-2026-12-14_2026-12-20");
+  assert.equal(d.rows.length, 20 * 6 + 4, "วันเดียวที่มีข้อมูล 20 ช่วง × 6 ตัวเลข และวันว่างวันละแถว");
+  for (const r of d.rows) if (r.metric.startsWith("คนรอ")) assert.ok(r.val[0] === "" ? /น้อยกว่า 5|ไม่มีข้อมูล/.test(r.val[1]) : r.val[0] >= 5 && r.val[0] % 5 === 0, String(r.val));
+  assert.deepEqual(Array.from(d.rows.find(r => r.part === "จันทร์ 10:00–10:30" && r.metric === "คอขวด").val), ["พบแพทย์", "คอขวด"]);
+  assert.doesNotMatch(s.csv(), /,-3,|undefined|NaN/);
+});
+
+test("ออกรายงานคอขวดจากโหมดเลขเต็ม: ไฟล์เหมือนโหมดปกปิดทุกตัว และไม่มีชุดปกปิดก็ไม่มีปุ่ม", async () => {
+  const m = screen(() => answer(false)), f = screen(u => answer(u.includes("/full/")));
+  m.show(); await m.wait();
+  f.show({ full: true }); await f.wait(); await f.wait();
+  assert.match(f.el.innerHTML, /รอ 42 คน/, "หน้าจอเป็นเลขเต็ม");
+  assert.match(f.el.innerHTML, /ไฟล์ส่งออกยังเป็นแบบปกปิดเสมอ/);
+  assert.equal(JSON.stringify(f.make()), JSON.stringify(m.make()));
+  // ชุดปกปิดโหลดไม่ได้: ไม่มีปุ่ม ไม่วนถามเอง กดลองใหม่แล้วจึงกลับมา
+  let down = true;
+  const e = screen(u => (u.includes("/full/") ? answer(true) : down ? { error: "x" } : answer(false)));
+  e.show({ full: true }); await e.wait(); await e.wait();
+  assert.deepEqual(kinds(e.el.innerHTML), []);
+  assert.match(e.el.innerHTML, /ปิดการส่งออกไว้ชั่วคราว/);
+  assert.equal(e.asked.length, 2);
+  down = false; e.el.on["#nkRepRetry"](); await e.wait();
+  assert.deepEqual(kinds(e.el.innerHTML), ["pdf", "csv", "png"]);
+  // server ตอบเลขเต็มมาในช่องปกปิด ต้องไม่ยอมออกไฟล์
+  const bad = screen(() => answer(true));
+  bad.show({ full: true }); await bad.wait(); await bad.wait();
+  assert.deepEqual(kinds(bad.el.innerHTML), []);
+});
+
+test("ออกรายงานคอขวด: รายเดือน CSV มีทั้งวันปกติและวันที่แน่น ช่วงที่ยังไม่จบหรือไม่มีสิทธิ์ไม่มีปุ่ม", async () => {
+  const mondays = ["2026-11-02", "2026-11-09", "2026-11-16"], days = foldRows(mondays.flatMap((d, i) => many(20 * (i + 1), () => row(d, 540, 600, 660))));
+  const month = { from: "2026-11-01", to: "2026-12-01", until: "2026-11-30", kind: "month" }, s = screen(() => ({ full: false, fetchedAt: "2026-12-29 11:05", bottleneck: summarize(days, month, false) }));
+  s.show({ kind: "month", query: "month=2026-11" }); await s.wait();
+  const d = s.make(), of = f => d.rows.find(r => r.part === "จันทร์ 09:00–09:30" && r.metric === "คนรอ: ซักประวัติ" && r.filter.startsWith(f)).val[0];
+  assert.deepEqual([of("วันปกติ"), of("วันที่แน่น")], [40, 60]);
+  assert.ok(d.rows.some(r => r.metric === "คนมาถึง"));
+  const no = screen(() => answer(false));
+  no.show({ unfinished: true }); assert.deepEqual(kinds(no.el.innerHTML), []);
+  no.R.info = null; no.show(); await no.wait();
+  assert.deepEqual(kinds(no.el.innerHTML), []);
+});

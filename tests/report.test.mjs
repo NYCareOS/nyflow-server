@@ -153,6 +153,39 @@ test("รายงาน CSV: แยก 0, <5, ซ่อน และไม่�
   }
 });
 
+test("รายงาน OPD และ NCD: ปุ่มตามช่วง ตัวเลขชุดเดียวกับหน้าจอ และแต่ละหน่วยได้ของตัวเอง", async () => {
+  for (const hash of ["#opd", "#ncd"]) {
+    assert.deepEqual((await open({ hash, week: true })).kinds(), [], "server ไม่ส่งสิทธิ์มา");
+    assert.deepEqual((await open({ report: REPORT, hash })).kinds(), ["pdf"]);
+    assert.deepEqual((await open({ report: REPORT, hash, week: true })).kinds(), ["pdf", "csv", "png"]);
+  }
+  for (const hash of ["#er", "#support"]) assert.deepEqual((await open({ report: REPORT, hash, week: true })).kinds(), [], hash);
+  const p = await open({ report: REPORT, hash: "#opd", week: true }), d = await p.press("pdf"), t = text(d.html);
+  for (const w of ["เวลารอ OPD", "14 ธ.ค. 2569 ถึง 20 ธ.ค. 2569", "1,207 ครั้ง", "63%", "ยังไม่รวมรอรับยา", "รอนานที่ช่วงไหน"]) assert.ok(t.includes(w), w);
+  assert.doesNotMatch(t, /undefined|NaN|null|-\d/);
+  assert.equal(d.name, "NYFlow-เวลารอ-OPD-2026-12-14_2026-12-20");
+  await p.press("csv");
+  const rows = await csvOf(p.saved[0]), v = m => { const r = rows.find(x => x["ตัวชี้วัด"] === m); return [r["ค่า"], r["สถานะ"]]; };
+  assert.deepEqual(v("รับบริการ"), [1207, "ตัวเลข"]);
+  assert.deepEqual(v("ถึงห้องยาใน 120 นาที"), [63, "ตัวเลข"]);
+  assert.deepEqual([...new Set(rows.map(r => r["จุดบริการ"]))], ["OPD", "ห้องยา (ทั้ง รพ.)"]);
+  const n = await open({ report: REPORT, hash: "#ncd", week: true });
+  assert.match(text((await n.press("pdf")).html), /<5 ครั้ง/);
+  await n.press("csv");
+  const few = (await csvOf(n.saved[0])).find(r => r["ตัวชี้วัด"] === "รับบริการ");
+  assert.deepEqual([few["จุดบริการ"], few["ค่า"], few["สถานะ"]], ["NCD", "", "<5"]);
+});
+
+test("รายงาน OPD วันนี้: ปัดทีละ 5 มีป้าย และหน้าจอกลับเป็นเลขเดิม", async () => {
+  const p = await open({ report: REPORT, hash: "#opd" }), t = text((await p.press("pdf")).html);
+  for (const w of ["ข้อมูลยังไม่ครบวัน", "ราว 85 ครั้ง", "ราว 65%"]) assert.ok(t.includes(w), w);
+  assert.doesNotMatch(t, /(?<!\d)87 ครั้ง|(?<!\d)63%/);
+  await p.press("csv"); await p.press("png");
+  assert.equal(p.saved.length, 0);
+  p.redraw();
+  assert.match(text(p.html()), /87 ครั้ง/);
+});
+
 const cmp = { today: "2026-12-23", mode: "ba", unit: "10100", type: "all", ctl: "", have: { from: "2026-01-05", until: "2026-12-20", weeks: 50 }, spanA: { from: "2026-10-05", until: "2026-11-01", weeks: 4, done: 4 }, spanB: { from: "2026-11-16", until: "2026-12-13", weeks: 4, done: 4 }, wash: 2, change: "2026-11-02", state: "ok",
   a: { med: 106, p80: 162, pass: 60, n: 2480, used: 4 }, b: { med: 89, p80: 135, pass: 73, n: 2475, used: 4 }, diff: { med: -17, lo: -24, hi: -10, p80: -27, pass: 13 }, trend: null, control: null, verdict: "down", trust: "fair", why: [], warn: [],
   weeks: [["2026-10-05", "a", 107], ["2026-10-12", "a", 105], ["2026-11-02", "wash", null], ["2026-11-16", "b", 89], ["2026-11-23", "b", 88]].map(([w, part, med]) => ({ w, part, med, quiet: 0 })) };
