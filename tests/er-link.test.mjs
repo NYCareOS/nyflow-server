@@ -364,7 +364,9 @@ test("เกณฑ์ 120 นาทีไม่อยู่ในส่วนข
 test("ตารางสูตร ER บอกสถานะตรงกับที่วัดได้จริง", async () => {
   const rows = html => Object.fromEntries([...html.slice(html.indexOf("แยกสูตรตัวชี้วัด ER")).matchAll(/<tr>.*?<strong>(.*?)<\/strong>.*?<\/tr>/gs)].map(m => [m[1], m[0]]));
   const on = await renderEr({ erLinkToday: await linkToday() }), a = rows(on), b = rows(await renderEr({ erLinkToday: { on: false } }));
-  assert.match(a["ESI Time-to-Doctor"], /ยังวัดไม่ได้<\/span> ไม่มีเวลาที่แพทย์เริ่มตรวจ Link วัดได้เฉพาะถึงคัดกรอง/);
+  assert.match(a["ESI Time-to-Doctor"], /ยังวัดไม่ได้<\/span> ไม่มีเวลาที่แพทย์เริ่มตรวจ Link วัดได้เฉพาะลงทะเบียนถึงคัดกรอง/);
+  assert.match(on, /<span>ลงทะเบียน HiWin → คัดกรอง \(Triage\)<\/span>/);
+  assert.match(on, /คัดกรองก่อนลงทะเบียนนับเป็น 0 นาที/);
   assert.match(a["ED LOS"], /วัดจาก NYFlow Link/);
   assert.match(a["20-70-30 (K-Chart)"], /ยังไม่ได้วัด/);
   assert.match(a["20-70-30 (สธ. 2570)"], /ยังวัดไม่ได้/);

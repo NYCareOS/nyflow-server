@@ -167,7 +167,8 @@ function erLinkCard(el, isFull, span, er) {
     .filter(([, v]) => showItem(v))
     .map(([k, v]) => `${DISP_LABEL[k] || esc(k)} <strong>${linkCnt(v, rd)}</strong>`);
   const notes = [
-    "เวลารอแพทย์จริง (ESI Time-to-Doctor) ยังไม่มีใน NYFlow Link ตอนนี้วัดได้เฉพาะ มาถึง → คัดกรอง และ มาถึง → จำหน่าย",
+    "เวลารอแพทย์จริง (ESI Time-to-Doctor) ยังไม่มีใน NYFlow Link ตอนนี้วัดได้เฉพาะ ลงทะเบียน → คัดกรอง และ มาถึง → จำหน่าย",
+    "เวลาคัดกรองนับเฉพาะเคสที่ลงทะเบียนที่ ER ใน HiWin และผูก VN แล้ว รายที่คัดกรองก่อนลงทะเบียนนับเป็น 0 นาที",
   ];
   if (rd ? tr.retro > 0 : tr.retro !== 0 && tr.retro != null) {
     notes.push(`มีเคสที่บันทึกเวลาคัดกรองย้อนหลัง/ประมาณการ ${linkCnt(tr.retro, rd)} (อาจทำให้เวลาคัดกรองคลาดเคลื่อน)`);
@@ -186,7 +187,7 @@ function erLinkCard(el, isFull, span, er) {
       <div class="kpi teal"><span>เคส ER ${scope === "today" ? "วันนี้" : scope === "week" ? "ทั้งสัปดาห์" : "ช่วงที่เลือก"} (NYFlow Link)</span><b>${linkCnt(c.total, rd)}</b><small>จำหน่ายแล้ว ${linkCnt(c.closed, rd)} · ค้างอยู่ ${linkCnt(c.open, rd)} · ผูกบัตร/HN ${linkCnt(c.bound, rd)}</small></div>
       <div class="kpi"><span>อยู่ไม่เกิน 4 ชม. (เป้า ER)</span><b>${passTxt(lo.in4h)}</b><small>ของเคสที่จำหน่ายแล้วและมีเวลา ${linkCnt(lo.n, rd)} · เกิน 4 ชม. ${linkCnt(lo.over4h, rd)}</small></div>
       <div class="kpi"><span>มาถึง → จำหน่าย (ED LOS)</span><b>${los.main}</b><small>${los.sub}</small></div>
-      <div class="kpi"><span>มาถึง → คัดกรอง (Triage)</span><b>${tri.main}</b><small>${tri.sub}</small></div>
+      <div class="kpi"><span>ลงทะเบียน HiWin → คัดกรอง (Triage)</span><b>${tri.main}</b><small>${tri.sub}</small></div>
     </div>
     ${delayBars(el, rd)}
     ${hiwinLine(er)}
@@ -1007,7 +1008,7 @@ function draw() {
         ${table(
           ["สูตร ER", "จุดเริ่ม → จุดจบ", "สถานะตอนนี้"],
           [
-            ["<strong>ESI Time-to-Doctor</strong>", "มาถึง → คัดกรอง/พบแพทย์ (L1 ≤4, L2 ≤10, L3 ≤30 นาที)", `${NOT_YET} ไม่มีเวลาที่แพทย์เริ่มตรวจ${link?.on ? " Link วัดได้เฉพาะถึงคัดกรอง" : ""}`],
+            ["<strong>ESI Time-to-Doctor</strong>", "มาถึง → คัดกรอง/พบแพทย์ (L1 ≤4, L2 ≤10, L3 ≤30 นาที)", `${NOT_YET} ไม่มีเวลาที่แพทย์เริ่มตรวจ${link?.on ? " Link วัดได้เฉพาะลงทะเบียนถึงคัดกรอง" : ""}`],
             ["<strong>ED LOS</strong>", "มาถึง → จำหน่าย (Admit / Refer / กลับบ้าน ≤240 นาที)", link?.on ? '<span class="pill">วัดจาก NYFlow Link</span>' : `${NOT_YET} ต้องเปิดใช้ NYFlow Link ก่อน`],
             ["<strong>20-70-30 (K-Chart)</strong>", "มาถึง→เข้า ER (20) · เข้า ER→สั่งยา/Admit (70) · สั่งยา→ห้องยา/ส่งต่อ (30)", '<span class="pill warn">ยังไม่ได้วัด</span> หน้านี้ยังไม่คำนวณ แยกไว้เทียบ K-Chart'],
             ["<strong>20-70-30 (สธ. 2570)</strong>", "มาถึง→แพทย์ (20) · แพทย์→ผล Lab/XR ครบ (70) · ผลครบ→ออก ER (30)", `${NOT_YET} ไม่มีเวลาที่แพทย์เริ่มตรวจ แยกไว้ตามนโยบาย สธ. 2570`],

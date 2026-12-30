@@ -95,6 +95,41 @@ def esi_rows(rows: list | None) -> list:
               for r in rows)]
 
 
+def esi_triage(summaries: list, cells: list | None) -> list | None:
+    """HiWin registration to first ESI per level, with a total row. `cells` come from app.er_day_triage; None if a day lost them."""
+    if cells is None:
+        return None
+    out = []
+    for k, label in (*((k, "ยังไม่ระบุ ESI" if k == "unassigned" else k) for k in ESIS), ("all", "รวม")):
+        keys = ESIS if k == "all" else (k,)
+        got = [c[x] for c in cells for x in keys if x in c]
+        m = [v for c in got for v in c["minutes"]]
+        n = sum(s["by_esi"].get(x, 0) for s in summaries for x in keys)
+        elsewhere = sum(c["elsewhere"] for c in got)
+        out.append({"key": k, "label": label, "total": n, "measured": len(m), "median_min": int(median(m) + .5) if m else None,
+                    "max_min": max(m, default=None), "le5": sum(v <= 5 for v in m), "le10": sum(v <= 10 for v in m),
+                    "before": sum(c["before"] for c in got), "elsewhere": elsewhere, "no_time": n - len(m) - elsewhere})
+    return out
+
+
+def day_esi_triage(summary: dict, triage: dict | None) -> list | None:
+    """The same table for the daily page."""
+    if triage is None:
+        return esi_triage([summary], None if summary["counts"]["total"] else [])
+    return esi_triage([summary], [triage.get(s, {}) for s in (SHIFTS if summary["shift"] == "all" else [summary["shift"]])])
+
+
+def triage_rows(rows: list | None) -> list:
+    """CSV lines of the triage table."""
+    title = "เวลารอคัดแยกแยกตาม ESI (ลงทะเบียน HiWin ถึงบันทึก ESI ครั้งแรก)"
+    if rows is None:
+        return [[title, "ไม่มีข้อมูล เพราะบางวันถูกลบรายละเอียดไปก่อนระบบเริ่มเก็บเวลา"]]
+    return [[title, "ผู้รับบริการ", "วัดเวลาได้", "มัธยฐาน (นาที)", "สูงสุด (นาที)", "ไม่เกิน 5 นาที", "ไม่เกิน 10 นาที",
+             "คัดแยกก่อนลงทะเบียน (นับเป็น 0 นาที)", "ลงทะเบียนที่จุดอื่น (ไม่นับ)", "ไม่มีเวลาให้คิด"],
+            *([r["label"], *("" if r[k] is None else r[k] for k in
+               ("total", "measured", "median_min", "max_min", "le5", "le10", "before", "elsewhere", "no_time"))] for r in rows)]
+
+
 def total(parts: list) -> dict:
     """Add up (summary, los minutes or None) pairs. The median needs every case, so it stays None if one day lost its minutes."""
     out = {"counts": dict.fromkeys(COUNTS, 0), "by_esi": dict.fromkeys(ESIS, 0), "by_disposition": dict.fromkeys(DISPOSITIONS, 0)}
@@ -143,6 +178,11 @@ def report(period: dict, days: list, shift: str = "all") -> dict:
     def parts(rows, shifts):
         return [(d[s], None if d.get("los_minutes") is None else d["los_minutes"].get(s, {})) for d in rows for s in shifts]
 
+    def triage():
+        if any(d.get("triage_minutes") is None and d[s]["counts"]["total"] for d in days for s in chosen):
+            return None
+        return esi_triage([d[s] for d in days for s in chosen], [(d.get("triage_minutes") or {}).get(s, {}) for d in days for s in chosen])
+
     def busy(rows):
         return sum(any(d[s]["counts"]["total"] for s in chosen) for d in rows)
 
@@ -161,7 +201,7 @@ def report(period: dict, days: list, shift: str = "all") -> dict:
         breakdown.append({"key": k, "label": _mon(at) if by_month else _day(at), "days_with_cases": busy(groups.get(k, [])),
                           **total(parts(groups.get(k, []), chosen))})
     out = {"ok": True, "period": {**period, "days_with_cases": busy(days), "by": "month" if by_month else "day"},
-           "shift": shift, **total(parts(days, chosen)), "esi_los": esi_los(parts(days, chosen)), "breakdown": breakdown}
+           "shift": shift, **total(parts(days, chosen)), "esi_los": esi_los(parts(days, chosen)), "esi_triage": triage(), "breakdown": breakdown}
     if shift == "all":
         out["by_shift"] = [{"key": s, "label": label, **total(parts(days, [s]))} for s, label in SHIFTS.items()]
     return out
@@ -196,7 +236,7 @@ def csv_text(res: dict, origins: dict, delays: dict) -> str:
     for r in res["delay_reasons"]:
         rows.append(line(f"สาเหตุเกิน 2 ชม.: {delays.get(r['code'], r['code'])}",
                          lambda c: next((x["count"] for x in c["delay_reasons"] if x["code"] == r["code"]), 0)))
-    rows += [[], *esi_rows(res["esi_los"])]
+    rows += [[], *esi_rows(res["esi_los"]), [], *triage_rows(res["esi_triage"])]
     rows += [[], ["เดือน" if p["by"] == "month" else "วันที่", "วันที่มีเคส", "ผู้รับบริการ", *ESIS[:5], "ยังไม่ระบุ ESI",
                   *DISPOSITIONS.values(), "LOS มัธยฐาน (นาที)", "LOS เฉลี่ย (นาที)", "จำหน่ายออกเกิน 2 ชม."]]
     for b in res["breakdown"]:

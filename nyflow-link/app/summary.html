@@ -171,6 +171,8 @@
     </div>
     <div class="scroll" style="margin-top:10px"><table class="wide"><thead id="esiHead"></thead><tbody id="esiBody"></tbody></table></div>
     <div id="esiNote" class="muted"></div>
+    <div class="scroll" style="margin-top:14px"><table class="wide"><thead id="triHead"></thead><tbody id="triBody"></tbody></table></div>
+    <div id="triNote" class="muted"></div>
   </section>
 
   <div class="grid2">
@@ -324,6 +326,17 @@ function showEsiLos(r) {
     : 'ไม่มีเวลาแยกตาม ESI เพราะบางวันถูกลบรายละเอียดไปก่อนระบบเริ่มเก็บเวลา';
 }
 
+function showEsiTriage(r) {
+  const cols = [['ทั้งหมด', 'total'], ['วัดได้', 'measured'], ['มัธยฐาน (น.)', 'median_min'], ['นานสุด (น.)', 'max_min'], ['≤ 5 น.', 'le5'], ['≤ 10 น.', 'le10'],
+    ['คัดแยกก่อนลงทะเบียน', 'before'], ['ลงทะเบียนที่จุดอื่น', 'elsewhere'], ['ไม่มีเวลา', 'no_time']];
+  const rows = r.esi_triage;
+  $('triHead').innerHTML = rows ? `<tr><th>เวลารอคัดแยก</th>${cols.map(c => `<th>${c[0]}</th>`).join('')}</tr>` : '';
+  $('triBody').innerHTML = rows ? rows.map(x => `<tr${x.key === 'all' ? ' class="sum"' : ''}><td>${esc(x.label)}</td>${cols.map(c => `<td>${esc(x[c[1]] ?? '-')}</td>`).join('')}</tr>`).join('') : '';
+  $('triNote').textContent = rows
+    ? 'นับจากลงทะเบียน ER ใน HiWin ถึงบันทึก ESI ครั้งแรก คัดแยกก่อนลงทะเบียนนับเป็น 0 นาทีและรวมในมัธยฐาน ส่วนรายที่ลงทะเบียนที่จุดอื่น หรือไม่มีเวลา (ยังไม่ผูก VN หรือห่างเกิน 8 ชม.) ไม่นำมาคิด'
+    : 'ไม่มีเวลารอคัดแยก เพราะบางวันถูกลบรายละเอียดไปก่อนระบบเริ่มเก็บเวลา';
+}
+
 async function loadHealth() {
   try {
     const h = await fetch('/api/health?ws=' + encodeURIComponent(WS)).then(x => x.json());
@@ -351,6 +364,10 @@ function buildCopyText(d) {
     `• ผูก VN แล้ว: ${c.bound}/${c.total} ราย (รอผูก ${c.pending_bind})`
   ];
   if (d.esi_los) lines.push('• LOS มัธยฐานแยก ESI: ' + d.esi_los.filter(x => x.completed_count).map(x => `${x.label} ${x.median_min} น. (${x.completed_count} ราย)`).join(' | '));
+  if (d.esi_triage) {
+    const t = d.esi_triage.filter(x => x.measured);
+    if (t.length) lines.push('• เวลารอคัดแยก (ลงทะเบียน HiWin → ESI ครั้งแรก) มัธยฐาน: ' + t.map(x => `${x.label} ${x.median_min} น. (${x.measured} ราย)`).join(' | '));
+  }
   if (d.by_origin) lines.push('• ส่งมาจาก: ' + Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `${lbl} ${d.by_origin[k] || 0}`).join(' | '));
   if (d.delay_reasons && d.delay_reasons.length) {
     const top = d.delay_reasons.map(x => `${DELAY_LABEL[x.code] || x.code} (${x.count})`).join(', ');
@@ -412,6 +429,7 @@ async function loadSummary() {
   $('e4').textContent = e['ESI-4'];
   $('e5').textContent = e['ESI-5'];
   showEsiLos(r);
+  showEsiTriage(r);
 
   $('dispBody').innerHTML = Object.entries(DISP_LABEL)
     .filter(([k]) => k !== 'other' || dp[k] > 0)
