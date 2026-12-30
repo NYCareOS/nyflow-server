@@ -1,6 +1,6 @@
 {
   "name": "nyflow-insight",
-  "version": "1.2.0-rc.10",
+  "version": "1.2.0-rc.11",
   "private": true,
   "type": "module",
   "dependencies": { "mysql2": "^3.14.0" }
