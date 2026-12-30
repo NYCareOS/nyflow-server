@@ -3,7 +3,7 @@
 Runs on a separate small server on an internal Docker port (8791) that compose does not publish.
 It stays off until INTERNAL_ORIGIN_KEY is set.
 - GET /er-origin: five origin counts for today (used by /overview and /details)
-- GET /er-metrics[?from=YYYY-MM-DD&until=YYYY-MM-DD]: ER triage time & ED LOS aggregate stats (used by /journey#er)
+- GET /er-metrics[?from=YYYY-MM-DD&until=YYYY-MM-DD]: ER triage time (from HiWin registration) & ED LOS aggregate stats (used by /journey#er)
 """
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

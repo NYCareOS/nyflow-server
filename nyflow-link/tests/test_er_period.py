@@ -95,6 +95,25 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(er_period.day_esi_los({**shift(2, [50, 60]), "shift": "morning"}, minutes)[2]["median_min"], 55)
         self.assertIsNone(er_period.day_esi_los({**shift(1, [5]), "shift": "all"}, None))
 
+    def test_triage_time_per_esi(self):
+        cell = lambda minutes, before=0, elsewhere=0: {"minutes": minutes, "before": before, "elsewhere": elsewhere}
+        a = {**day("2026-11-01", night=[9], morning=[9] * 5), "triage_minutes": {"night": {"ESI-3": cell([12])}, "morning": {"ESI-3": cell([0, 0, 6], 1, 1)}}}
+        b = {**day("2026-11-02", morning=[9], esi="ESI-1"), "triage_minutes": {"morning": {"ESI-1": cell([5])}}}
+        rows = {x["key"]: tuple(x.values())[2:] for x in self.make([a, b])["esi_triage"]}
+        self.assertEqual(rows["ESI-3"], (6, 4, 3, 12, 2, 3, 1, 1, 1))  # total, measured, median, max, <=5, <=10, before, elsewhere, no time
+        self.assertEqual(rows["all"], (7, 5, 5, 12, 3, 4, 1, 1, 1))
+        self.assertEqual(rows["ESI-5"], (0, 0, None, None, 0, 0, 0, 0, 0))
+        self.assertEqual(self.make([a, b], shift_="night")["esi_triage"][-1]["measured"], 1)
+        one = er_period.day_esi_triage({**a["morning"], "shift": "morning"}, a["triage_minutes"])
+        self.assertEqual((one[2]["total"], one[2]["median_min"], one[-1]["no_time"]), (5, 0, 1))
+
+        lost = {**day("2026-11-03", morning=[9]), "triage_minutes": None}
+        r = self.make([a, lost])
+        self.assertIsNone(r["esi_triage"])
+        self.assertIn("เวลารอคัดแยก", er_period.csv_text(r, {}, {}))
+        self.assertIsNone(er_period.day_esi_triage({**lost["morning"], "shift": "all"}, None))
+        self.assertEqual(self.make([a, lost], shift_="night")["esi_triage"][2]["measured"], 1)  # the lost day has no night case
+
     def test_every_day_or_month_is_listed(self):
         r = self.make([day("2026-11-03", morning=[5])])
         self.assertEqual((len(r["breakdown"]), r["period"]["days_with_cases"], r["breakdown"][0]["counts"]["total"]), (30, 1, 0))

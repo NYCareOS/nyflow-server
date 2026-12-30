@@ -184,6 +184,19 @@ if APP:
 
     code, body = inside("/er-origin", "Bearer " + ORIGIN_KEY)
     check("Dashboard gets the same numbers", code == 200 and body == {"date": s["date"], "by_origin": s["by_origin"]}, (code, body))
+    auth = "Bearer " + ORIGIN_KEY
+    t0, all0 = (lambda b: (b["triage"], b["counts"]["total"]))(inside("/er-metrics", auth)[1])
+    waits = [("ER", 7), ("ER", -5), ("OPD", 20), None]  # minutes from HiWin registration to the ESI; None = no VN yet
+    for w in waits:
+        case = post("record-no-card", esi=3)["encounter_id"]
+        if w:
+            hn = "9" + uuid.uuid4().hex[:8]
+            sql(f"insert into app.his_patient(hn) values ('{hn}'); insert into app.patient(hn,display_name) values ('{hn}','TEST');"
+                f"insert into app.his_visit(vn,hn,service_point,visit_type,registered_at) select 'VN{hn}','{hn}','{w[0]}','{w[0]}',arrived_at - interval '{w[1]} minutes' from app.encounter where id='{case}';"
+                f"update app.encounter set registration_status='bound',his_visit_number='VN{hn}',patient_id=(select id from app.patient where hn='{hn}') where id='{case}'")
+    t, total = (lambda b: (b["triage"], b["counts"]["total"]))(inside("/er-metrics", auth)[1])
+    check("Dashboard triage time runs from HiWin registration, ER visits only, before registration = 0",
+          (total - all0, *(t[k] - t0[k] for k in ("n", "le5", "le10", "retro"))) == (4, 2, 1, 2, 0), (t0, t))
     check("wrong or missing key refused", [inside("/er-origin", a) for a in ("", "Bearer x", ORIGIN_KEY)] == [(401, {"ok": False})] * 3)
     check("nothing else is served there", inside("/api/triage/recent", "Bearer " + ORIGIN_KEY)[0] == 404)
     check("not reachable on the public port", raw("/er-origin")[0] == 404)

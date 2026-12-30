@@ -1049,6 +1049,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             los = triage_rpc("select app.er_los_minutes(%s::date)", (res["date"],))
             res["esi_los"] = er_period.day_esi_los(res, los.get("minutes"))
+            res["esi_triage"] = er_period.day_esi_triage(res, los.get("triage"))
             if parsed.path == "/api/er/summary":
                 self._json(200, res)
                 return
@@ -1084,7 +1085,7 @@ class Handler(BaseHTTPRequestHandler):
             ]
             for dr in res.get("delay_reasons") or []:
                 rows.append((f"สาเหตุเกิน 2 ชม.: {DELAY_LABELS.get(dr['code'], dr['code'])}", dr["count"]))
-            rows += [(), *er_period.esi_rows(res["esi_los"])]
+            rows += [(), *er_period.esi_rows(res["esi_los"]), (), *er_period.triage_rows(res["esi_triage"])]
             csv_lines = [",".join('"' + str(v).replace('"', '""') + '"' for v in r) for r in rows]
             body = ("\ufeff" + "\r\n".join(csv_lines) + "\r\n").encode("utf-8")
             fname = f"er-summary-{res['date']}-{res['shift']}.csv"
@@ -1535,17 +1536,12 @@ base as (
     coalesce(e.current_acuity, 'unassigned') as esi,
     e.registration_status,
     e.arrived_at,
-    e.arrived_time_quality,
     e.departed_at,
     case when e.status = 'open' then 'open' else coalesce(e.disposition, 'other') end as disp,
     coalesce(e.origin, 'unspecified') as origin,
     e.delay_reason,
-    t.triaged_at,
     t.time_quality as triage_quality,
-    case
-      when t.triaged_at is not null then round(extract(epoch from (t.triaged_at - e.arrived_at)) / 60.0)::int
-      else null
-    end as raw_triage_min,
+    w.minutes as triage_min, -- from HiWin registration; null when it cannot be measured
     case
       when e.departed_at is not null then round(extract(epoch from (e.departed_at - e.arrived_at)) / 60.0)::int
       else null
@@ -1556,8 +1552,9 @@ base as (
     end as open_min
   from app.encounter e
   cross join win
+  left join app.er_triage_wait((select v_start from win), (select v_end from win)) w on w.encounter_id = e.id
   left join lateral (
-    select r.triaged_at, r.time_quality
+    select r.time_quality
       from app.triage_record r
      where r.encounter_id = e.id
      order by r.seq asc
@@ -1569,10 +1566,7 @@ base as (
     and e.arrived_at < win.v_end
 ),
 valid_triage as (
-  select * from base
-   where raw_triage_min is not null
-     and raw_triage_min >= 0
-     and raw_triage_min <= 480
+  select * from base where triage_min is not null
 ),
 valid_los as (
   select * from base
@@ -1621,13 +1615,13 @@ select jsonb_build_object(
   ),
   'triage', jsonb_build_object(
     'n', (select count(*)::int from valid_triage),
-    'med', (select round(percentile_cont(0.5) within group (order by raw_triage_min))::int from valid_triage),
-    'p25', (select round(percentile_cont(0.25) within group (order by raw_triage_min))::int from valid_triage),
-    'p75', (select round(percentile_cont(0.75) within group (order by raw_triage_min))::int from valid_triage),
-    'p80', (select round(percentile_cont(0.8) within group (order by raw_triage_min))::int from valid_triage),
-    'le5', (select count(*)::int from valid_triage where raw_triage_min <= 5),
-    'le10', (select count(*)::int from valid_triage where raw_triage_min <= 10),
-    'retro', (select count(*)::int from valid_triage where arrived_time_quality <> 'observed' or triage_quality <> 'observed')
+    'med', (select round(percentile_cont(0.5) within group (order by triage_min))::int from valid_triage),
+    'p25', (select round(percentile_cont(0.25) within group (order by triage_min))::int from valid_triage),
+    'p75', (select round(percentile_cont(0.75) within group (order by triage_min))::int from valid_triage),
+    'p80', (select round(percentile_cont(0.8) within group (order by triage_min))::int from valid_triage),
+    'le5', (select count(*)::int from valid_triage where triage_min <= 5),
+    'le10', (select count(*)::int from valid_triage where triage_min <= 10),
+    'retro', (select count(*)::int from valid_triage where triage_quality <> 'observed')
   ),
   'los', jsonb_build_object(
     'n', (select count(*)::int from valid_los),
