@@ -1,7 +1,7 @@
 """NYCare Registration Link V1 - Server (Companion UI + REST/SSE API -> Postgres RPCs).
 Runs inside Docker Compose; receives NFC card taps from the lightweight Windows ACR122U bridge.
 """
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -17,6 +17,7 @@ import uuid
 import psycopg
 import db
 import er_beds
+import er_period
 import hiwin
 import linkauth
 import origin_api
@@ -676,6 +677,7 @@ STAFF_HTML = (Path(__file__).parent / "staff.html").read_bytes()
 HIWIN_JS = (Path(__file__).parent / "hiwin.js").read_bytes()
 STAFF_JS = (Path(__file__).parent / "staff.js").read_bytes()
 
+BANGKOK = timezone(timedelta(hours=7))
 ORIGIN_LABELS = {"walk_in": "มาเอง", "opd": "OPD", "other_unit": "หน่วยอื่น", "other_hospital": "รพ.อื่น", "unspecified": "ไม่ได้ระบุ"}
 DELAY_LABELS = {
     "wait_doctor": "รอแพทย์ตรวจ",
@@ -721,6 +723,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+
+    def _er_period(self, qs: dict, as_csv: bool) -> None:
+        def arg(name, default=""):
+            return (qs.get(name) or [default])[0].strip() or default
+        try:
+            today = datetime.now(BANGKOK).date()
+            period = er_period.resolve(arg("kind"), arg("date", today.isoformat()), today)
+            res = triage_rpc("select app.er_period_days(%s::date, %s::date)", (period["from"], period["until"]))
+            if res.get("ok"):
+                res = er_period.report(period, res["days"], arg("shift", "all"))
+        except er_period.PeriodError as e:
+            self._json(400, {"ok": False, "message": str(e)})
+            return
+        if not res.get("ok"):
+            self._json(503, res)
+        elif not as_csv:
+            self._json(200, res)
+        else:
+            name = f"er-report-{period['kind']}-{period['from']}-{res['shift']}.csv"
+            self._send(200, "text/csv; charset=utf-8", er_period.csv_text(res, ORIGIN_LABELS, DELAY_LABELS).encode("utf-8"),
+                       {"Content-Disposition": f'attachment; filename="{name}"'})
 
     def _gate(self, path: str, query: str) -> bool:
         """Allowlist + point login. Returns False after it has already answered."""
@@ -1009,6 +1032,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(SUMMARY_HTML)))
             self.end_headers()
             self.wfile.write(SUMMARY_HTML)
+        elif parsed.path in ("/api/er/period", "/api/er/period.csv"):
+            self._er_period(qs, parsed.path.endswith(".csv"))
         elif parsed.path in ("/api/er/summary", "/api/er/summary.csv"):
             raw_date = (qs.get("date") or [""])[0].strip() or None
             shift = (qs.get("shift") or ["all"])[0].strip() or "all"
@@ -1022,6 +1047,8 @@ class Handler(BaseHTTPRequestHandler):
             if not res.get("ok"):
                 self._json(503, res)
                 return
+            los = triage_rpc("select app.er_los_minutes(%s::date)", (res["date"],))
+            res["esi_los"] = er_period.day_esi_los(res, los.get("minutes"))
             if parsed.path == "/api/er/summary":
                 self._json(200, res)
                 return
@@ -1057,7 +1084,8 @@ class Handler(BaseHTTPRequestHandler):
             ]
             for dr in res.get("delay_reasons") or []:
                 rows.append((f"สาเหตุเกิน 2 ชม.: {DELAY_LABELS.get(dr['code'], dr['code'])}", dr["count"]))
-            csv_lines = [f'"{str(k).replace(chr(34), chr(34)*2)}","{str(v).replace(chr(34), chr(34)*2)}"' for k, v in rows]
+            rows += [(), *er_period.esi_rows(res["esi_los"])]
+            csv_lines = [",".join('"' + str(v).replace('"', '""') + '"' for v in r) for r in rows]
             body = ("\ufeff" + "\r\n".join(csv_lines) + "\r\n").encode("utf-8")
             fname = f"er-summary-{res['date']}-{res['shift']}.csv"
             self.send_response(200)
