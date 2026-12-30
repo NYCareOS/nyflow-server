@@ -1,8 +1,8 @@
 # คู่มือติดตั้ง NYFlow Suite สำหรับใช้งานจริง (Production)
 
-สำหรับฝ่าย IT โรงพยาบาลน้ำยืน (รุ่น `v1.2.0-rc.10` ขึ้นไป)
+สำหรับฝ่าย IT โรงพยาบาลน้ำยืน (รุ่น `v1.2.0-rc.11` ขึ้นไป)
 
-> **รุ่นทดลอง:** `v1.2.0-rc.10` ทดสอบด้วยข้อมูลสมมติเท่านั้น ยังไม่ได้ลองกับฐานสำรอง HiWin จริง
+> **รุ่นทดลอง:** `v1.2.0-rc.11` ทดสอบด้วยข้อมูลสมมติเท่านั้น ยังไม่ได้ลองกับฐานสำรอง HiWin จริง
 
 > **สำคัญ:** เอกสารนี้สำหรับการติดตั้งใหม่บนเซิร์ฟเวอร์จริง (ไม่มีข้อมูลสมมติ) แนะนำให้ติดตั้งบนเซิร์ฟเวอร์ใหม่หรือโฟลเดอร์ใหม่ และเก็บระบบทดสอบเดิมไว้จนกว่าจะตรวจรับผ่านครบทุกข้อตาม [`GO-LIVE-CHECKLIST-TH.md`](GO-LIVE-CHECKLIST-TH.md)
 
@@ -83,7 +83,7 @@ cat ~/.ssh/nyflow_deploy.pub
 GIT_SSH_COMMAND="ssh -i ~/.ssh/nyflow_deploy" git clone git@github.com:NYCareOS/nyflow-server.git /opt/nyflow-suite
 cd /opt/nyflow-suite
 git config core.sshCommand "ssh -i ~/.ssh/nyflow_deploy"
-git checkout v1.2.0-rc.10
+git checkout v1.2.0-rc.11
 ```
 
 *(กรณีเซิร์ฟเวอร์ไม่มีอินเทอร์เน็ต ให้ดูหัวข้อ "ติดตั้งหรืออัปเดตเครื่องที่ไม่มีอินเทอร์เน็ต" ใน [`README.md`](../README.md))*
@@ -193,7 +193,7 @@ python3 notify-tunnel.py <user>@<IP-เซิร์ฟเวอร์-NYFlow>
 
 ```bash
 # อัปเดตไปยังรุ่นที่ผ่านการทดสอบแล้ว (สคริปต์จะสำรองข้อมูลก่อนอัปเดตอัตโนมัติ)
-./update.sh v1.2.0-rc.10
+./update.sh v1.2.0-rc.11
 
 # ตรวจหลังอัปเดต
 ./status.sh
