@@ -24,7 +24,7 @@
   .err-bar { margin-top:8px; padding:9px 12px; border-radius:8px; background:#fef2f2; border:1px solid #fca5a5; color:#991b1b; font-size:14px; font-weight:600; display:flex; align-items:center; justify-content:space-between; gap:8px; }
   [hidden] { display:none !important; }
 
-  main { max-width:1100px; margin:0 auto; padding:16px 16px 40px; display:grid; gap:14px; }
+  main { max-width:1100px; margin:0 auto; padding:16px 16px 40px; display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
   h1, h2 { margin:0 0 10px; font-size:18px; }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
@@ -63,7 +63,31 @@
   .muted { color:var(--muted); font-size:13px; }
   .toast { font-size:13px; font-weight:600; color:var(--ok); }
 
-  @media (max-width:800px) {
+  #period { font-size:18px; font-weight:700; }
+  .scroll { overflow-x:auto; }
+  .wide th, .wide td { white-space:nowrap; }
+  .wide th:not(:first-child), .wide td:not(:first-child) { text-align:right; font-variant-numeric:tabular-nums; }
+  .wide .sum td { font-weight:700; border-top:2px solid #94a3b8; }
+
+  @media print {
+    @page { size:A4; margin:12mm; }
+    body { background:#fff; font-size:12px; print-color-adjust:exact; -webkit-print-color-adjust:exact; }
+    header, .ctrl, #copyPanel { display:none !important; }
+    main { max-width:none; padding:0; gap:8px; }
+    .panel, .stat { padding:8px 10px; break-inside:avoid; }
+    .panel.long { break-inside:auto; }
+    tr { break-inside:avoid; }
+    .stats { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .grid2 { grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+    .esi-row { grid-template-columns:repeat(5,minmax(0,1fr)); }
+    .stat .v, .esi-box .num { font-size:20px; }
+    h2 { font-size:14px; margin-bottom:4px; }
+    table { font-size:11px; }
+    th, td { padding:3px 4px; }
+    .scroll { overflow:visible; }
+    .wide th { white-space:normal; vertical-align:bottom; font-size:10px; }
+  }
+  @media screen and (max-width:800px) {
     .stats { grid-template-columns:repeat(2,minmax(0,1fr)); }
     .grid2 { grid-template-columns:minmax(0,1fr); }
     .esi-row { grid-template-columns:repeat(3,minmax(0,1fr)); }
@@ -87,7 +111,19 @@
   <section class="panel ctrl">
     <div class="row between">
       <div class="row">
-        <label><b>วันที่</b> <input id="date" type="date"></label>
+        <label><b>ช่วง</b>
+          <select id="kind">
+            <option value="day">รายวัน</option>
+            <option value="week">รายสัปดาห์</option>
+            <option value="month">รายเดือน</option>
+            <option value="quarter">รายไตรมาส</option>
+            <option value="fiscal">รายปีงบประมาณ</option>
+            <option value="year">รายปี (ม.ค.–ธ.ค.)</option>
+          </select>
+        </label>
+        <button id="btnPrev" class="btn" type="button" aria-label="ช่วงก่อนหน้า">‹</button>
+        <label><b id="dateLabel">วันที่</b> <input id="date" type="date"></label>
+        <button id="btnNext" class="btn" type="button" aria-label="ช่วงถัดไป">›</button>
         <label><b>เวร</b>
           <select id="shift">
             <option value="all">ทั้งวัน (00:00–24:00)</option>
@@ -100,6 +136,7 @@
       </div>
       <div class="row">
         <button id="btnCopy" class="btn ok">คัดลอกสรุปส่งหัวหน้างาน</button>
+        <button id="btnPrint" class="btn" type="button">พิมพ์ / บันทึก PDF</button>
         <a id="btnCsv" class="btn" href="#">ดาวน์โหลด CSV</a>
       </div>
     </div>
@@ -110,6 +147,11 @@
     </div>
     <div id="toast" class="toast" style="margin-top:8px"></div>
   </section>
+
+  <div id="reportHead" hidden>
+    <div id="period"></div>
+    <div id="coverage" class="muted"></div>
+  </div>
 
   <div class="stats">
     <div class="stat"><div class="k">ผู้รับบริการ ER ในช่วงนี้</div><div id="sTotal" class="v">-</div><div id="sOpen" class="s">-</div></div>
@@ -127,6 +169,8 @@
       <div class="esi-box e4"><div class="lbl">ESI 4 ไม่เร่งด่วน</div><div id="e4" class="num">0</div></div>
       <div class="esi-box e5"><div class="lbl">ESI 5 ไม่ฉุกเฉิน</div><div id="e5" class="num">0</div></div>
     </div>
+    <div class="scroll" style="margin-top:10px"><table class="wide"><thead id="esiHead"></thead><tbody id="esiBody"></tbody></table></div>
+    <div id="esiNote" class="muted"></div>
   </section>
 
   <div class="grid2">
@@ -155,7 +199,17 @@
     </section>
   </div>
 
-  <section class="panel">
+  <section id="shiftPanel" class="panel" hidden>
+    <h2>แยกตามเวร</h2>
+    <div class="scroll"><table class="wide"><thead id="shiftHead"></thead><tbody id="shiftBody"></tbody></table></div>
+  </section>
+
+  <section id="partPanel" class="panel long" hidden>
+    <h2 id="partTitle"></h2>
+    <div class="scroll"><table class="wide"><thead id="partHead"></thead><tbody id="partBody"></tbody></table></div>
+  </section>
+
+  <section id="copyPanel" class="panel">
     <h2>ข้อความสรุปพร้อมส่งหัวหน้างาน</h2>
     <pre id="copyPreview">กำลังโหลด...</pre>
   </section>
@@ -206,11 +260,69 @@ $('navSum').href = '/er-summary?ws=' + encodeURIComponent(WS);
 // Default to today in local Bangkok date and current shift
 const now = new Date();
 const pad = n => String(n).padStart(2, '0');
-$('date').value = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
+const today = `${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())}`;
+$('date').value = $('date').max = today;
 const hr = now.getHours();
 $('shift').value = hr < 8 ? 'night' : (hr < 16 ? 'morning' : 'afternoon');
 
 let lastText = '';
+let range = null; // the period on screen, for the previous and next buttons
+let loadNo = 0;
+
+const thaiDay = iso => new Date(iso + 'T00:00:00+07:00').toLocaleDateString('th-TH', {day:'numeric', month:'short', year:'numeric', timeZone:'Asia/Bangkok'});
+const addDays = (iso, n) => new Date(Date.parse(iso + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+
+function wideTable(head, body, first, rows, total) {
+  const cols = [
+    ['ทั้งหมด', r => r.counts.total],
+    ...[1, 2, 3, 4, 5].map(n => ['ESI ' + n, r => r.by_esi['ESI-' + n]]),
+    ['ไม่ระบุ ESI', r => r.by_esi.unassigned],
+    ['Admit', r => r.by_disposition.admit],
+    ['Refer', r => r.by_disposition.refer],
+    ['กลับก่อนตรวจ', r => r.by_disposition.lwbs],
+    ['เสียชีวิต', r => r.by_disposition.dead],
+    ['LOS มัธยฐาน (น.)', r => r.los.median_min ?? '-'],
+    ['ออกเกิน 2 ชม.', r => r.los.over_2h_count]
+  ];
+  const tr = (r, cls) => `<tr${cls}><td>${esc(r.label)}</td>${cols.map(c => `<td>${esc(c[1](r))}</td>`).join('')}</tr>`;
+  $(head).innerHTML = `<tr><th>${esc(first)}</th>${cols.map(c => `<th>${esc(c[0])}</th>`).join('')}</tr>`;
+  $(body).innerHTML = rows.map(r => tr(r, '')).join('') + tr({...total, label: 'รวม'}, ' class="sum"');
+}
+
+function showPeriod(r) {
+  const p = r.period;
+  const shift = SHIFT_LABEL[r.shift] || r.shift;
+  range = p ? {from: p.from, to: p.to} : {from: r.date, to: r.date};
+  $('btnNext').disabled = addDays(range.to, 1) > today;
+  $('reportHead').hidden = false;
+  $('period').textContent = `สรุป ER · ${p ? p.label : thaiDay(r.date)} · ${shift}`;
+  const notes = [];
+  if (p) {
+    if (!p.complete) notes.push(`ยังไม่ครบช่วง ข้อมูลถึง ${thaiDay(p.until)}`);
+    notes.push(`มีเคสในระบบ ${p.days_with_cases} จาก ${p.days} วัน`);
+    if (r.los.median_lost) notes.push('ไม่มีมัธยฐาน เพราะบางวันถูกลบรายละเอียดไปก่อนระบบเริ่มเก็บเวลา');
+    if (r.origin_missing) notes.push(`ไม่มีข้อมูล “ส่งมาจาก” ${r.origin_missing} ราย จากวันที่ยังไม่เก็บช่องนี้`);
+  }
+  $('coverage').textContent = notes.join(' · ');
+  $('shiftPanel').hidden = !r.by_shift;
+  $('partPanel').hidden = !p;
+  if (r.by_shift) wideTable('shiftHead', 'shiftBody', 'เวร', r.by_shift, r);
+  if (p) {
+    $('partTitle').textContent = p.by === 'month' ? 'แยกรายเดือน' : 'แยกรายวัน';
+    wideTable('partHead', 'partBody', p.by === 'month' ? 'เดือน' : 'วันที่', r.breakdown, r);
+  }
+}
+
+function showEsiLos(r) {
+  const cols = [['ทั้งหมด', 'total'], ['จำหน่ายแล้ว', 'completed_count'], ['มัธยฐาน (น.)', 'median_min'], ['เฉลี่ย (น.)', 'avg_min'],
+    ['นานสุด (น.)', 'max_min'], ['ออกเกิน 2 ชม.', 'over_2h_count']];
+  const tr = (label, x, cls) => `<tr${cls}><td>${esc(label)}</td>${cols.map(c => `<td>${esc(x[c[1]] ?? '-')}</td>`).join('')}</tr>`;
+  $('esiHead').innerHTML = r.esi_los ? `<tr><th>เวลาอยู่ใน ER</th>${cols.map(c => `<th>${c[0]}</th>`).join('')}</tr>` : '';
+  $('esiBody').innerHTML = r.esi_los
+    ? r.esi_los.map(x => tr(x.label, x, '')).join('') + tr('รวม', {...r.los, total: r.counts.total}, ' class="sum"') : '';
+  $('esiNote').textContent = r.esi_los ? 'นับจากมาถึงจนจำหน่ายออกจาก ER ใช้ระดับ ESI ล่าสุดของเคส'
+    : 'ไม่มีเวลาแยกตาม ESI เพราะบางวันถูกลบรายละเอียดไปก่อนระบบเริ่มเก็บเวลา';
+}
 
 async function loadHealth() {
   try {
@@ -229,7 +341,7 @@ async function loadHealth() {
 
 function buildCopyText(d) {
   const c = d.counts, e = d.by_esi, dp = d.by_disposition, l = d.los;
-  const dt = new Date(d.date + 'T00:00:00+07:00').toLocaleDateString('th-TH', {day:'numeric', month:'short', year:'numeric'});
+  const dt = d.period ? d.period.label + (d.period.complete ? '' : ` (ถึง ${thaiDay(d.period.until)})`) : thaiDay(d.date);
   const lines = [
     `สรุปเวร ER · ${dt} · ${SHIFT_LABEL[d.shift] || d.shift}`,
     `• ผู้รับบริการทั้งหมด: ${c.total} ราย (จำหน่ายแล้ว ${c.closed} · ค้างใน ER ${c.open})`,
@@ -238,7 +350,8 @@ function buildCopyText(d) {
     `• เวลาอยู่ใน ER (LOS): มัธยฐาน ${l.median_min ?? '-'} นาที (เฉลี่ย ${l.avg_min ?? '-'} นาที · เกิน 2 ชม. ${l.over_2h_count} ราย)`,
     `• ผูก VN แล้ว: ${c.bound}/${c.total} ราย (รอผูก ${c.pending_bind})`
   ];
-  if (d.by_origin) lines.push('• ส่งมาจาก: ' + Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `${lbl} ${d.by_origin[k]}`).join(' | '));
+  if (d.esi_los) lines.push('• LOS มัธยฐานแยก ESI: ' + d.esi_los.filter(x => x.completed_count).map(x => `${x.label} ${x.median_min} น. (${x.completed_count} ราย)`).join(' | '));
+  if (d.by_origin) lines.push('• ส่งมาจาก: ' + Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `${lbl} ${d.by_origin[k] || 0}`).join(' | '));
   if (d.delay_reasons && d.delay_reasons.length) {
     const top = d.delay_reasons.map(x => `${DELAY_LABEL[x.code] || x.code} (${x.count})`).join(', ');
     lines.push(`• สาเหตุเกิน 2 ชม.: ${top}`);
@@ -249,28 +362,36 @@ function buildCopyText(d) {
 async function loadSummary() {
   const date = $('date').value;
   const shift = $('shift').value;
-  const q = new URLSearchParams({date, shift}).toString();
-  $('btnCsv').href = '/api/er/summary.csv?' + q;
+  const kind = $('kind').value;
+  const no = ++loadNo;
+  const api = kind === 'day' ? '/api/er/summary' : '/api/er/period';
+  const q = new URLSearchParams(kind === 'day' ? {date, shift} : {kind, date, shift}).toString();
+  $('dateLabel').textContent = kind === 'day' ? 'วันที่' : 'วันใดก็ได้ในช่วง';
+  $('btnCsv').href = api + '.csv?' + q;
   $('loadStatus').hidden = false;
   $('errBar').hidden = true;
   $('btnLoad').disabled = true;
 
   let r;
   try {
-    const res = await fetch('/api/er/summary?' + q);
+    const res = await fetch(api + '?' + q);
     r = await res.json();
   } catch {
     r = {ok: false, message: 'ติดต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจเครือข่ายแล้วกดลองโหลดใหม่'};
   } finally {
-    $('loadStatus').hidden = true;
-    $('btnLoad').disabled = false;
+    if (no === loadNo) {
+      $('loadStatus').hidden = true;
+      $('btnLoad').disabled = false;
+    }
   }
+  if (no !== loadNo) return; // a newer choice is already loading
 
   if (!r.ok) {
     $('errText').textContent = r.message || 'โหลดข้อมูลสรุปไม่สำเร็จ';
     $('errBar').hidden = false;
     return;
   }
+  showPeriod(r);
   const c = r.counts, e = r.by_esi, dp = r.by_disposition, l = r.los;
   $('sTotal').textContent = c.total;
   $('sOpen').textContent = `จำหน่ายแล้ว ${c.closed} · ค้างใน ER ${c.open}`;
@@ -290,6 +411,7 @@ async function loadSummary() {
   $('e3').textContent = e['ESI-3'];
   $('e4').textContent = e['ESI-4'];
   $('e5').textContent = e['ESI-5'];
+  showEsiLos(r);
 
   $('dispBody').innerHTML = Object.entries(DISP_LABEL)
     .filter(([k]) => k !== 'other' || dp[k] > 0)
@@ -300,8 +422,8 @@ async function loadSummary() {
     : '<tr><td colspan="2" class="muted">ยังไม่มีเคสที่ระบุสาเหตุเกิน 2 ชม. ในช่วงเวลานี้</td></tr>';
 
   $('originBody').innerHTML = r.by_origin
-    ? Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `<tr><td>${esc(lbl)}</td><td class="num-col">${r.by_origin[k]}</td></tr>`).join('')
-    : '<tr><td colspan="2" class="muted">วันนี้เก็บสรุปไว้ก่อนมีช่องนี้</td></tr>';
+    ? Object.entries(ORIGIN_LABEL).map(([k, lbl]) => `<tr><td>${esc(lbl)}</td><td class="num-col">${r.by_origin[k] || 0}</td></tr>`).join('')
+    : '<tr><td colspan="2" class="muted">' + (r.period ? 'ไม่มีข้อมูลที่มาในช่วงนี้' : 'วันนี้เก็บสรุปไว้ก่อนมีช่องนี้') + '</td></tr>';
 
   lastText = buildCopyText(r);
   $('copyPreview').textContent = lastText;
@@ -310,6 +432,15 @@ async function loadSummary() {
 $('btnLoad').onclick = loadSummary;
 $('btnRetry').onclick = loadSummary;
 $('date').onchange = loadSummary;
+$('kind').onchange = () => { if ($('kind').value !== 'day') $('shift').value = 'all'; loadSummary(); };
+$('btnPrev').onclick = () => { if (range) { $('date').value = addDays(range.from, -1); loadSummary(); } };
+$('btnNext').onclick = () => { if (range) { $('date').value = addDays(range.to, 1); loadSummary(); } };
+$('btnPrint').onclick = () => {
+  const was = document.title;
+  document.title = $('period').textContent || was; // the browser uses it as the PDF file name
+  window.print();
+  document.title = was;
+};
 $('shift').onchange = loadSummary;
 $('btnCopy').onclick = async () => {
   if (!lastText) return;
